@@ -198,7 +198,7 @@ func unassociated(raw []byte, out io.Writer, full bool) error {
 	if err != nil {
 		return err
 	}
-	entry := "& '" + strings.ReplaceAll(exe, "'", "''") + "'"
+	entry := shellCall(exe)
 	if !full {
 		use := entry + " use '<项目路径或精确项目名>'"
 		if sessRE.MatchString(sid) {

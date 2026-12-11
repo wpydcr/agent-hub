@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -340,15 +341,32 @@ func reviewReminder(tool, sid, transcript string) string {
 		return "交付前复核入口不可用：" + err.Error() + "\n"
 	}
 	// 条件与 Stop 的甲、乙同一判据；没接入项目的会话也一样（A21b2c1a）
-	return "[agent-hub 交付前复核] 这一轮改了文件、跑了命令，或要在结尾向用户提问时，准备结束前在 PowerShell 运行 `" + command + "`，按输出做。没接入 agent-hub 项目的会话也一样。\n"
+	return "[agent-hub 交付前复核] 这一轮改了文件、跑了命令，或要在结尾向用户提问时，准备结束前在 " + shellName + " 运行 `" + command + "`，按输出做。没接入 agent-hub 项目的会话也一样。\n"
 }
 
-// 本会话的 review 命令（PowerShell）。结束拦截（stop_hook.go）也用它。
+// 本会话的 review 命令（按运行平台的 shell 写）。结束拦截（stop_hook.go）也用它。
 func reviewCommand(tool, sid, transcript string) (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-	return "& " + quote(exe) + " review --tool " + tool + " --transcript " + quote(transcript) + " --session " + quote(sid), nil
+	return shellCall(exe) + " review --tool " + tool + " --transcript " + shellQuote(transcript) + " --session " + shellQuote(sid), nil
+}
+
+// 程序给代理的命令按运行平台写：Windows 上代理用 PowerShell，其他系统用 sh 一类的 shell。
+var shellName = map[bool]string{true: "PowerShell", false: "shell"}[runtime.GOOS == "windows"]
+
+func shellQuote(s string) string {
+	if runtime.GOOS == "windows" {
+		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// PowerShell 要 & 才把引号里的路径当命令运行；sh 直接写引号里的路径。
+func shellCall(path string) string {
+	if runtime.GOOS == "windows" {
+		return "& " + shellQuote(path)
+	}
+	return shellQuote(path)
 }

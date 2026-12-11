@@ -30,7 +30,7 @@ var claudeActs = map[string]bool{"Bash": true, "PowerShell": true, "Edit": true,
 const (
 	stopAskText = "这一轮你在结尾向用户提了问题。先不等用户回答。"
 	stopActText = "这一轮你改了文件或跑了命令，之后没有跑交付前复核。"
-	stopDoText  = "现在在 PowerShell 运行 `%s`，按输出派停下复核（材料里有本轮记录和你的问句）。按复核结论做：自己能定的就接着做，复核判该问才问，并附上依据。最后照常给用户完整答复，不以一行核对代替。"
+	stopDoText  = "现在在 %s 运行 `%s`，按输出派停下复核（材料里有本轮记录和你的问句）。按复核结论做：自己能定的就接着做，复核判该问才问，并附上依据。最后照常给用户完整答复，不以一行核对代替。"
 )
 
 type stopTurn struct {
@@ -80,7 +80,7 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	if os.MkdirAll(filepath.Dir(f), 0o777) != nil || writeFile(f, b) != nil {
 		return ""
 	}
-	return "[agent-hub 停下复核] " + text + fmt.Sprintf(stopDoText, command)
+	return "[agent-hub 停下复核] " + text + fmt.Sprintf(stopDoText, shellName, command)
 }
 
 // 读 Claude 会话记录。结尾：最后一个干活的工具调用之后的文字和收尾调用（A21b2a）。不认 AskUserQuestion 为提问：它在回合中途就被答完。

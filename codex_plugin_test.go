@@ -53,6 +53,7 @@ func TestCodexPluginCommand(t *testing.T) {
 		Hooks map[string][]struct {
 			Hooks []struct {
 				Command                string
+				CommandWindows         string
 				AdditionalContextLimit int
 			}
 		}
@@ -72,6 +73,8 @@ func main(){b,_:=io.ReadAll(os.Stdin);json.NewEncoder(os.Stdout).Encode(map[stri
 	if b, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("编译：%v\n%s", err, b)
 	}
+	// 带上真实的分派脚本：Git Bash 按 "$PLUGIN_ROOT/bin/agent-hub" 先找到它，它要转给 agent-hub.exe。
+	os.WriteFile(filepath.Join(dir, "bin", "agent-hub"), []byte(readFile(t, "bin/agent-hub")), 0o777)
 	if len(cfg.Hooks) != 6 {
 		t.Fatalf("事件数 %d", len(cfg.Hooks))
 	}
@@ -90,21 +93,29 @@ func main(){b,_:=io.ReadAll(os.Stdin);json.NewEncoder(os.Stdout).Encode(map[stri
 		if (event == "SessionStart" || event == "SubagentStart") && handler.AdditionalContextLimit <= 2500 {
 			t.Fatalf("%s 启动内容外存阈值 %d 不高于 Codex 默认 2500，注入会被外存", event, handler.AdditionalContextLimit)
 		}
-		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", handler.Command)
-		cmd.Stdin = strings.NewReader(`{"prompt":"中文输入"}`)
-		b, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("命令 %s: %v\n%s", event, err, b)
+		// Codex 在 Windows 用 commandWindows（宿主 PowerShell），其他系统用 command（$SHELL -lc）。
+		// 本机有 Git Bash 的 sh 时，也用它跑 command：经分派脚本转到 bin/agent-hub.exe，验 sh 的引号、路径展开和脚本的 Git Bash 分支。
+		runs := [][]string{{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", handler.CommandWindows}}
+		if sh, err := exec.LookPath("sh"); err == nil {
+			runs = append(runs, []string{sh, "-c", handler.Command})
 		}
-		var got struct {
-			Args  []string
-			Input string
-		}
-		if err = json.Unmarshal(b, &got); err != nil {
-			t.Fatalf("输出：%s", b)
-		}
-		if !reflect.DeepEqual(got.Args, []string{"hook", "codex", event}) || got.Input != `{"prompt":"中文输入"}` {
-			t.Fatalf("参数/stdin 变化：%s", b)
+		for _, run := range runs {
+			cmd := exec.Command(run[0], run[1:]...)
+			cmd.Stdin = strings.NewReader(`{"prompt":"中文输入"}`)
+			b, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("命令 %s %s: %v\n%s", event, run[0], err, b)
+			}
+			var got struct {
+				Args  []string
+				Input string
+			}
+			if err = json.Unmarshal(b, &got); err != nil {
+				t.Fatalf("输出：%s", b)
+			}
+			if !reflect.DeepEqual(got.Args, []string{"hook", "codex", event}) || got.Input != `{"prompt":"中文输入"}` {
+				t.Fatalf("参数/stdin 变化（%s）：%s", run[0], b)
+			}
 		}
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -362,13 +363,22 @@ func web(args []string, out io.Writer) error {
 }
 
 func openBrowser(url string) error {
-	return exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+	switch runtime.GOOS {
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+	case "darwin":
+		return exec.Command("open", url).Start()
+	}
+	return exec.Command("xdg-open", url).Start()
 }
 
 // 桌面放 "Agent Hub.lnk"：双击运行 agent-hub web（窗口最小化）。桌面位置由系统给出，跟随 USERPROFILE 和桌面重定向。
 // onlyBroken（会话开始钩子用）：只在快捷方式已有、目标 exe 已不存在时改指当前 exe。从插件缓存运行时目标带版本号，插件更新删掉旧缓存后就会这样。
 // ponytail: 钩子只查默认桌面和 OneDrive 桌面，有快捷方式才起 PowerShell（本机约 0.3 秒）；桌面重定向到别处时不修，真遇到再读注册表
 func makeShortcut(out io.Writer, onlyBroken bool) error {
+	if runtime.GOOS != "windows" {
+		return errors.New("--shortcut 目前只支持 Windows")
+	}
 	if onlyBroken && !slices.ContainsFunc([]string{os.Getenv("USERPROFILE"), os.Getenv("OneDrive")}, func(d string) bool {
 		_, err := os.Stat(filepath.Join(d, "Desktop", "Agent Hub.lnk"))
 		return d != "" && err == nil

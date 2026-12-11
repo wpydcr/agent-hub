@@ -39,7 +39,7 @@ Claude Code and Codex share the same goal, nodes and agent role definitions. The
 
 ## Platform
 
-agent-hub is a single executable (`bin/agent-hub.exe`) with no runtime to install. It currently ships a Windows binary only; macOS and Linux support is in progress.
+agent-hub is a single Go program with no runtime to install. The plugin ships prebuilt binaries for Windows (x64), macOS (Apple Silicon) and Linux (x64); the hooks pick the right one for your system. Intel Macs and ARM Linux are not prebuilt yet: build from source (see Build) and name the binary `bin/agent-hub-<os>-<arch>`, e.g. `agent-hub-darwin-amd64`.
 
 ## Install
 
@@ -97,9 +97,13 @@ After every update, Codex marks the agent-hub hooks as modified, and you need to
 With Go installed, from the repository root:
 
 ```
-go build -trimpath -ldflags "-s -w" -o bin/agent-hub.exe .
 go test ./...
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o bin/agent-hub.exe .
+GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/agent-hub-darwin-arm64 .
+GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o bin/agent-hub-linux-amd64 .
 ```
+
+For another system, build `bin/agent-hub-<os>-<arch>` the same way (`<os>` and `<arch>` as Go names them, e.g. `darwin`/`amd64`).
 
 ## License
 

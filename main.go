@@ -1,6 +1,6 @@
 // agent-hub：项目节点树。命令：init、new、set、tree、web（见 web.go）；hook session-start、hook prompt-submit 等供插件的钩子调用。
 // 节点平放在 .agent/nodes/<编号>-<标题>/README.md。编号按层级字母数字交替（A、A1、A1a、A1a1），tree 的上下级看 frontmatter 的 parent。
-// ponytail: bin/agent-hub.exe 直接进 git，每次发版历史增长一个 exe（约 8 MB）；仓库变大时改为 GitHub Release 附件，由安装步骤下载。
+// ponytail: bin/ 下三个平台的程序直接进 git，每次发版历史增长三份（压缩后共约 10 MB）；仓库变大时改为 GitHub Release 附件，由安装步骤下载。
 package main
 
 import (
@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -811,6 +812,8 @@ func inject(root string, rules, claude bool, out io.Writer) error {
 			return err
 		}
 		usage = strings.Replace(usage, "agent-hub 命令在 Bash 与 PowerShell 的 PATH 上。写 agent-hub 即可。", command, 1)
+	} else if runtime.GOOS != "windows" {
+		usage = strings.Replace(usage, "Bash 与 PowerShell 的 PATH", "Bash 的 PATH", 1)
 	}
 	io.WriteString(out, usage)
 	section := func(name string) {

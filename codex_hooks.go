@@ -28,7 +28,7 @@ func codexCommand() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Codex 的 agent-hub 命令入口是完整路径 `& '%s'`。在入口后追加子命令，不依赖 PATH。", strings.ReplaceAll(exe, "'", "''")), nil
+	return fmt.Sprintf("Codex 的 agent-hub 命令入口是完整路径 `%s`。在入口后追加子命令，不依赖 PATH。", shellCall(exe)), nil
 }
 
 // Codex 有独立事件和原生回合状态。不要按 session_id 是否存在猜平台。
