@@ -13,7 +13,7 @@ import (
 
 var errNoProject = errors.New("未关联项目")
 
-// Workspace 只由原生钩子记录。Root 保存明确选择或可信父继承的项目绑定。
+// Workspace 只由原生钩子记录。Root 保存明确选择或可信父继承的项目绑定，换工作区不清（A20a3c1）。
 type projectBinding struct{ Workspace, Root string }
 
 func bindingFile(sid string) string { return filepath.Join(hubHome(), "sessions", sid+".project.json") }
@@ -104,18 +104,18 @@ func projectRoot(cwd, sid, parentID string, lifecycle bool) (root, dir string, e
 			dir = b.Workspace
 		}
 		previous := b
-		if !strings.EqualFold(b.Workspace, dir) {
-			b = projectBinding{Workspace: dir}
-		}
+		// 明确选择（Root）以会话 id 为准，换工作区不清掉；cwd 进了另一个项目也以明确选择为准，要换由代理再 use（A20a3c1）。
+		b.Workspace = dir
 		if b.Root != "" && !validProject(b.Root) {
 			b.Root = ""
 		}
+		// 子代理按直接父的会话 id 继承明确选择，不比工作区：Codex 的父 id 已经核过原生身份。
 		if b.Root == "" && sessRE.MatchString(parentID) {
 			parent, e := readBinding(parentID)
 			if e != nil {
 				return "", dir, e
 			}
-			if strings.EqualFold(parent.Workspace, dir) && parent.Root != "" && validProject(parent.Root) {
+			if parent.Root != "" && validProject(parent.Root) {
 				b.Root = parent.Root
 			}
 		}

@@ -35,6 +35,37 @@ func TestNoArgs(t *testing.T) {
 	}
 }
 
+// 每个子命令带 -h、--help 都打出自己的用法、正常退出，项目外也行；参数真缺时仍报错（A23d1）。
+func TestSubcommandHelp(t *testing.T) {
+	empty := t.TempDir() // 没有 .agent/
+	for _, sub := range []string{"init", "new", "set", "tree", "use", "history", "confirm-goal", "review", "web", "setup-state", "hook"} {
+		for _, h := range []string{"--help", "-h"} {
+			out := mustRun(t, empty, sub, h)
+			want := "agent-hub " + sub
+			if sub == "hook" { // usage 没写 hook，给全文
+				want = "agent-hub tree"
+			}
+			if !strings.Contains(out, want) {
+				t.Fatalf("%s %s 输出：%q", sub, h, out)
+			}
+		}
+	}
+	if es, _ := os.ReadDir(empty); len(es) != 0 {
+		t.Fatal("看用法不应建任何文件")
+	}
+	if out := mustRun(t, empty, "set", "A1", "--help"); strings.Contains(out, "agent-hub new") {
+		t.Fatalf("set 的用法混进了别的子命令：%q", out)
+	}
+	dir := t.TempDir()
+	t.Setenv("AGENT_HUB_HOME", t.TempDir())
+	mustRun(t, dir, "init")
+	for _, args := range [][]string{{"new"}, {"set"}, {"set", "A"}, {"use"}, {"review"}, {"confirm-goal"}} {
+		if run(args, dir, io.Discard) == nil {
+			t.Fatalf("%v 缺参数应报错", args)
+		}
+	}
+}
+
 func readFile(t *testing.T, p string) string {
 	t.Helper()
 	b, err := os.ReadFile(p)
@@ -93,10 +124,11 @@ func TestFlow(t *testing.T) {
 	}
 	var out bytes.Buffer
 	empty := t.TempDir()
-	for _, arg := range []string{"--help", "sub"} { // 别的目录用 -C，init 不收位置参数
-		if run([]string{"init", arg}, empty, &out) == nil {
-			t.Fatalf("init %s 应报错", arg)
-		}
+	if run([]string{"init", "sub"}, empty, &out) == nil { // 别的目录用 -C，init 不收位置参数
+		t.Fatal("init sub 应报错")
+	}
+	if run([]string{"init", "--help"}, empty, &out) != nil { // 看用法不算失败（A23d1）
+		t.Fatal("init --help 应正常退出")
 	}
 	if es, _ := os.ReadDir(empty); len(es) != 0 {
 		t.Fatal("init 带多余参数不应建任何目录")
@@ -510,12 +542,15 @@ func TestPromptSubmit(t *testing.T) {
 	out.Reset()
 	mustRun(t, dir, "init")
 	os.WriteFile(filepath.Join(dir, ".agent", "goal.md"), []byte("# 项目目标\n\n目标一句。\n第二句。\n"), 0o666)
-	for i := range 10 {
+	defer func() { now = time.Now }()
+	now = func() time.Time { return time.Date(2026, 12, 1, 13, 0, 0, 0, time.Local) }
+	for i := range 20 { // 进行中节点多到清单放不下，验折叠
 		mustRun(t, dir, "new", "-", fmt.Sprint("节点", i))
 		if i > 0 {
 			mustRun(t, dir, "set", encode([]int{i + 1}), "--status", "进行中", "--summary", strings.Repeat("长", 100))
 		}
 	}
+	now = func() time.Time { return time.Date(2026, 12, 1, 13, 5, 0, 0, time.Local) } // 会话开始后没有新变化：只看进行中一栏
 	promptSubmit(strings.NewReader(claudeSession(t, dir, "prompt")), "", &out)
 	s := out.String()
 	for _, want := range []string{"目标：目标一句。\n", "- B 节点1 — 长", "另有", "一件事一个节点", "进行中节点的编号"} {
@@ -530,8 +565,92 @@ func TestPromptSubmit(t *testing.T) {
 	if !strings.Contains(s, "用法第 3 步") || !strings.Contains(hookUsage, "\n1. 开始前") || !strings.Contains(hookUsage, "\n3. 做完时") {
 		t.Fatalf("提醒指向的用法步骤对不上：\n%s", s)
 	}
-	if n := len([]rune(strings.Replace(s, goalAsk, "", 1))); n > remindMax+1 {
-		t.Fatalf("提醒 %d 字，超过 %d：\n%s", n, remindMax, s)
+	list := s[strings.Index(s, "进行中的节点："):strings.Index(s, remindRule)] // remindMax 只管节点清单（A20b2a）
+	if n := len([]rune(list)); n > remindMax+len([]rune("进行中的节点：\n")) {
+		t.Fatalf("节点清单 %d 字，超过 %d：\n%s", n, remindMax, s)
+	}
+}
+
+// A20b2a：同项目别的会话新建、设进行中、改摘要的节点，送到正在做事的会话。样本取另一台电脑的失败条件：
+// 13 个进行中节点（原算法整栏折成"另有 N 个"），新节点不排第一；每条消息提醒和两端定期反思都验，只在变化后第一次作为新变化出现。
+func TestNodeListDeliversOtherSessionChange(t *testing.T) {
+	home := isolateReview(t)
+	dir := filepath.Join(home, "proj")
+	mustRun(t, dir, "init")
+	base := time.Date(2026, 12, 11, 2, 40, 0, 0, time.Local)
+	defer func() { now = time.Now }()
+	at := func(d time.Duration) { now = func() time.Time { return base.Add(d) } }
+	at(0)
+	for i := range 13 {
+		mustRun(t, dir, "new", "-", fmt.Sprint("排查", i))
+		mustRun(t, dir, "set", encode([]int{i + 1}), "--status", "进行中", "--summary", "进行中：在查这一路的现象和日志，下一步看结果")
+	}
+	codex := func(event, sid string) string {
+		var out bytes.Buffer
+		tr := filepath.Join(home, sid+".jsonl")
+		os.WriteFile(tr, []byte(codexCLIUser+"\n"), 0o600)
+		if err := codexHook(event, strings.NewReader(jsonBody(map[string]string{"cwd": dir, "session_id": sid, "transcript_path": tr})), dir, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	claude := func(f func(io.Reader, string, io.Writer) error, sid string) string {
+		var out bytes.Buffer
+		tr := filepath.Join(home, sid+".jsonl")
+		os.WriteFile(tr, []byte(`{"type":"user","timestamp":"2026-12-11T02:45:00+08:00","message":{"content":"把 TTS 修好"}}`+"\n"), 0o600)
+		if err := f(strings.NewReader(jsonBody(map[string]string{"cwd": dir, "session_id": sid, "transcript_path": tr})), "", &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	at(5 * time.Minute) // 02:45 四个会话开始；做事的两个各调一次工具，定期反思起算
+	codex("SessionStart", "cx-msg")
+	codex("SessionStart", "cx-tool")
+	claude(sessionStart, "cl-msg")
+	claude(sessionStart, "cl-tool")
+	codex("PostToolUse", "cx-tool")
+	claude(toolBatch, "cl-tool")
+	at(11 * time.Minute) // 02:51 另一会话建共用节点（排在 D 下，不在第一个），02:55 设进行中、改摘要
+	mustRun(t, dir, "new", "D", "共用 TTS")
+	at(15 * time.Minute)
+	mustRun(t, dir, "set", "D1", "--status", "进行中", "--summary", "负责通用 TTS 这一层")
+	want := "D1（进行中）共用 TTS — 负责通用 TTS 这一层"
+	at(30 * time.Minute) // 03:10 发消息的会话：下一条提醒列出 D1
+	for name, got := range map[string]string{"Codex 提醒": codex("UserPromptSubmit", "cx-msg"), "Claude 提醒": claude(promptSubmit, "cl-msg")} {
+		if !strings.Contains(got, "上次提醒后新建或更新的节点") || !strings.Contains(got, want) {
+			t.Fatalf("%s没列出新节点：\n%s", name, got)
+		}
+	}
+	at(40 * time.Minute) // 下一条不再当新变化
+	for name, got := range map[string]string{"Codex 提醒": codex("UserPromptSubmit", "cx-msg"), "Claude 提醒": claude(promptSubmit, "cl-msg")} {
+		if strings.Contains(got, "上次提醒后新建或更新的节点") {
+			t.Fatalf("%s重复列新变化：\n%s", name, got)
+		}
+	}
+	at(5*time.Minute + reflectEvery + time.Minute) // 只调工具的会话：到点的定期反思里列出 D1（间隔是自定的 reflectEvery，不在这里定死）
+	for name, got := range map[string]string{"Codex 反思": codex("PostToolUse", "cx-tool"), "Claude 反思": claude(toolBatch, "cl-tool")} {
+		if !strings.Contains(got, "定期反思") || !strings.Contains(got, want) {
+			t.Fatalf("%s没列出新节点：\n%s", name, got)
+		}
+	}
+	// updated 只到分钟：变化和送出在同一分钟时，送出后再改的照列，下一次不重列（真实宿主实测出过重列）。
+	msg := func() map[string]string {
+		return map[string]string{"Codex 提醒": codex("UserPromptSubmit", "cx-msg"), "Claude 提醒": claude(promptSubmit, "cl-msg")}
+	}
+	at(50 * time.Minute)
+	for _, v := range []string{"第二版摘要", "第三版摘要"} {
+		mustRun(t, dir, "set", "D1", "--summary", v)
+		for name, got := range msg() {
+			if !strings.Contains(got, "D1（进行中）共用 TTS — "+v) {
+				t.Fatalf("%s同一分钟里的变化没列：\n%s", name, got)
+			}
+		}
+	}
+	at(60 * time.Minute)
+	for name, got := range msg() {
+		if strings.Contains(got, "上次提醒后新建或更新的节点") {
+			t.Fatalf("%s重列同一分钟送过的变化：\n%s", name, got)
+		}
 	}
 }
 

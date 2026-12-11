@@ -69,14 +69,60 @@ func TestProjectBindingExplicitUseAndWorkspace(t *testing.T) {
 	if got, _ := bindingHook(t, outside, "parent", "", ""); got != b {
 		t.Fatal("子代理污染父关联", got)
 	}
-	if got, err := bindingHook(t, t.TempDir(), "parent", "foreign-child", ""); err == nil || got != "" {
-		t.Fatalf("跨工作区继承: %s %v", got, err)
+	// 明确选择以会话 id 为准（A20a3c1）：子代理在别的目录也按父会话继承，父换 cwd（哪怕进了另一个项目）也不清掉。
+	if got, err := bindingHook(t, t.TempDir(), "parent", "other-child", ""); err != nil || got != b {
+		t.Fatalf("别的目录的子代理没继承: %s %v", got, err)
 	}
-	if got, err := bindingHook(t, a, "parent", "", ""); err != nil || got != a {
-		t.Fatalf("换cwd仍沿用选择: %s %v", got, err)
+	if got, err := bindingHook(t, a, "parent", "", ""); err != nil || got != b {
+		t.Fatalf("换进另一个项目丢了明确选择: %s %v", got, err)
 	}
-	if got, err := bindingHook(t, outside, "parent", "", ""); err == nil || got != "" {
-		t.Fatalf("旧选择复活: %s %v", got, err)
+	// 没 use 过的会话仍按 cwd 最近的 .agent/（A20a3）。
+	if got, err := bindingHook(t, a, "never-used", "", ""); err != nil || got != a {
+		t.Fatalf("未选择的会话: %s %v", got, err)
+	}
+	if got, err := bindingHook(t, outside, "never-used", "", ""); err == nil || got != "" {
+		t.Fatalf("未选择的会话离开项目仍关联: %s %v", got, err)
+	}
+}
+
+// A20a3c1：Codex Desktop 会改同一线程的 cwd。用户 use 过的项目在之后的生命周期事件、新开的子代理里都还在。
+// 主线程用 codexDirectParentID：codexDeepTranscript 的子代理以它为直接父。
+func TestCodexExplicitProjectSurvivesWorkspaceChange(t *testing.T) {
+	home := isolateReview(t)
+	main := codexDirectParentID
+	first, second, selected, other := filepath.Join(home, "tts"), filepath.Join(home, "chat2"), filepath.Join(home, "selected"), filepath.Join(home, "other")
+	os.MkdirAll(first, 0o777)
+	os.MkdirAll(second, 0o777)
+	for _, p := range []string{selected, other} { // 目标首行带标记，每条消息提醒里也认得出是哪个项目
+		mustRun(t, p, "init")
+		os.WriteFile(filepath.Join(p, ".agent", "goal.md"), []byte("GOAL-"+filepath.Base(p)+"\n"), 0o666)
+	}
+	hook := func(event, cwd string) string {
+		in := map[string]string{"cwd": cwd, "session_id": main}
+		if event == "SubagentStart" {
+			os.Remove(bindingFile(codexChildID)) // 每次都是新派的子代理
+			in = map[string]string{"cwd": cwd, "session_id": codexParentID, "agent_id": codexChildID, "transcript_path": codexDeepTranscript(t, "ordinary_leaf")}
+		}
+		var out bytes.Buffer
+		if err := codexHook(event, strings.NewReader(jsonBody(in)), cwd, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	hook("SessionStart", first)
+	mustRun(t, first, "use", "--session", main, selected)
+	for _, step := range [][2]string{
+		{"UserPromptSubmit", second}, {"SessionStart", second}, {"SubagentStart", t.TempDir()},
+		{"UserPromptSubmit", other}, {"SubagentStart", other}, // 进了另一个项目：明确选择优先
+	} {
+		if got := hook(step[0], step[1]); !strings.Contains(got, "GOAL-selected") || strings.Contains(got, "GOAL-other") {
+			t.Fatalf("%s cwd=%s 丢了明确选择：%s", step[0], step[1], got)
+		}
+	}
+	// 父没有明确选择时，子代理按自己的 cwd（A20a3 原规则）。
+	saveBinding(main, projectBinding{Workspace: second})
+	if got := hook("SubagentStart", other); !strings.Contains(got, "GOAL-other") {
+		t.Fatalf("父未选择时子代理不按自己的 cwd：%s", got)
 	}
 }
 
@@ -176,8 +222,8 @@ func TestProjectRootOnlyLifecycleChangesWorkspace(t *testing.T) {
 			owner, err := readBinding("owner")
 			fresh, _ := readBinding("fresh")
 			want, wantFresh := projectBinding{Workspace: host, Root: selected}, projectBinding{}
-			if tc.lifecycle {
-				want, wantFresh = projectBinding{Workspace: other}, projectBinding{Workspace: other}
+			if tc.lifecycle { // 换工作区不清明确选择（A20a3c1）
+				want, wantFresh = projectBinding{Workspace: other, Root: selected}, projectBinding{Workspace: other}
 			}
 			if err != nil || owner != want || fresh != wantFresh {
 				t.Fatalf("记录的工作区：owner=%+v fresh=%+v %v，应为 %+v、%+v", owner, fresh, err, want, wantFresh)

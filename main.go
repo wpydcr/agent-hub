@@ -49,6 +49,13 @@ const usage = `用法：
 
 func main() {
 	cwd, _ := os.Getwd()
+	cmd := os.Args[1:]
+	if len(cmd) >= 2 && cmd[0] == "-C" {
+		cmd = cmd[2:]
+	}
+	if len(cmd) == 0 || cmd[0] != "hook" {
+		fmt.Print(hooksDown()) // 命令输出开头报钩子没在运行（A20d）；钩子自己的输出是给宿主的 JSON，不加
+	}
 	if err := run(os.Args[1:], cwd, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "agent-hub:", err)
 		os.Exit(1)
@@ -68,8 +75,13 @@ func run(args []string, cwd string, out io.Writer) error {
 		_, err := io.WriteString(out, usage+"\n")
 		return err
 	}
+	// 带 -h、--help 是看用法，不是失败；放在各子命令和 findRoot 之前，项目外也能看（A23d1）
+	if slices.ContainsFunc(args, func(a string) bool { return a == "-h" || a == "--help" }) {
+		_, err := io.WriteString(out, usageOf(args[0])+"\n")
+		return err
+	}
 	if args[0] == "init" {
-		if len(args) > 1 { // init --help 之类不能在当前目录建 .agent/；别的目录用 -C
+		if len(args) > 1 { // init 带多余参数不能在当前目录建 .agent/；别的目录用 -C
 			return errors.New(usage)
 		}
 		return initProject(cwd, out)
@@ -96,7 +108,7 @@ func run(args []string, cwd string, out io.Writer) error {
 		return errors.New(usage)
 	}
 	if len(args) == 3 && args[0] == "hook" && args[1] == "codex" {
-		return codexHook(args[2], os.Stdin, cwd, out)
+		return codexHookSeen(args[2], os.Stdin, cwd, out)
 	}
 	if (len(args) == 2 || len(args) == 3) && args[0] == "hook" && args[1] == "session-start" {
 		tool := "claude" // hooks.json 无参调用；Codex 走 hook codex <事件>
@@ -183,6 +195,20 @@ func run(args []string, cwd string, out io.Writer) error {
 		return confirmGoal(args[1:], root, out)
 	}
 	return errors.New(usage)
+}
+
+// 子命令在 usage 里的那几行；usage 没写的（hook、拼错的）给全文。
+func usageOf(sub string) string {
+	var lines []string
+	for _, l := range strings.Split(usage, "\n") {
+		if rest, ok := strings.CutPrefix(l, "  agent-hub "+sub); ok && (rest == "" || rest[0] == ' ') {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) == 0 {
+		return usage
+	}
+	return "用法：\n" + strings.Join(lines, "\n")
 }
 
 func initProject(dir string, out io.Writer) error {
@@ -735,7 +761,7 @@ agent-hub 命令在 Bash 与 PowerShell 的 PATH 上。写 agent-hub 即可。�
 树的第一层是从目标推出的功能（只有一个顶层项目节点时，它的下级是第一层），按用户要得到的结果命名，不写用哪种做法或技术；做法换了，第一层不动。每个写明服务目标的哪一条。新工作挂在它服务的功能下。先做卡住目标最多的功能。
 
 一件事一个节点：
-1. 开始前，派 agent-hub:mounter 找上级节点和旧节点。然后用 agent-hub new 建节点。在节点 README 的"## 输入"写目的、做什么、完成标准。然后派 agent-hub:checker。checker 判为不合理时，按它说的改，或不做并告诉用户。改动再小、只改规则或文档，也这样做。
+1. 开始前，派 agent-hub:mounter 找上级节点和旧节点，它也找出项目文件里已有的相关产物。然后用 agent-hub new 建节点。在节点 README 的"## 输入"写目的、做什么、完成标准。然后派 agent-hub:checker。checker 判为不合理时，按它说的改，或不做并告诉用户。改动再小、只改规则或文档，也这样做。
 2. 开工时，set --status 进行中。工作过程中，在"## 处理流程"记关键步骤和决定。
 3. 做完时，在"## 结论"逐条写完成标准是否达到和证据。然后 set --status <状态> --summary "<结论一句话>"。状态说这个节点做出的东西现在怎样：在用的（包括后来被换回、或只等别处验证）已完成；停用、等用户定是否恢复的也已完成，摘要第一句写现停用及原因；不在用、被另一个节点的东西顶替的终止，摘要第一句写被谁取代、现在用什么；被用户去掉的终止；做了没成的失败；还在做的进行中，没开始的待定。失败或终止时，写出原因。最后派 agent-hub:curator。curator 交回全局候选时，派 agent-hub:reviewer。在派活说明里写上候选原文和原样记录。
 4. 派子代理做节点的一步时，在派活说明里写明节点编号。要求子代理做完时用 agent-hub set <编号> --summary "<做到哪一步、下一步>" 写进度。
@@ -792,6 +818,9 @@ func sessionStartFor(in io.Reader, cwd string, w io.Writer, tool string) error {
 		}
 		return unassociated(raw, out, true)
 	}
+	if h.AgentID == "" {
+		nodeList(root, h.SessionID) // 注入带着树：节点清单的"新变化"从这里起算（A20b2a）
+	}
 	return inject(root, root != cwd, tool == "claude", out)
 }
 
@@ -846,10 +875,11 @@ func treeSection(root string, trim bool) (string, error) {
 
 const (
 	injectMax = 10000 // Claude Code 钩子输出上限（字符）
-	remindMax = 344   // 提醒的字数上限：原 300，加纠正句记节点编号的 44 字，不挤掉进行中节点（A19c 第 18 条）。300 自定，无出处（A22g 盘点-A A040）
+	remindMax = 344   // 节点清单的字数上限（每条消息提醒、定期反思）。原管整条提醒（300，加纠正句 44 字）；A20b2a 起只管清单，不含目标行和纠正句：原算法 13 个进行中节点时整栏只剩"另有 N 个"。自定，无出处（A22g 盘点-A A040）
 	// 纠正那一句放最前：用户中途的纠正，过去只在节点结束时由 curator 收，常常漏掉（A22e5）
 	remindRule = "这条消息若在纠正你，先把原话、日期和你前一轮做了什么追加到 .agent/lessons.md 末尾，行首写当前进行中节点的编号（如\"- A2c：\"），节点结束时 curator 一并梳理；再做别的。一件事一个节点。做完时，在\"## 结论\"逐条写完成标准是否达到和证据。然后按用法第 3 步选状态，set --status 和 --summary。"
-	remindMore = "- 另有 %d 个进行中的节点。用 agent-hub tree 查看。\n" // 守 remindMax 的配套，同 A040：自定（A22g 盘点-A A042）
+	remindMore    = "- 另有 %d 个进行中的节点。用 agent-hub tree 查看。\n" // 守 remindMax 的配套，同 A040：自定（A22g 盘点-A A042）
+	remindMoreNew = "- 另有 %d 个新建或更新的节点。用 agent-hub tree 查看。\n"
 )
 
 const (
@@ -929,6 +959,11 @@ func toolBatch(in io.Reader, cwd string, out io.Writer) error {
 	for _, name := range names {
 		if m, _ := readMeta(filepath.Join(nodesDir(root), name, "README.md")); m["status"] == "进行中" {
 			if s := reflection(input.SessionID, input.TranscriptPath); s != "" {
+				list, _, err := nodeList(root, input.SessionID) // 只调工具不发消息时，别的会话的新节点也随反思送到（A20b2a）
+				if err != nil {
+					return err
+				}
+				s += list
 				return json.NewEncoder(out).Encode(map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": "PostToolBatch", "additionalContext": s}})
 			}
 			return nil
@@ -965,57 +1000,103 @@ func promptSubmitFor(in io.Reader, cwd string, out io.Writer, claude bool) error
 		}
 		return unassociated(raw, out, false)
 	}
-	goal := goalLine(root)
-	names, err := listNodes(root)
+	list, doing, err := nodeList(root, input.SessionID)
 	if err != nil {
 		return err
 	}
-	var doing [][2]string // 编号标题、摘要
-	for _, name := range names {
-		m, _ := readMeta(filepath.Join(nodesDir(root), name, "README.md"))
-		if m["status"] == "进行中" {
-			doing = append(doing, [2]string{idOf(name) + " " + m["title"], m["summary"]})
-		}
-	}
-	if len(doing) > 0 {
+	if doing > 0 {
 		if claude {
 			fmt.Fprint(out, reflection(input.SessionID, input.TranscriptPath))
 		} else {
 			fmt.Fprint(out, codexReflection(input.SessionID, input.TranscriptPath))
 		} // 普通提醒仍跟在后面：那句“当场记纠正”不能丢（A22e5）
 	}
-	text := "[agent-hub 提醒] 目标：" + goal + "\n进行中的节点："
-	if len(doing) == 0 {
-		text += "无。开工前，按用法第 1 步做。\n"
-	} else {
-		text += "\n"
+	// 来源状态放最前：待核时也要看得到节点。
+	text := "[agent-hub 提醒] " + goalReminder(root) + "目标：" + goalLine(root) + "\n" + list
+	if doing == 0 {
+		text += "进行中的节点：无。开工前，按用法第 1 步做。\n"
 	}
-	runes := func(s string) int { return len([]rune(s)) }
-	// 每个进行中节点平分剩余字数（至少 20 字），宁可截短摘要也先让编号和标题都露出来
-	width := 20 // 至少 20 字：自定，无出处（A22g 盘点-A A080）
-	if len(doing) > 0 {
-		width = max(width, (remindMax-runes(text+remindRule))/len(doing)-3)
-	}
-	for i, d := range doing { // 仍放不下的节点合成一行"另有 N 个"，守住字数上限
-		l := cut(d[0], width)
-		if room := width - runes(l) - 3; d[1] != "" && room >= 8 { // 摘要剩不到 8 字就不显示，免得只剩半个词。要有下限有样本，8 自定（A22g 盘点-A A083）
-			l += " — " + cut(d[1], room)
-		}
-		l = "- " + l + "\n"
-		rest := ""
-		if left := len(doing) - i - 1; left > 0 {
-			rest = fmt.Sprintf(remindMore, left)
-		}
-		if runes(text+l+rest+remindRule) > remindMax {
-			text += fmt.Sprintf(remindMore, len(doing)-i)
-			break
-		}
-		text += l
-	}
-	// 来源状态放最前，不占 remindMax：待核时也要看得到进行中的节点。
-	text = strings.Replace(text, "] ", "] "+goalReminder(root), 1)
 	fmt.Fprintln(out, text+remindRule)
 	return nil
+}
+
+// 节点清单（A20b2a）：先列本会话上次送出以后新建或 set 过（状态、摘要、标题、上级）的节点，不限状态，含别的会话改的；
+// 再按剩余篇幅列其余进行中节点；放不下的合成一行"另有 N 个"。整段守 remindMax。返回进行中节点的个数。
+// 每条消息提醒、两端定期反思、会话开始（注入带着树，结果不用）都调它，共用 <sid>.sent.json，只归程序管。
+// 自己会话改的不排除：节点文件不记是哪个会话改的，没有结构化记录可判。
+func nodeList(root, sid string) (string, int, error) {
+	names, err := listNodes(root)
+	if err != nil {
+		return "", 0, err
+	}
+	// updated 只记到分钟。状态里记上次送出的时间，和那一分钟以后已送出的节点各自的内容：
+	// 同一分钟里送出之后又改的节点内容变了，照列；没变的不再列（A20b2a 真实宿主实测：只按分钟比，同一分钟的变化下一次会再列一遍）。
+	var st struct {
+		Time  time.Time
+		Shown map[string]string
+	}
+	st.Time = now() // 没有记录：从现在起算
+	f := filepath.Join(hubHome(), "sessions", sid+".sent.json")
+	if b, err := os.ReadFile(f); sessRE.MatchString(sid) && err == nil {
+		json.Unmarshal(b, &st)
+	}
+	cutoff, next := st.Time.Truncate(time.Minute), now().Truncate(time.Minute)
+	shown := map[string]string{}
+	var fresh, rest [][2]string // 编号（状态）标题、摘要
+	doing := 0
+	for _, name := range names {
+		m, _ := readMeta(filepath.Join(nodesDir(root), name, "README.md"))
+		if m["status"] == "进行中" {
+			doing++
+		}
+		id, seen := idOf(name), m["status"]+"|"+m["title"]+"|"+m["summary"]
+		u, err := time.ParseInLocation(timeFmt, m["updated"], time.Local)
+		if err == nil && !u.Before(next) {
+			shown[id] = seen
+		}
+		if err == nil && !u.Before(cutoff) && st.Shown[id] != seen {
+			fresh = append(fresh, [2]string{id + "（" + m["status"] + "）" + m["title"], m["summary"]})
+		} else if m["status"] == "进行中" {
+			rest = append(rest, [2]string{id + " " + m["title"], m["summary"]})
+		}
+	}
+	if sessRE.MatchString(sid) {
+		st.Time, st.Shown = now(), shown
+		b, _ := json.Marshal(st)
+		os.MkdirAll(filepath.Dir(f), 0o777)
+		os.WriteFile(f, b, 0o666)
+	}
+	text, budget := "", remindMax
+	add := func(head string, items [][2]string, more string) {
+		if len(items) == 0 {
+			return
+		}
+		text += head
+		// 平分剩余字数（至少 20 字），宁可截短摘要也先让编号和标题露出来；仍放不下的合成一行"另有 N 个"
+		width := max(20, budget/len(items)-3) // 至少 20 字：自定，无出处（A22g 盘点-A A080）
+		var b strings.Builder
+		for i, d := range items {
+			l := cut(d[0], width)
+			if room := width - utf8.RuneCountInString(l) - 3; d[1] != "" && room >= 8 { // 摘要剩不到 8 字就不显示，免得只剩半个词。8 自定（A22g 盘点-A A083）
+				l += " — " + cut(d[1], room)
+			}
+			l = "- " + l + "\n"
+			tail := ""
+			if left := len(items) - i - 1; left > 0 {
+				tail = fmt.Sprintf(more, left)
+			}
+			if utf8.RuneCountInString(b.String()+l+tail) > budget {
+				fmt.Fprintf(&b, more, len(items)-i)
+				break
+			}
+			b.WriteString(l)
+		}
+		text += b.String()
+		budget -= utf8.RuneCountInString(b.String())
+	}
+	add("上次提醒后新建或更新的节点：\n", fresh, remindMoreNew)
+	add("进行中的节点：\n", rest, remindMore)
+	return text, doing, nil
 }
 
 func cut(s string, n int) string {

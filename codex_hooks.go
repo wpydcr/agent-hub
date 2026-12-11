@@ -103,6 +103,9 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 				return err
 			}
 		} else {
+			if event == "SessionStart" && identity.ID == "" {
+				nodeList(root, currentID) // 注入带着树：节点清单的"新变化"从这里起算（A20b2a）
+			}
 			if err := inject(root, root != dir, false, &text); err != nil {
 				return err
 			}
@@ -131,7 +134,15 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		for _, name := range names {
 			m, _ := readMeta(filepath.Join(nodesDir(root), name, "README.md"))
 			if m["status"] == "进行中" {
-				return context(codexReflection(input.SessionID, input.Transcript))
+				s := codexReflection(input.SessionID, input.Transcript)
+				if s != "" { // 只调工具不发消息时，别的会话的新节点也随反思送到（A20b2a）
+					list, _, err := nodeList(root, input.SessionID)
+					if err != nil {
+						return err
+					}
+					s += list
+				}
+				return context(s)
 			}
 		}
 		return nil

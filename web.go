@@ -124,11 +124,16 @@ func projectView(root string) webProject {
 // 全局规则：两份文件开头逐行相同的最长部分是共同部分，其余是各自独有部分。
 func globalPaths() [2]string {
 	h, _ := os.UserHomeDir()
-	codex := os.Getenv("CODEX_HOME")
-	if codex == "" {
-		codex = filepath.Join(h, ".codex")
+	return [2]string{filepath.Join(h, ".claude", "CLAUDE.md"), filepath.Join(codexHome(), "AGENTS.md")}
+}
+
+// Codex 配置根：优先非空 CODEX_HOME，同正式 CLI。
+func codexHome() string {
+	if d := os.Getenv("CODEX_HOME"); d != "" {
+		return d
 	}
-	return [2]string{filepath.Join(h, ".claude", "CLAUDE.md"), filepath.Join(codex, "AGENTS.md")}
+	h, _ := os.UserHomeDir()
+	return filepath.Join(h, ".codex")
 }
 
 type globalView struct {

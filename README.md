@@ -30,8 +30,8 @@ Each project gets:
 
 The plugin provides:
 
-- **Hooks.** At session start they inject the usage guide, the goal, the project rules and the top two levels of the tree (plus any nodes in progress). Every message carries a work reminder. After 30 minutes of autonomous work the agent is prompted to reflect midway. Before the first new file of each turn, the agent is stopped once and asked to state what it is about to do and look for an existing solution first. Before a turn ends, if the agent changed things without a review, or ends by asking you a question, it is asked to run a stop review first.
-- **Dedicated agents.** The mounter finds the parent node for new work and turns up earlier attempts at the same thing. The checker runs the pre-work check, the midway check and the stop review. The curator distills lessons into rules. The reviewer decides whether a rule applies across projects.
+- **Hooks.** At session start they inject the usage guide, the goal, the project rules and the top two levels of the tree (plus any nodes in progress). Every message carries a work reminder. After 30 minutes of autonomous work the agent is prompted to reflect midway. Both list the nodes created or updated since the last one, including those changed by other sessions on the same project, and then the other nodes in progress. Before the first new file of each turn, the agent is stopped once and asked to state what it is about to do and look for an existing solution first. Before a turn ends, if the agent changed things without a review, or ends by asking you a question, it is asked to run a stop review first.
+- **Dedicated agents.** The mounter finds the parent node for new work and turns up earlier attempts at the same thing, plus related work already in the project files (diagnostics, test output, research notes), flagging any that no node records. The checker runs the pre-work check, the midway check and the stop review. The curator distills lessons into rules. The reviewer decides whether a rule applies across projects.
 - **Skills.** `agent-hub:setup` audits your global rules. `agent-hub:import` brings a project with a lot of existing work into agent-hub.
 - **A web page.** `agent-hub web` opens it locally. It shows facts only. You can edit the goal, rules and lessons there; it never assigns work.
 
@@ -84,7 +84,9 @@ Before the agent ends a turn, declares something done, pauses, or moves on to no
 - Claude Code: `claude plugin update agent-hub@agent-hub`. Right after a new commit is pushed, the host may report that it's already up to date for about 30 seconds. Wait a moment and run it again.
 - Codex: `codex plugin marketplace upgrade`.
 
-After every update, Codex marks the agent-hub hooks as modified, and you need to trust them again through either entry point above (`/hooks` in terminal `codex`, or Review hooks in the desktop app). This is a Codex requirement.
+After every update, Codex marks the agent-hub hooks as modified, and you need to trust them again through either entry point above (`/hooks` in terminal `codex`, or Review hooks in the desktop app). This is a Codex requirement. Until you do, the hooks silently don't run: no goal, rules or reminders reach the session, and Codex shows no error. Reinstalling the plugin doesn't fix this; it invalidates the trust again.
+
+To confirm that the hooks are running, open a Codex session after you trust them and have the agent run any agent-hub command, for example `agent-hub tree`. Each hook run records its time and result in `~/.agent-hub/sessions/<session>.hook.<event>.json`. If the session has no hook record, or Codex's own session log shows commands or a new user turn after the last hook run, the command output starts with a line saying the agent-hub hooks are not running and how to trust them again. No such line means the hooks are running.
 
 ## Uninstall
 
