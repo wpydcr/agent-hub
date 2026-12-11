@@ -1,45 +1,47 @@
 # agent-hub
 
-给 Claude Code 和 Codex 用的项目管理系统。它把每个项目的目标、规则、教训和一棵工作节点树存在项目里，在会话的关键时刻自动送给 Agent，并在 Agent 要停下或要动手时拦一下、提醒它核对。人在本机网页上看进展。
+A project management layer for Claude Code and Codex. It keeps each project's goal, rules, lessons and a tree of work nodes inside the project itself, feeds them to the agent at the moments that matter, and steps in when the agent is about to stop or start changing things, so it checks its work first. You follow progress on a local web page.
 
-目前只支持 Windows。程序是一个 exe（`bin/agent-hub.exe`），不需要装任何运行时。
+## Why it exists
 
-## 为什么做这个
+Run Claude Code or Codex on a real project for a few weeks and the same problems keep coming back:
 
-用 Claude Code、Codex 做一个持续几周的真实项目，会反复遇到这些问题：
+- **Sessions don't add up.** Every new session starts from scratch. It doesn't know what was done, what was decided or what already failed. The agent reinvents things, and you lose track of where the project actually stands.
+- **The agent drifts.** In long sessions it gradually stops following its rules and skills. You keep correcting it to get it back to the main goal. Small mistakes pile up, the task slowly wanders off, and later decisions contradict earlier ones.
+- **Important rules don't stick.** Take "find the root cause, don't patch the symptom." Remind the agent and it behaves for a few turns, then slips again.
+- **It acts before it understands.** It starts editing before analyzing the request or finding the root cause, and only rethinks after the change gets reverted.
+- **It mistakes polish for done.** It keeps refining side details and never delivers the core result you asked for. Or the opposite: it stops on its own before the core is finished.
 
-- **多个会话协作难。** 每个新会话都从零开始，不知道前面做过什么、定过什么、失败过什么。Agent 反复造轮子，人也很难看清整个项目进展到了哪里。
-- **Agent 会跑偏。** 长会话里，规则和技能做着做着就不遵循了。用户要反复纠正，Agent 才回到主线目标。小错误长期积累，任务慢慢漂移，前后决定互相冲突。
-- **重要规则反复忘。** 例如"不要打补丁，要找根因"。强调之后好几轮不犯，没多久又犯。
-- **不理解需求就动手。** 没分析需求、没找到根因就开始改，被回滚之后才反思重做。
-- **把完美当作完成。** 为非核心的细节一直打磨，迟迟交不出用户要的核心结果；或者反过来，核心还没做完就自己停下来。
+These share one cause: an agent pays most attention to its latest input. Rule text buried in a long context, and reflection after the fact, only work for a while. So instead of writing more rule documents, agent-hub does four things:
 
-这些问题有一个共同的原因：Agent 最重视最新的输入，长上下文里的规则文字和事后反思只管一阵子。所以 agent-hub 不靠多写规则文档，而是：
+1. **Keeps the project record in the project.** The goal, rules, lessons and node tree are plain files in the project directory. Any session can read them, and you can edit them directly.
+2. **Delivers it at the right moment.** At session start, on every message, during long stretches of autonomous work, and before a turn ends, hooks put the relevant context and reminders right in front of the agent.
+3. **Uses dedicated agents as gatekeepers.** Before work starts, midway, and before stopping, an independent checker agent asks whether the work has drifted from the goal, gone down a rabbit hole, or really delivered the core result.
+4. **Learns from mistakes.** When a piece of work ends, the pitfalls are recorded as they happened, then distilled into rules by root cause and added to the project rules. Rules that apply across projects go through a review before they reach your global rules.
 
-1. **把项目记录放进项目里。** 目标、规则、教训和节点树都是项目目录里的普通文件，任何会话都读得到，人也能直接改。
-2. **在关键时刻送到。** 会话开始、每条消息、长时间自主工作、准备结束一轮时，钩子把相关内容和提醒直接送给 Agent。
-3. **用专职 Agent 把关。** 开工前、中途和停下前，由独立的检查 Agent 核对这件工作是否偏离目标、是否钻牛角尖、核心结果是否真的达到。
-4. **从错误里学。** 一件工作结束后，把踩过的坑原样记下，再从根因提炼成规则，写进项目规则；跨项目通用的，经审核后写进全局规则。
+## What it is
 
-## 它是什么
+Each project gets:
 
-每个项目有：
+- `AGENTS.md`: the project rules, in the project root.
+- `.agent/goal.md`: the project goal. Only a goal you have confirmed counts.
+- `.agent/lessons.md`: the raw record of lessons learned.
+- `.agent/nodes/`: the node tree. A node records one piece of work: a status, a one-line summary, and a README (input, process, conclusion). The tree doubles as the system's design map: the goal determines which features the system needs, and each piece of work hangs under the feature it serves.
 
-- `AGENTS.md`：项目规则，在项目根目录。
-- `.agent/goal.md`：项目目标。用户确认过的目标才算数。
-- `.agent/lessons.md`：教训的原始记录。
-- `.agent/nodes/`：节点树。一个节点是一件工作的记录，有状态、一句话摘要和 README（输入、处理流程、结论）。树同时是系统设计的结构图：从目标推出系统要有哪些功能，每件工作挂在它解决的功能下面。
+The plugin provides:
 
-插件提供：
+- **Hooks.** At session start they inject the usage guide, the goal, the project rules and the top two levels of the tree (plus any nodes in progress). Every message carries a work reminder. After 30 minutes of autonomous work the agent is prompted to reflect midway. Before the first new file of each turn, the agent is stopped once and asked to state what it is about to do and look for an existing solution first. Before a turn ends, if the agent changed things without a review, or ends by asking you a question, it is asked to run a stop review first.
+- **Dedicated agents.** The mounter finds the parent node for new work and turns up earlier attempts at the same thing. The checker runs the pre-work check, the midway check and the stop review. The curator distills lessons into rules. The reviewer decides whether a rule applies across projects.
+- **Skills.** `agent-hub:setup` audits your global rules. `agent-hub:import` brings a project with a lot of existing work into agent-hub.
+- **A web page.** `agent-hub web` opens it locally. It shows facts only. You can edit the goal, rules and lessons there; it never assigns work.
 
-- **钩子**：会话开始时注入用法、目标、项目规则和树的前两层（加进行中的节点）；每条消息带工作提醒；自主工作满 30 分钟提醒中途反思；每一轮第一次新建文件前拦一次，要求先说清要做什么、先查现成的做法；一轮结束前，如果动了手却没复核，或在结尾向用户提问，要求先跑停下复核。
-- **专职 Agent**：挂载（给新工作找上级节点，找出做过的同一件事）、检查（开工检查、中途复查、停下复核）、梳理（把教训提炼成规则）、审核（判断规则是否跨项目通用）。
-- **技能**：`agent-hub:setup` 审计你的全局规则；`agent-hub:import` 把已经做了很多工作的项目接入 agent-hub。
-- **网页**：`agent-hub web` 在本机打开，只显示事实，人可以改目标、规则和教训，不派任务。
+Claude Code and Codex share the same goal, nodes and agent role definitions. The hooks are adapted to each host's events.
 
-Claude Code 和 Codex 共用同一份目标、节点和角色正文，钩子分别适配两边的事件。
+## Platform
 
-## 安装
+agent-hub is a single executable (`bin/agent-hub.exe`) with no runtime to install. It currently ships a Windows binary only; macOS and Linux support is in progress.
+
+## Install
 
 ### Claude Code
 
@@ -48,7 +50,7 @@ claude plugin marketplace add wpydcr/agent-hub
 claude plugin install agent-hub@agent-hub
 ```
 
-新开的会话即生效，会话里可以直接运行 `agent-hub`。
+It takes effect in new sessions, and you can run `agent-hub` directly inside a session.
 
 ### Codex
 
@@ -56,46 +58,49 @@ claude plugin install agent-hub@agent-hub
 codex plugin marketplace add wpydcr/agent-hub
 ```
 
-然后在 Codex 的 Plugins 里安装 agent-hub。用命令行也可以：`codex plugin add agent-hub@agent-hub`。
+Then install agent-hub from Plugins in Codex, or from the command line: `codex plugin add agent-hub@agent-hub`.
 
-装好后要在界面上信任插件的钩子，钩子才会运行：点输入框旁的 Review hooks，或打开 Settings > Hooks。没有添加任何项目时 Settings 页是空的，先添加一个项目。这是 Codex 的规定，agent-hub 不绕过它。
+After installing, you have to trust the plugin's hooks before they run. This is a Codex requirement, and agent-hub doesn't work around it. Trust applies machine-wide, not per project, so the hooks also run in desktop chats without a project. Use either entry point:
 
-### 第一次使用
+- In a terminal, run `codex`, type `/hooks` and trust the agent-hub hooks. You don't need to add a project. If PowerShell blocks scripts, run `codex.cmd` instead.
+- In the desktop app, click Review hooks next to the input box, or open Settings > Hooks. This page only lists hooks from projects you have added, so it is empty if you have none.
 
-按 `agent-hub:setup` 审计当前工具的全局规则。它对照 agent-hub 的预设，找出缺失、冲突和重复，按你的决定写规则。之后再装第二个工具时，也对它审计一次。`agent-hub setup-state` 查看审计状态。
+### First run
 
-## 用法
+Run `agent-hub:setup` to audit the global rules of the tool you're using. It compares them with agent-hub's presets, finds what's missing, conflicting or duplicated, and writes rules as you decide. When you later install agent-hub in the second tool, audit that one too. `agent-hub setup-state` shows the audit status.
 
-- 在一个项目里开会话，对 Agent 说"用 agent-hub 管理这个项目"。它运行 `agent-hub init` 建 `.agent/`，再和你一起写目标。
-- 项目已经做了很多工作时，用 `agent-hub:import` 接入。它先让你确认目标，再从会话记录、文档和 git 历史写出节点树、规则和教训。
-- 会话不在项目目录里时，说清要做哪个项目。Agent 运行 `agent-hub use` 关联当前会话。
-- 看进展：运行 `agent-hub web`，浏览器打开本机网页。`agent-hub web --shortcut` 在桌面放一个快捷方式。
-- 命令一览：运行 `agent-hub`（不带参数）。
+## Usage
 
-准备结束一轮工作、宣告完成、暂停或转去做非核心完善以前，Agent 先运行提醒里给出的 `agent-hub review` 命令，再派检查 Agent 做停下复核。复核从原生会话记录里取用户和委派方的原话，核对这一轮做的事是否达到了委托的目的。钩子只保证复核被运行，不保证模型判断正确；测试通过本身也不算交付。
+- Open a session in a project and tell the agent "use agent-hub to manage this project". It runs `agent-hub init` to create `.agent/`, then writes the goal with you.
+- For a project that already has a lot of work behind it, use `agent-hub:import`. It has you confirm the goal first, then builds the node tree, rules and lessons from session logs, docs and git history.
+- If the session isn't running in the project directory, say which project you mean. The agent runs `agent-hub use` to link the current session to it.
+- To follow progress, run `agent-hub web` to open the local page in your browser. `agent-hub web --shortcut` puts a shortcut on your desktop.
+- For the full command list, run `agent-hub` with no arguments.
 
-## 更新
+Before the agent ends a turn, declares something done, pauses, or moves on to non-essential polish, it runs the `agent-hub review` command given in the reminder and then sends the checker agent to do a stop review. The review pulls the exact words of the user and of whoever delegated the work from the native session logs, and checks whether this turn achieved what was asked. The hooks only guarantee that the review runs, not that the model judges correctly. Passing tests alone don't count as delivery either.
 
-- Claude Code：`claude plugin update agent-hub@agent-hub`。刚有新提交时，宿主约 30 秒内会直接报"已是最新"，稍等再运行一次。
-- Codex：`codex plugin marketplace upgrade`。
+## Update
 
-每次更新后，Codex 会把 agent-hub 的钩子标成已修改，要在 Review hooks 或 Settings > Hooks 里重新信任一次。这是 Codex 的规定。
+- Claude Code: `claude plugin update agent-hub@agent-hub`. Right after a new commit is pushed, the host may report that it's already up to date for about 30 seconds. Wait a moment and run it again.
+- Codex: `codex plugin marketplace upgrade`.
 
-## 卸载
+After every update, Codex marks the agent-hub hooks as modified, and you need to trust them again through either entry point above (`/hooks` in terminal `codex`, or Review hooks in the desktop app). This is a Codex requirement.
 
-- Claude Code：`claude plugin uninstall agent-hub@agent-hub`，再 `claude plugin marketplace remove agent-hub`。
-- Codex：在 Plugins 里卸载 agent-hub，或运行 `codex plugin remove agent-hub@agent-hub`。
-- 各项目里的 `.agent/` 是项目记录本身，卸载不删，要删请手动删。`~/.agent-hub` 里是项目列表、会话状态和规则审计状态，不用了可以删。
+## Uninstall
 
-## 构建
+- Claude Code: `claude plugin uninstall agent-hub@agent-hub`, then `claude plugin marketplace remove agent-hub`.
+- Codex: uninstall agent-hub from Plugins, or run `codex plugin remove agent-hub@agent-hub`.
+- The `.agent/` directory in each project is the project record itself. Uninstalling doesn't delete it; remove it by hand if you want it gone. `~/.agent-hub` holds the project list, session state and rule audit status, and you can delete it once you no longer need it.
 
-装 Go 后，在仓库根目录：
+## Build
+
+With Go installed, from the repository root:
 
 ```
 go build -trimpath -ldflags "-s -w" -o bin/agent-hub.exe .
 go test ./...
 ```
 
-## 许可证
+## License
 
 [MIT](LICENSE)
