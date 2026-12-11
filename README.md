@@ -60,10 +60,13 @@ codex plugin marketplace add wpydcr/agent-hub
 
 Then install agent-hub from Plugins in Codex, or from the command line: `codex plugin add agent-hub@agent-hub`.
 
-After installing, you have to trust the plugin's hooks before they run. This is a Codex requirement, and agent-hub doesn't work around it. Trust applies machine-wide, not per project, so the hooks also run in desktop chats without a project. Use either entry point:
+The Codex hooks are not registered by the plugin. They go into your user hooks file, `~/.codex/hooks.json` (under `CODEX_HOME` if you set it), as fixed commands that run the program inside the installed plugin. Codex ties the trust of plugin hooks to the plugin's whole content, so every plugin update would invalidate it and silently stop the hooks. User hooks are trusted by their definition only: updates replace the program, the commands stay the same, and the trust holds.
 
-- In a terminal, run `codex`, type `/hooks` and trust the agent-hub hooks. You don't need to add a project. If PowerShell blocks scripts, run `codex.cmd` instead.
-- In the desktop app, click Review hooks next to the input box, or open Settings > Hooks. This page only lists hooks from projects you have added, so it is empty if you have none.
+Set up the hooks once after installing:
+
+1. In a Codex session, run the `agent-hub:setup` skill (or ask the agent to). On Codex it first runs `agent-hub codex-hooks`, which adds the agent-hub hooks to `~/.codex/hooks.json` and keeps any hooks you already have there. The agent runs it; you don't need to.
+2. Trust the hooks once. This is a Codex requirement, and agent-hub doesn't work around it. In a terminal, run `codex`, type `/hooks` and trust the agent-hub hooks (if PowerShell blocks scripts, run `codex.cmd`). You don't need to add a project. Trust applies machine-wide, so the hooks also run in desktop chats without a project.
+3. If the Codex desktop app was running, quit it completely and reopen it. Threads that were already open don't pick up new hooks.
 
 ### First run
 
@@ -84,14 +87,16 @@ Before the agent ends a turn, declares something done, pauses, or moves on to no
 - Claude Code: `claude plugin update agent-hub@agent-hub`. Right after a new commit is pushed, the host may report that it's already up to date for about 30 seconds. Wait a moment and run it again.
 - Codex: `codex plugin marketplace upgrade`.
 
-After every update, Codex marks the agent-hub hooks as modified, and you need to trust them again through either entry point above (`/hooks` in terminal `codex`, or Review hooks in the desktop app). This is a Codex requirement. Until you do, the hooks silently don't run: no goal, rules or reminders reach the session, and Codex shows no error. Reinstalling the plugin doesn't fix this; it invalidates the trust again.
+Updating doesn't touch the Codex hooks or their trust: the hook commands in `~/.codex/hooks.json` stay the same and run the updated program. Reinstalling the plugin doesn't affect them either.
 
-To confirm that the hooks are running, open a Codex session after you trust them and have the agent run any agent-hub command, for example `agent-hub tree`. Each hook run records its time and result in `~/.agent-hub/sessions/<session>.hook.<event>.json`. If the session has no hook record, or Codex's own session log shows commands or a new user turn after the last hook run, the command output starts with a line saying the agent-hub hooks are not running and how to trust them again. No such line means the hooks are running.
+Upgrading from an earlier version whose plugin registered the hooks itself: after the update the old plugin hooks are gone, so set up the hooks once as described under Install (the agent runs `agent-hub codex-hooks`, you trust them once in `/hooks`, then restart the desktop app). Later updates need nothing.
+
+To confirm that the hooks are running, open a Codex session and have the agent run any agent-hub command, for example `agent-hub tree`. Each hook run records its time and result in `~/.agent-hub/sessions/<session>.hook.<event>.json`. If the session has no hook record, or Codex's own session log shows commands or a new user turn after the last hook run, the command output starts with a line saying the agent-hub hooks are not running and what to do: if the hooks are missing from `~/.codex/hooks.json`, the agent runs `agent-hub codex-hooks`; then you trust them in `/hooks` and restart the desktop app. No such line means the hooks are running.
 
 ## Uninstall
 
 - Claude Code: `claude plugin uninstall agent-hub@agent-hub`, then `claude plugin marketplace remove agent-hub`.
-- Codex: uninstall agent-hub from Plugins, or run `codex plugin remove agent-hub@agent-hub`.
+- Codex: uninstall agent-hub from Plugins, or run `codex plugin remove agent-hub@agent-hub`. Then delete the agent-hub entries (status message `agent-hub: <event>`) from `~/.codex/hooks.json`; otherwise they keep calling the removed program.
 - The `.agent/` directory in each project is the project record itself. Uninstalling doesn't delete it; remove it by hand if you want it gone. `~/.agent-hub` holds the project list, session state and rule audit status, and you can delete it once you no longer need it.
 
 ## Build

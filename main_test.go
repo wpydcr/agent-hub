@@ -654,6 +654,65 @@ func TestNodeListDeliversOtherSessionChange(t *testing.T) {
 	}
 }
 
+// 会话恢复（resume、压缩、线程恢复）会再跑 SessionStart，它不能吞掉上次提醒后的变化（另一台电脑 12-11 验收：
+// 外面 set A、set B、new C 后 resume，SessionStart 先把 A、B 记成已送出，紧接着的提醒就不列了）。
+func TestNodeListSurvivesResume(t *testing.T) {
+	home := isolateReview(t)
+	dir := filepath.Join(home, "proj")
+	mustRun(t, dir, "init")
+	base := time.Date(2026, 12, 11, 19, 20, 0, 0, time.Local)
+	defer func() { now = time.Now }()
+	at := func(d time.Duration) { now = func() time.Time { return base.Add(d) } }
+	at(0)
+	mustRun(t, dir, "new", "-", "甲事")
+	mustRun(t, dir, "new", "-", "乙事")
+	mustRun(t, dir, "set", "A", "--status", "进行中", "--summary", "旧摘要")
+	hook := map[string]func(event, sid string) string{
+		"Codex": func(event, sid string) string {
+			var out bytes.Buffer
+			tr := filepath.Join(home, sid+".jsonl")
+			os.WriteFile(tr, []byte(codexCLIUser+"\n"), 0o600)
+			if err := codexHook(event, strings.NewReader(jsonBody(map[string]string{"cwd": dir, "session_id": sid, "transcript_path": tr})), dir, &out); err != nil {
+				t.Fatal(err)
+			}
+			return out.String()
+		},
+		"Claude": func(event, sid string) string {
+			var out bytes.Buffer
+			tr := filepath.Join(home, sid+".jsonl")
+			os.WriteFile(tr, []byte(`{"type":"user","timestamp":"2026-12-11T19:21:00+08:00","message":{"content":"继续"}}`+"\n"), 0o600)
+			f := map[string]func(io.Reader, string, io.Writer) error{"SessionStart": sessionStart, "UserPromptSubmit": promptSubmit}[event]
+			if err := f(strings.NewReader(jsonBody(map[string]string{"cwd": dir, "session_id": sid, "transcript_path": tr})), "", &out); err != nil {
+				t.Fatal(err)
+			}
+			return out.String()
+		},
+	}
+	for tool, h := range hook { // 会话开始，两轮
+		sid := "s-" + tool
+		at(time.Minute)
+		h("SessionStart", sid)
+		h("UserPromptSubmit", sid)
+		at(2 * time.Minute)
+		h("UserPromptSubmit", sid)
+	}
+	at(5 * time.Minute) // 外面改节点：A 改摘要、B 设进行中、新建待定的 C
+	mustRun(t, dir, "set", "A", "--summary", "新摘要")
+	mustRun(t, dir, "set", "B", "--status", "进行中")
+	mustRun(t, dir, "new", "-", "丙事")
+	at(8 * time.Minute) // resume：SessionStart 先跑，同一分钟里第三轮提醒
+	for tool, h := range hook {
+		sid := "s-" + tool
+		h("SessionStart", sid)
+		got := h("UserPromptSubmit", sid)
+		for _, want := range []string{"A（进行中）甲事 — 新摘要", "B（进行中）乙事", "C（待定）丙事"} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("%s resume 后的提醒缺 %q：\n%s", tool, want, got)
+			}
+		}
+	}
+}
+
 // 会话开在项目外：执行代理明确选择后注入完整内容，恢复时保留选择。
 func TestAssociate(t *testing.T) {
 	t.Setenv("AGENT_HUB_HOME", t.TempDir())

@@ -45,6 +45,7 @@ const usage = `用法：
   agent-hub review --tool codex|claude --transcript <原生jsonl> --session <原生会话ID>
   agent-hub web [--shortcut] [--no-open]
   agent-hub setup-state [--record claude|codex]
+  agent-hub codex-hooks
   agent-hub -C <目录> <上面任一命令>`
 
 func main() {
@@ -53,8 +54,8 @@ func main() {
 	if len(cmd) >= 2 && cmd[0] == "-C" {
 		cmd = cmd[2:]
 	}
-	if len(cmd) == 0 || cmd[0] != "hook" {
-		fmt.Print(hooksDown()) // 命令输出开头报钩子没在运行（A20d）；钩子自己的输出是给宿主的 JSON，不加
+	if len(cmd) == 0 || cmd[0] != "hook" && cmd[0] != "codex-hooks" {
+		fmt.Print(hooksDown()) // 命令输出开头报钩子没在运行（A20d）；钩子自己的输出是给宿主的 JSON，不加；codex-hooks 正是恢复办法，不加
 	}
 	if err := run(os.Args[1:], cwd, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "agent-hub:", err)
@@ -97,6 +98,13 @@ func run(args []string, cwd string, out io.Writer) error {
 	}
 	if len(args) == 2 && args[0] == "hook" && args[1] == "checker-start" {
 		return checkerStart(os.Stdin, out)
+	}
+	if args[0] == "codex-hooks" && len(args) == 1 {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		return codexHooks(exe, out)
 	}
 	if args[0] == "setup-state" {
 		if len(args) == 1 {
@@ -819,7 +827,7 @@ func sessionStartFor(in io.Reader, cwd string, w io.Writer, tool string) error {
 		return unassociated(raw, out, true)
 	}
 	if h.AgentID == "" {
-		nodeList(root, h.SessionID) // 注入带着树：节点清单的"新变化"从这里起算（A20b2a）
+		nodeBaseline(root, h.SessionID)
 	}
 	return inject(root, root != cwd, tool == "claude", out)
 }
@@ -1022,7 +1030,7 @@ func promptSubmitFor(in io.Reader, cwd string, out io.Writer, claude bool) error
 
 // 节点清单（A20b2a）：先列本会话上次送出以后新建或 set 过（状态、摘要、标题、上级）的节点，不限状态，含别的会话改的；
 // 再按剩余篇幅列其余进行中节点；放不下的合成一行"另有 N 个"。整段守 remindMax。返回进行中节点的个数。
-// 每条消息提醒、两端定期反思、会话开始（注入带着树，结果不用）都调它，共用 <sid>.sent.json，只归程序管。
+// 只有把清单送出的通道（每条消息提醒、两端定期反思）调它，共用 <sid>.sent.json，只归程序管。会话开始走 nodeBaseline。
 // 自己会话改的不排除：节点文件不记是哪个会话改的，没有结构化记录可判。
 func nodeList(root, sid string) (string, int, error) {
 	names, err := listNodes(root)
@@ -1097,6 +1105,14 @@ func nodeList(root, sid string) (string, int, error) {
 	add("上次提醒后新建或更新的节点：\n", fresh, remindMoreNew)
 	add("进行中的节点：\n", rest, remindMore)
 	return text, doing, nil
+}
+
+// 会话开始（两端，含 resume、压缩、线程恢复）只在本会话还没有记录时建基线：注入带着树，从这里起算。
+// 已有记录时不动：它的注入不带清单，记成已送出会吞掉上次提醒后的变化（另一台电脑 12-11 验收，A20b2a）。
+func nodeBaseline(root, sid string) {
+	if _, err := os.Stat(filepath.Join(hubHome(), "sessions", sid+".sent.json")); errors.Is(err, fs.ErrNotExist) {
+		nodeList(root, sid)
+	}
 }
 
 func cut(s string, n int) string {

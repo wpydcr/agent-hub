@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,89 +35,171 @@ func TestSetupContentUsesActiveCodexHome(t *testing.T) {
 	}
 }
 
-func TestCodexPluginCommand(t *testing.T) {
+// Codex 钩子写进 CODEX_HOME/hooks.json（用户钩子），插件不注册（A23c1g）。用户钩子的信任只认定义，命令不变，更新插件不作废信任。
+func TestCodexHooksInstall(t *testing.T) {
 	home := t.TempDir()
-	for _, key := range []string{"HOME", "USERPROFILE", "CODEX_HOME", "AGENT_HUB_HOME"} {
+	for _, key := range []string{"HOME", "USERPROFILE", "AGENT_HUB_HOME"} {
 		t.Setenv(key, filepath.Join(home, key))
 	}
-	var manifest struct {
-		Name   string
-		Skills string
-		Hooks  string
-	}
+	codex := filepath.Join(home, "codex")
+	t.Setenv("CODEX_HOME", codex)
+	os.MkdirAll(codex, 0o777)
+	// 插件不注册钩子，但 plugin.json 的 hooks 键要留着、指向空文件：删掉这个键时 Codex 退回读 hooks/hooks.json（Claude 的），
+	// 隔离实测（npm Codex 0.172）注册了 5 个 Claude 钩子。
+	var manifest struct{ Name, Skills, Hooks string }
 	if err := json.Unmarshal([]byte(readFile(t, ".codex-plugin/plugin.json")), &manifest); err != nil {
 		t.Fatal(err)
 	}
 	if manifest.Name != "agent-hub" || manifest.Skills != "./skills/" || manifest.Hooks != "./hooks/codex.json" {
 		t.Fatalf("manifest: %+v", manifest)
 	}
-	var cfg struct {
-		Hooks map[string][]struct {
-			Hooks []struct {
-				Command                string
-				CommandWindows         string
-				AdditionalContextLimit int
-			}
-		}
+	var plugin struct{ Hooks map[string]any }
+	if err := json.Unmarshal([]byte(readFile(t, "hooks/codex.json")), &plugin); err != nil || len(plugin.Hooks) != 0 {
+		t.Fatalf("插件还在注册 Codex 钩子，会和用户钩子重复，且更新后信任作废：%v %v", plugin.Hooks, err)
 	}
-	if err := json.Unmarshal([]byte(readFile(t, "hooks/codex.json")), &cfg); err != nil {
-		t.Fatal(err)
-	}
+
 	dir := filepath.Join(home, "中文 空格'路径")
-	os.MkdirAll(filepath.Join(dir, "bin"), 0o777)
-	t.Setenv("PLUGIN_ROOT", dir)
+	os.MkdirAll(dir, 0o777)
+	exe := filepath.Join(dir, "agent-hub.exe")
 	source := filepath.Join(home, "helper.go")
 	os.WriteFile(source, []byte(`package main
 import("encoding/json";"io";"os")
 func main(){b,_:=io.ReadAll(os.Stdin);json.NewEncoder(os.Stdout).Encode(map[string]any{"args":os.Args[1:],"input":string(b)})}
 `), 0o666)
-	build := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go.exe"), "build", "-o", filepath.Join(dir, "bin", "agent-hub.exe"), source)
+	build := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go.exe"), "build", "-o", exe, source)
 	if b, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("编译：%v\n%s", err, b)
 	}
-	// 带上真实的分派脚本：Git Bash 按 "$PLUGIN_ROOT/bin/agent-hub" 先找到它，它要转给 agent-hub.exe。
-	os.WriteFile(filepath.Join(dir, "bin", "agent-hub"), []byte(readFile(t, "bin/agent-hub")), 0o777)
-	if len(cfg.Hooks) != 6 {
-		t.Fatalf("事件数 %d", len(cfg.Hooks))
+
+	path := filepath.Join(codex, "hooks.json")
+	own := `{"hooks":[{"type":"command","command":"echo own","timeout":5}]}`
+	os.WriteFile(path, []byte(`{"note":"用户自己的字段","hooks":{"SessionStart":[`+own+`],"Stop":[]}}`), 0o666)
+	install := func(exe string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := codexHooks(exe, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	type handler struct {
+		Command, StatusMessage string
+		AdditionalContextLimit int
+	}
+	type group struct {
+		Matcher string
+		Hooks   []handler
+	}
+	load := func() (map[string]json.RawMessage, map[string][]group) {
+		t.Helper()
+		var file map[string]json.RawMessage
+		var events map[string][]group
+		if err := json.Unmarshal([]byte(readFile(t, path)), &file); err != nil {
+			t.Fatal(err)
+		}
+		json.Unmarshal(file["hooks"], &events)
+		return file, events
+	}
+
+	if out := install(exe); !strings.Contains(out, "/hooks") || !strings.Contains(out, "只需这一次") {
+		t.Fatalf("没告诉用户信任一次：%s", out)
+	}
+	file, events := load()
+	if string(file["note"]) != `"用户自己的字段"` {
+		t.Fatalf("用户的字段丢了：%s", file["note"])
+	}
+	// 信任按"hooks.json 路径:事件:组序号:处理器序号"记：用户已有的组要留在原位，否则它的信任作废
+	var first map[string]json.RawMessage
+	json.Unmarshal(file["hooks"], &first)
+	var session []json.RawMessage
+	json.Unmarshal(first["SessionStart"], &session)
+	if len(session) != 2 || compactJSON(t, session[0]) != own {
+		t.Fatalf("用户已有的 SessionStart 钩子被挪动或改写：%s", first["SessionStart"])
+	}
+	if len(events) != 6 {
+		t.Fatalf("事件数 %d", len(events))
 	}
 	for _, event := range []string{"SessionStart", "SubagentStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"} {
-		groups := cfg.Hooks[event]
-		if len(groups) != 1 || len(groups[0].Hooks) != 1 {
-			t.Fatalf("%s 必须单次注册", event)
+		groups := events[event]
+		if len(groups) == 0 || len(groups[len(groups)-1].Hooks) != 1 {
+			t.Fatalf("%s 没有排在末尾的 agent-hub 钩子：%+v", event, groups)
 		}
-		handler := groups[0].Hooks[0]
-		// JSON 写不了注释，codex.json 的数在这里标：
+		h := groups[len(groups)-1].Hooks[0]
+		// JSON 写不了注释，hooks.json 的数在这里标：
 		// additionalContextLimit 是 additionalContext 外存到磁盘的阈值，单位约为 token；不写时 2500，0 关闭外存
 		// （本机 Codex 0.172 app-server generate-json-schema 的字段说明，work\codex-audit-schema\v2\ConfigRequirementsReadResponse.json:680）。
 		// 本项目 Codex 启动注入 12-08 量得约 6200 字，按 A20c2 在本项目量的"10000 token 约 18000 字"折算约 3400 token，
 		// 超过 2500 会被外存，所以要设得更高；10000 本身自定，无出处（A22g 盘点-A A090、A092）。
 		// 各事件 timeout 10 秒：自定，无出处，钩子实际耗时没量过（A22g 盘点-A A089、A091、A093～A095）。
-		if (event == "SessionStart" || event == "SubagentStart") && handler.AdditionalContextLimit <= 2500 {
-			t.Fatalf("%s 启动内容外存阈值 %d 不高于 Codex 默认 2500，注入会被外存", event, handler.AdditionalContextLimit)
+		if (event == "SessionStart" || event == "SubagentStart") && h.AdditionalContextLimit <= 2500 {
+			t.Fatalf("%s 启动内容外存阈值 %d 不高于 Codex 默认 2500，注入会被外存", event, h.AdditionalContextLimit)
 		}
-		// Codex 在 Windows 用 commandWindows（宿主 PowerShell），其他系统用 command（$SHELL -lc）。
-		// 本机有 Git Bash 的 sh 时，也用它跑 command：经分派脚本转到 bin/agent-hub.exe，验 sh 的引号、路径展开和脚本的 Git Bash 分支。
-		runs := [][]string{{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", handler.CommandWindows}}
-		if sh, err := exec.LookPath("sh"); err == nil {
-			runs = append(runs, []string{sh, "-c", handler.Command})
+		// Codex 在 Windows 用宿主 PowerShell 跑 command，其他系统用 $SHELL -lc。命令按运行平台写，用同一种 shell 验引号和中文路径。
+		run := []string{"sh", "-c", h.Command}
+		if runtime.GOOS == "windows" {
+			run = []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", h.Command}
 		}
-		for _, run := range runs {
-			cmd := exec.Command(run[0], run[1:]...)
-			cmd.Stdin = strings.NewReader(`{"prompt":"中文输入"}`)
-			b, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("命令 %s %s: %v\n%s", event, run[0], err, b)
-			}
-			var got struct {
-				Args  []string
-				Input string
-			}
-			if err = json.Unmarshal(b, &got); err != nil {
-				t.Fatalf("输出：%s", b)
-			}
-			if !reflect.DeepEqual(got.Args, []string{"hook", "codex", event}) || got.Input != `{"prompt":"中文输入"}` {
-				t.Fatalf("参数/stdin 变化（%s）：%s", run[0], b)
-			}
+		cmd := exec.Command(run[0], run[1:]...)
+		cmd.Stdin = strings.NewReader(`{"prompt":"中文输入"}`)
+		b, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("命令 %s: %v\n%s", event, err, b)
+		}
+		var got struct {
+			Args  []string
+			Input string
+		}
+		if err = json.Unmarshal(b, &got); err != nil {
+			t.Fatalf("输出：%s", b)
+		}
+		if !reflect.DeepEqual(got.Args, []string{"hook", "codex", event}) || got.Input != `{"prompt":"中文输入"}` {
+			t.Fatalf("参数/stdin 变化：%s", b)
 		}
 	}
+
+	// 再跑一次：文件一字不改，信任不受影响
+	before := readFile(t, path)
+	if out := install(exe); !strings.Contains(out, "已是最新") || readFile(t, path) != before {
+		t.Fatalf("没变化也改了文件：%s", out)
+	}
+	// 程序位置变了：原位替换，不重复追加，用户的组不动
+	other := filepath.Join(home, "other", "agent-hub.exe")
+	install(other)
+	_, events = load()
+	if s := events["SessionStart"]; len(s) != 2 || s[0].Hooks[0].Command != "echo own" || !strings.Contains(s[1].Hooks[0].Command, "other") {
+		t.Fatalf("换位置后：%+v", s)
+	}
+	// 文件坏了：报错，不覆盖用户的文件
+	os.WriteFile(path, []byte("{坏"), 0o666)
+	if err := codexHooks(exe, io.Discard); err == nil || readFile(t, path) != "{坏" {
+		t.Fatalf("坏文件被覆盖：%v", err)
+	}
+}
+
+func compactJSON(t *testing.T, b []byte) string {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, b); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}
+
+// 注册测试读的 Codex 钩子配置：codex-hooks 写进 hooks.json 的那份。
+func codexHooksJSON(t *testing.T) string {
+	t.Helper()
+	t.Setenv("CODEX_HOME", t.TempDir())
+	_, b, _, err := codexHooksPlan("agent-hub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// "codex" 是 codex-hooks 写的用户钩子，其余是插件里的文件。
+func hookConfig(t *testing.T, path string) string {
+	if path == "codex" {
+		return codexHooksJSON(t)
+	}
+	return readFile(t, path)
 }

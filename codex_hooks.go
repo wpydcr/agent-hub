@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -29,6 +31,108 @@ func codexCommand() (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("Codex 的 agent-hub 命令入口是完整路径 `%s`。在入口后追加子命令，不依赖 PATH。", shellCall(exe)), nil
+}
+
+// Codex 的钩子写进 CODEX_HOME/hooks.json（用户钩子），插件不注册（A23c1g）。插件钩子的信任含整个插件的内容哈希，
+// 插件一更新就作废、钩子停跑；用户钩子的信任只认钩子定义（隔离实测 npm Codex 0.172：换掉命令指向的程序仍 trusted 并运行）。
+// 命令写程序的完整路径（插件副本里的那份，更新时原地换内容），更新插件只换程序，命令不变，用户只在第一次信任。
+// 信任按"hooks.json 路径:事件:组序号:处理器序号"记，所以只在末尾追加、原位替换，不挪用户已有的组。
+var codexEvents = []struct{ name, matcher string }{
+	{"SessionStart", ""}, {"SubagentStart", ""}, {"UserPromptSubmit", ""}, {"PostToolUse", ""}, {"Stop", ""},
+	{"PreToolUse", "request_user_input|request_user_input_async|apply_patch"},
+}
+
+type codexHandler struct {
+	Type                   string `json:"type"`
+	Command                string `json:"command"`
+	StatusMessage          string `json:"statusMessage"`
+	Timeout                int    `json:"timeout"`
+	AdditionalContextLimit int    `json:"additionalContextLimit,omitempty"`
+}
+
+type codexGroup struct {
+	Matcher string         `json:"matcher,omitempty"`
+	Hooks   []codexHandler `json:"hooks"`
+}
+
+// 数值的出处见 codex_plugin_test.go TestCodexHooksInstall 的注释（10 秒、10000 都是自定）。
+func codexHookGroup(exe, event, matcher string) codexGroup {
+	h := codexHandler{Type: "command", Command: shellCall(exe) + " hook codex " + event, StatusMessage: "agent-hub: " + event, Timeout: 10}
+	if event == "SessionStart" || event == "SubagentStart" {
+		h.AdditionalContextLimit = 10000
+	}
+	return codexGroup{matcher, []codexHandler{h}}
+}
+
+// hooks.json 里 agent-hub 的钩子对齐到 exe 后的内容。changed 是要改的事件数，为 0 时 b 为 nil。按 statusMessage 认自己的组。
+func codexHooksPlan(exe string) (path string, b []byte, changed int, err error) {
+	path = filepath.Join(codexHome(), "hooks.json")
+	var file map[string]json.RawMessage
+	var events map[string][]json.RawMessage
+	old, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return path, nil, 0, err
+	}
+	if len(bytes.TrimSpace(old)) > 0 {
+		if err = json.Unmarshal(old, &file); err == nil && file["hooks"] != nil {
+			err = json.Unmarshal(file["hooks"], &events)
+		}
+		if err != nil {
+			return path, nil, 0, fmt.Errorf("%s 不是有效的钩子文件，没有改它：%w", path, err)
+		}
+	}
+	if file == nil {
+		file = map[string]json.RawMessage{}
+	}
+	if events == nil {
+		events = map[string][]json.RawMessage{}
+	}
+	for _, e := range codexEvents {
+		want := codexHookGroup(exe, e.name, e.matcher)
+		raw, _ := json.Marshal(want)
+		var got codexGroup
+		i := slices.IndexFunc(events[e.name], func(r json.RawMessage) bool {
+			got = codexGroup{}
+			json.Unmarshal(r, &got)
+			return slices.ContainsFunc(got.Hooks, func(h codexHandler) bool { return h.StatusMessage == want.Hooks[0].StatusMessage })
+		})
+		switch {
+		case i < 0:
+			events[e.name] = append(events[e.name], raw)
+		case !reflect.DeepEqual(got, want):
+			events[e.name][i] = raw
+		default:
+			continue
+		}
+		changed++
+	}
+	if changed == 0 {
+		return path, nil, 0, nil
+	}
+	file["hooks"], _ = json.Marshal(events)
+	b, err = json.MarshalIndent(file, "", "  ")
+	return path, b, changed, err
+}
+
+const codexTrustAsk = "请用户在终端运行 codex（PowerShell 禁止脚本时用 codex.cmd），输入 /hooks，信任 agent-hub 的钩子。只需这一次：以后更新插件只换程序，钩子命令不变，信任不作废。" +
+	"信任后新开的会话生效；正开着的 Codex 桌面版要完全退出再重开，它已开的线程不读新钩子。\n"
+
+// agent-hub codex-hooks：把 Codex 钩子写进用户钩子文件。不写信任，信任由用户在 Codex 里确认。
+func codexHooks(exe string, out io.Writer) error {
+	path, b, changed, err := codexHooksPlan(exe)
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		_, err = fmt.Fprintf(out, "%s 里 agent-hub 的 Codex 钩子已是最新，没有改动。\n", path)
+		return err
+	}
+	os.MkdirAll(filepath.Dir(path), 0o777)
+	if err = writeFile(path, b); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "已把 agent-hub 的 %d 个 Codex 钩子写进 %s，命令指向 %s。\n%s", changed, path, exe, codexTrustAsk)
+	return err
 }
 
 // Codex 有独立事件和原生回合状态。不要按 session_id 是否存在猜平台。
@@ -104,7 +208,7 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 			}
 		} else {
 			if event == "SessionStart" && identity.ID == "" {
-				nodeList(root, currentID) // 注入带着树：节点清单的"新变化"从这里起算（A20b2a）
+				nodeBaseline(root, currentID)
 			}
 			if err := inject(root, root != dir, false, &text); err != nil {
 				return err

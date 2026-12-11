@@ -24,9 +24,9 @@ func TestAskHookRegistered(t *testing.T) {
 		tools      []string
 	}{
 		{"hooks/hooks.json", "hook ask", []string{"AskUserQuestion", "Write"}},
-		{"hooks/codex.json", "hook codex PreToolUse", []string{"request_user_input", "request_user_input_async", "apply_patch"}},
+		{"codex", "hook codex PreToolUse", []string{"request_user_input", "request_user_input_async", "apply_patch"}},
 	} {
-		if err := json.Unmarshal([]byte(readFile(t, c.path)), &cfg); err != nil {
+		if err := json.Unmarshal([]byte(hookConfig(t, c.path)), &cfg); err != nil {
 			t.Fatal(err)
 		}
 		for _, tool := range c.tools {

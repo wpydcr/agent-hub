@@ -23,8 +23,8 @@ func TestStopRegistered(t *testing.T) {
 			}
 		}
 	}
-	for path, call := range map[string]string{"hooks/hooks.json": "hook stop", "hooks/codex.json": "hook codex Stop"} {
-		if err := json.Unmarshal([]byte(readFile(t, path)), &cfg); err != nil {
+	for path, call := range map[string]string{"hooks/hooks.json": "hook stop", "codex": "hook codex Stop"} {
+		if err := json.Unmarshal([]byte(hookConfig(t, path)), &cfg); err != nil {
 			t.Fatal(err)
 		}
 		found := false
