@@ -1,0 +1,20 @@
+{
+  "name": "agent-hub",
+  "interface": {
+    "displayName": "agent-hub"
+  },
+  "plugins": [
+    {
+      "name": "agent-hub",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

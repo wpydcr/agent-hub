@@ -1,0 +1,354 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const reviewHead = "# 停下复核即时摘要\n"
+
+// 只准备材料。独立派发和收到结论后的实际动作仍由执行代理完成。
+func review(args []string, cwd string, out io.Writer) error {
+	fs := flag.NewFlagSet("review", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	tool := fs.String("tool", "", "")
+	transcript := fs.String("transcript", "", "")
+	sid := fs.String("session", "", "")
+	if fs.Parse(args) != nil || fs.NArg() != 0 || (*tool != "codex" && *tool != "claude") || *transcript == "" || !sessRE.MatchString(*sid) {
+		return errors.New("用法：agent-hub review --tool codex|claude --transcript <原生jsonl> --session <原生会话ID>")
+	}
+	p := *transcript
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(cwd, p)
+	}
+	p, err := filepath.Abs(p)
+	if err != nil {
+		return err
+	}
+	evidence, sources, err := reviewEvidence(*tool, p)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(hubHome(), "sessions")
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		return err
+	}
+	file := filepath.Join(dir, *sid+".review.md")
+	sourceFile := filepath.Join(dir, *sid+".review.sources.md")
+	if err := os.WriteFile(sourceFile, []byte(sources), 0o666); err != nil {
+		return err
+	}
+	material := reviewHead + "\n完整输入来源索引：" + sourceFile + "\n先读索引，按本次委托找到原要求与相关前段工具行。最近输入不等于整个委托。\n\n" + evidence + "\n生成时间：" + now().Format(time.RFC3339Nano) + "\n原生会话：" + p + "\n平台：" + *tool + "\n"
+	if err := os.WriteFile(file, []byte(material), 0o666); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "即时材料："+file)
+	fmt.Fprintln(out, reviewDispatch(*tool, file))
+	return nil
+}
+
+// 沿用原生用户来源和 Claude opener。工具字段不裁字数，保留参数、关联 ID、结果和产物路径。
+func reviewEvidence(tool, transcript string) (string, string, error) {
+	f, err := os.Open(transcript)
+	if err != nil {
+		return "", "", err
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		return "", "", err
+	}
+	// 固定本次字节边界。复核期间的追加不属于这次快照。
+	r := bufio.NewReaderSize(io.NewSectionReader(f, 0, stat.Size()), 1<<20)
+	meta := map[string]bool{}
+	if tool == "claude" {
+		meta = metaSetReader(io.NewSectionReader(f, 0, stat.Size()))
+	}
+	var records, sources strings.Builder
+	start, src, end := 0, 0, 0 // start：本轮起点；src：来源索引当前一段的起点
+	lastInput, lastKind := "", ""
+	human := false
+	writeSource := func(lastLine int) {
+		if src == 0 {
+			return
+		}
+		fmt.Fprintf(&sources, "## %s\n\n输入源行：第 %d 行\n", lastKind, src)
+		if src < lastLine {
+			fmt.Fprintf(&sources, "后续原生记录：第 %d–%d 行\n", src+1, lastLine)
+		} else {
+			fmt.Fprintln(&sources, "后续原生记录：无")
+		}
+		fmt.Fprintf(&sources, "\n%s\n\n", lastInput)
+	}
+	for n := 1; ; n++ {
+		line, readErr := r.ReadBytes('\n')
+		if len(line) > 0 {
+			end = n
+		}
+		if len(bytes.TrimSpace(line)) > 0 {
+			var e record
+			if err := json.Unmarshal(line, &e); err != nil {
+				return "", "", fmt.Errorf("原生会话第 %d 行无效：%w", n, err)
+			}
+			if !e.IsSidechain {
+				open := ""
+				kind := "用户原话"
+				if tool == "codex" {
+					if e.Type == "response_item" && (e.Payload.Type == "message" && e.Payload.Role == "user" || e.Payload.Type == "agent_message") {
+						var c codexRecord
+						if err := json.Unmarshal(line, &c); err != nil {
+							return "", "", err
+						}
+						c.Line = n
+						var delegated bool
+						open, delegated = c.workOpener()
+						kind = "人类原话"
+						if delegated {
+							kind = "父代理委派来源（正文加密不可读）"
+						} else if open != "" {
+							open = c.userTextRaw()
+						}
+					}
+				} else if e.Type == "user" {
+					// 已送入的真实消息才开始本轮。同文消息也各自开启一轮，排队不代表已送入。
+					var delegated bool
+					open, delegated = opener(e, e.said(), meta)
+					if delegated {
+						kind = "委派方 opener 原文"
+					} else if open != "" && text(e.Message.Content) != "" {
+						open = textRaw(e.Message.Content)
+					}
+					if e.Queued {
+						kind = "用户原话（回合中途送入）"
+					}
+				}
+				if open != "" {
+					human = human || !strings.Contains(kind, "委派")
+					writeSource(n - 1)
+					src = n
+					lastInput, lastKind = open, kind
+					// 回合中途的消息只进来源索引，不清主材料：清了会丢掉它之前动手的记录（A21b5f）
+					if !e.Queued || start == 0 {
+						start = n
+						records.Reset()
+					}
+				}
+				if visible := reviewVisibleText(tool, e); start > 0 && strings.TrimSpace(visible) != "" {
+					fmt.Fprintf(&records, "### 第 %d 行：助手可见原文\n\n%s\n\n", n, visible)
+				}
+				if selected := reviewToolRecord(tool, e, line); start > 0 && len(selected) > 0 {
+					fmt.Fprintf(&records, "### 第 %d 行\n\n本条结构化退出码：%s\n\n", n, reviewExitCode(selected))
+					// 缩进的原生 JSON 不会被工具输出中的 Markdown 围栏截断。
+					fmt.Fprintf(&records, "    %s\n\n", bytes.TrimRight(selected, "\r\n"))
+				}
+			}
+		}
+		if readErr != nil {
+			if readErr != io.EOF {
+				return "", "", readErr
+			}
+			break
+		}
+	}
+	if start == 0 {
+		return "", "", errors.New("未找到真实用户或已有 opener 确定的输入起点；未生成即时材料")
+	}
+	writeSource(end)
+	boundary := fmt.Sprintf("快照末行：第 %d 行。原生会话后续追加不属于本次材料。\n", end)
+	noHuman := ""
+	if !human {
+		noHuman = "本会话没有人类原话出处：下列输入都来自委派方。归给用户的说法在这里找不到用户本人的动作，判无出处，往上游追。\n"
+	}
+	sourceIndex := "# 完整输入来源\n\n原生会话：" + transcript + "\n" + boundary + noHuman + "\n以下是全部真实用户/opener 输入，保留原文和源行。范围按相邻输入分段，不判断哪条是新任务。按本次委托补核相关前段原生记录；索引不复制全会话工具输出。\n\n" + sources.String()
+	latest := ""
+	if strings.HasPrefix(lastKind, "父代理委派来源") {
+		latest = "\n## 原生委派来源\n\n" + lastInput + "\n"
+	}
+	return boundary + fmt.Sprintf("最近输入之后的原生范围：第 %d–%d 行。以下保留助手可见原文、工具参数、结果及源行。完整原要求见来源索引。成败不按输出关键词推断；退出码只代表该命令，不能证明用户结果。\n\n## 最近输入之后的原生记录\n\n%s", start, end, &records) + latest, sourceIndex, nil
+}
+
+// Claude SubagentStart，只注册给 agent-hub:checker（hooks.json 的 matcher）。
+// 实测 2.1.331：输入的 transcript_path 是根会话的记录，子代理再派 checker 时也是根会话；输入里没有派活说明。
+// 开工检查据此核派活说明里归给用户的说法，不只读父代理的转述（A21b16）。
+func checkerStart(in io.Reader, out io.Writer) error {
+	var h struct {
+		SessionID  string `json:"session_id"`
+		Transcript string `json:"transcript_path"`
+	}
+	raw, _ := io.ReadAll(in)
+	json.Unmarshal(raw, &h)
+	text := "[agent-hub 用户本人的记录] 钩子没拿到父会话记录。派活说明里归给用户的说法无出处可核，往上游追。\n"
+	if sessRE.MatchString(h.SessionID) && h.Transcript != "" {
+		text = "[agent-hub 用户本人的记录] 原生会话记录：" + h.Transcript + "\n"
+		_, sources, err := reviewEvidence("claude", h.Transcript)
+		file := filepath.Join(hubHome(), "sessions", h.SessionID+".start.sources.md")
+		if err == nil {
+			err = os.MkdirAll(filepath.Dir(file), 0o777)
+		}
+		if err == nil {
+			err = os.WriteFile(file, []byte(sources), 0o666)
+		}
+		if err != nil {
+			text += "来源索引没生成：" + err.Error() + "。直接读原生记录核；找不到用户本人的动作，判无出处，往上游追。\n"
+		} else {
+			text += "来源索引：" + file + "\n"
+		}
+		// 手机发来的消息排队记录没有正文，提示钩子运行时它还没写进记录，摘要会漏（A21b5g）。checker 启动时按现在的记录重写。
+		dg := filepath.Join(hubHome(), "sessions", h.SessionID+".digest.md")
+		if _, err := os.Stat(dg); err == nil {
+			if d := digest(h.Transcript); d != "" {
+				os.WriteFile(dg, []byte(d), 0o666)
+			}
+		}
+	}
+	return json.NewEncoder(out).Encode(map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": "SubagentStart", "additionalContext": text}})
+}
+
+// 只取助手可见文字，不复制 reasoning、thinking 或其他私有内容。
+func reviewVisibleText(tool string, e record) string {
+	raw := e.Message.Content
+	want := "text"
+	if tool == "codex" {
+		if e.Type != "response_item" || e.Payload.Type != "message" || e.Payload.Role != "assistant" {
+			return ""
+		}
+		raw, want = e.Payload.Content, "output_text"
+	} else if e.Type != "assistant" {
+		return ""
+	}
+	var plain string
+	if json.Unmarshal(raw, &plain) == nil {
+		return plain
+	}
+	var parts []struct{ Type, Text string }
+	json.Unmarshal(raw, &parts)
+	var visible []string
+	for _, p := range parts {
+		if p.Type == want {
+			visible = append(visible, p.Text)
+		}
+	}
+	return strings.Join(visible, "\n")
+}
+
+func reviewToolRecord(tool string, e record, line []byte) []byte {
+	if tool == "codex" {
+		if e.Type == "response_item" {
+			switch e.Payload.Type {
+			case "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output":
+				return line
+			}
+		}
+		if e.Type == "event_msg" && e.Payload.Type == "item_completed" {
+			var native struct {
+				Payload struct{ Item struct{ Type string } }
+			}
+			json.Unmarshal(line, &native)
+			if native.Payload.Item.Type == "CommandExecution" {
+				return line
+			}
+		}
+		return nil
+	}
+	if e.Type != "assistant" && e.Type != "user" {
+		return nil
+	}
+	var parts []json.RawMessage
+	json.Unmarshal(e.Message.Content, &parts)
+	var selected []json.RawMessage
+	for _, part := range parts {
+		var block struct{ Type string }
+		json.Unmarshal(part, &block)
+		if block.Type == "tool_use" || block.Type == "tool_result" {
+			selected = append(selected, part)
+		}
+	}
+	if len(selected) == 0 {
+		return nil
+	}
+	native := map[string]any{"type": e.Type, "timestamp": e.Timestamp, "message": map[string]any{"content": selected}}
+	if len(e.ToolUseResult) > 0 {
+		native["toolUseResult"] = e.ToolUseResult
+	}
+	data, _ := json.Marshal(native)
+	return data
+}
+
+// 只读取已观察到的原生结构。不在 stdout、命令正文或任意嵌套 JSON 中搜退出码。
+func reviewExitCode(line []byte) string {
+	var e struct {
+		Type    string
+		Payload struct {
+			Type   string
+			Output json.RawMessage
+			Item   struct {
+				Type     string
+				ExitCode *int `json:"exit_code"`
+			}
+		}
+	}
+	json.Unmarshal(line, &e)
+	if e.Type == "event_msg" && e.Payload.Type == "item_completed" && e.Payload.Item.Type == "CommandExecution" && e.Payload.Item.ExitCode != nil {
+		return fmt.Sprint(*e.Payload.Item.ExitCode)
+	}
+	if e.Type == "response_item" && e.Payload.Type == "function_call_output" {
+		var output string
+		if json.Unmarshal(e.Payload.Output, &output) == nil {
+			var result struct {
+				ExitCode *int `json:"exit_code"`
+			}
+			if json.Unmarshal([]byte(output), &result) == nil && result.ExitCode != nil {
+				return fmt.Sprint(*result.ExitCode)
+			}
+		}
+	}
+	return "未知（没有可用的原生结构化退出码；核对原记录，不据文字猜成功）"
+}
+
+func reviewDispatch(tool, file string) string {
+	if tool == "codex" {
+		return "下一步必须用 spawn_agent 新建独立子代理，task_name 为 " + codexCheckName("agent_hub_checker_stop") + "，fork_turns 为 none。用本次生成的名字，不用 followup_task 复用旧核查。派活说明写：" + codexCheckerPrompt("停下复核", file) + "。本命令没有派发。父代理收到具体结论后实际执行，并正常回复用户；不以一行核对代替答复。"
+	}
+	return "下一步必须派独立的 agent-hub:checker，派活说明写：停下复核，摘要文件 " + file + "。本命令没有派发。父代理收到具体结论后实际执行，并正常回复用户；不以一行核对代替答复。"
+}
+
+// 启动协议自带同源角色入口。宿主漏送 SubagentStart 时，仍按当前规范执行。
+func codexCheckerPrompt(mode, file string) string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "角色入口不可用：" + err.Error()
+	}
+	role := filepath.Join(filepath.Dir(filepath.Dir(exe)), "agents", "checker.md")
+	return "执行独立核查任务。先读取角色文件 " + role + "，按其中“" + mode + "”一节执行；再读取本次即时材料 " + file
+}
+
+func reviewReminder(tool, sid, transcript string) string {
+	if !sessRE.MatchString(sid) || transcript == "" {
+		return ""
+	}
+	command, err := reviewCommand(tool, sid, transcript)
+	if err != nil {
+		return "交付前复核入口不可用：" + err.Error() + "\n"
+	}
+	// 条件与 Stop 的甲、乙同一判据；没接入项目的会话也一样（A21b2c1a）
+	return "[agent-hub 交付前复核] 这一轮改了文件、跑了命令，或要在结尾向用户提问时，准备结束前在 PowerShell 运行 `" + command + "`，按输出做。没接入 agent-hub 项目的会话也一样。\n"
+}
+
+// 本会话的 review 命令（PowerShell）。结束拦截（stop_hook.go）也用它。
+func reviewCommand(tool, sid, transcript string) (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	return "& " + quote(exe) + " review --tool " + tool + " --transcript " + quote(transcript) + " --session " + quote(sid), nil
+}

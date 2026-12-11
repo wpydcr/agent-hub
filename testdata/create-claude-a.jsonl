@@ -1,0 +1,88 @@
+{"_line":14,"type":"queue-operation","timestamp":"2026-12-10T15:16:38.141Z","operation":"enqueue","content":"样本消息 a1"}
+{"_line":15,"type":"queue-operation","timestamp":"2026-12-10T15:16:38.141Z","operation":"dequeue"}
+{"_line":20,"type":"user","timestamp":"2026-12-10T14:36:39.968Z","origin":{"kind":"human"},"message":{"role":"user","content":"样本消息 a2"}}
+{"_line":37,"type":"assistant","timestamp":"2026-12-10T14:36:48.684Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01AJgtR5ADE7KGPH1zGfS9S2","name":"mcp__ccd_turn__update_plan","input":{}}]}}
+{"_line":38,"type":"user","timestamp":"2026-12-10T14:36:48.777Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01AJgtR5ADE7KGPH1zGfS9S2","content":"样本输出"}]}}
+{"_line":39,"type":"assistant","timestamp":"2026-12-10T14:36:49.448Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01FtX3z9Rdj8mPRQtVACgnth","name":"Bash","input":{}}]}}
+{"_line":40,"type":"user","timestamp":"2026-12-10T14:36:49.835Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01FtX3z9Rdj8mPRQtVACgnth","content":"样本输出"}]}}
+{"_line":45,"type":"assistant","timestamp":"2026-12-10T14:36:52.171Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01LRa1QJQRSaBXX5o7gWYFxo","name":"Bash","input":{}}]}}
+{"_line":46,"type":"user","timestamp":"2026-12-10T14:36:52.468Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01LRa1QJQRSaBXX5o7gWYFxo","content":"样本输出"}]}}
+{"_line":47,"type":"assistant","timestamp":"2026-12-10T14:36:54.279Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_018AENG9ZnfQF382EZwXRp9r","name":"Bash","input":{}}]}}
+{"_line":48,"type":"user","timestamp":"2026-12-10T14:36:54.963Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_018AENG9ZnfQF382EZwXRp9r","content":"样本输出"}]}}
+{"_line":49,"type":"assistant","timestamp":"2026-12-10T14:36:57.344Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01ET4X2CKiQXVxVDXMq4uNWA","name":"Bash","input":{}}]}}
+{"_line":50,"type":"user","timestamp":"2026-12-10T14:36:57.792Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01ET4X2CKiQXVxVDXMq4uNWA","content":"样本输出"}]}}
+{"_line":52,"type":"assistant","timestamp":"2026-12-10T14:37:00.967Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01E3Q3hGCn5M17C3eBd9C85b","name":"Bash","input":{}}]}}
+{"_line":53,"type":"user","timestamp":"2026-12-10T14:37:01.124Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01E3Q3hGCn5M17C3eBd9C85b","content":"样本输出"}]}}
+{"_line":56,"type":"assistant","timestamp":"2026-12-10T14:37:42.392Z","message":{"role":"assistant","content":[{"type":"text","text":"样本回复 a3"}]}}
+{"_line":57,"type":"assistant","timestamp":"2026-12-10T14:37:44.056Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_019mQKuQYfain78jRhtQCwqS","name":"mcp__ccd_turn__wrap_up","input":{}}]}}
+{"_line":58,"type":"user","timestamp":"2026-12-10T14:37:44.124Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_019mQKuQYfain78jRhtQCwqS","content":"样本输出"}]}}
+{"_line":59,"type":"assistant","timestamp":"2026-12-10T14:37:45.895Z","message":{"role":"assistant","content":[{"type":"text","text":"样本回复 a4"}]}}
+{"_line":62,"type":"user","timestamp":"2026-12-10T14:41:17.652Z","origin":{"kind":"human"},"message":{"role":"user","content":"样本消息 a5"}}
+{"_line":65,"type":"assistant","timestamp":"2026-12-10T14:41:32.089Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_014qqaEQuroRHkJRZ1z7VNdp","name":"Write","input":{"file_path":"C:\\work\\project\\file_a6.txt"}}]}}
+{"_line":66,"type":"user","timestamp":"2026-12-10T14:41:32.168Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_014qqaEQuroRHkJRZ1z7VNdp","content":"样本输出"}]},"toolUseResult":{"type":"create","filePath":"C:\\work\\project\\file_a6.txt"}}
+{"_line":67,"type":"assistant","timestamp":"2026-12-10T14:41:33.268Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01JBKrCPKiqsy9PY3HSXtRL2","name":"Bash","input":{}}]}}
+{"_line":68,"type":"user","timestamp":"2026-12-10T14:41:33.449Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01JBKrCPKiqsy9PY3HSXtRL2","content":"样本输出"}]}}
+{"_line":70,"type":"assistant","timestamp":"2026-12-10T14:41:35.966Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01Y8T5zyZFUQCJGnkk8TJGQk","name":"mcp__ccd_turn__wrap_up","input":{}}]}}
+{"_line":71,"type":"user","timestamp":"2026-12-10T14:41:36.022Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01Y8T5zyZFUQCJGnkk8TJGQk","content":"样本输出"}]}}
+{"_line":72,"type":"assistant","timestamp":"2026-12-10T14:41:42.125Z","message":{"role":"assistant","content":[{"type":"text","text":"样本回复 a7"}]}}
+{"_line":75,"type":"user","timestamp":"2026-12-10T14:42:14.982Z","origin":{"kind":"human"},"message":{"role":"user","content":"样本消息 a8"}}
+{"_line":78,"type":"assistant","timestamp":"2026-12-10T14:42:26.664Z","message":{"role":"assistant","content":[{"type":"text","text":"样本回复 a9"}]}}
+{"_line":79,"type":"assistant","timestamp":"2026-12-10T14:42:30.132Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01CWsxgSLDwHZAuAjDaRC9FR","name":"mcp__ccd_turn__update_plan","input":{}}]}}
+{"_line":80,"type":"user","timestamp":"2026-12-10T14:42:30.182Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01CWsxgSLDwHZAuAjDaRC9FR","content":"样本输出"}]}}
+{"_line":81,"type":"assistant","timestamp":"2026-12-10T14:42:37.087Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_014Qpx9ag63TV763grZc7MfT","name":"Agent","input":{}}]}}
+{"_line":82,"type":"assistant","timestamp":"2026-12-10T14:42:42.877Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01QQSjCez8q69c7nBRRT3yDd","name":"Agent","input":{}}]}}
+{"_line":83,"type":"assistant","timestamp":"2026-12-10T14:42:49.109Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01EPD6wo28xjVxgfzg9PSpYP","name":"Agent","input":{}}]}}
+{"_line":84,"type":"assistant","timestamp":"2026-12-10T14:42:55.681Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_017qy3o9gJpSjKadTK8QgzDj","name":"Agent","input":{}}]}}
+{"_line":85,"type":"user","timestamp":"2026-12-10T14:42:55.708Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_014Qpx9ag63TV763grZc7MfT","content":"样本输出"}]}}
+{"_line":86,"type":"user","timestamp":"2026-12-10T14:42:55.713Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01QQSjCez8q69c7nBRRT3yDd","content":"样本输出"}]}}
+{"_line":87,"type":"user","timestamp":"2026-12-10T14:42:55.719Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01EPD6wo28xjVxgfzg9PSpYP","content":"样本输出"}]}}
+{"_line":88,"type":"user","timestamp":"2026-12-10T14:42:55.720Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_017qy3o9gJpSjKadTK8QgzDj","content":"样本输出"}]}}
+{"_line":90,"type":"assistant","timestamp":"2026-12-10T14:42:59.006Z","message":{"role":"assistant","content":[{"type":"text","text":"样本回复 a10"}]}}
+{"_line":91,"type":"assistant","timestamp":"2026-12-10T14:42:59.007Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01ApMzEFRfPyRPgSHh68x6P6","name":"Skill","input":{}}]}}
+{"_line":92,"type":"user","timestamp":"2026-12-10T14:42:59.025Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01ApMzEFRfPyRPgSHh68x6P6","content":"样本输出"}]}}
+{"_line":93,"type":"user","timestamp":"2026-12-10T14:42:59.024Z","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill 样本消息 a11"}]}}
+{"_line":96,"type":"assistant","timestamp":"2026-12-10T14:43:03.104Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01LmUV6f5Yw52mccr1Ka8YLD","name":"Bash","input":{}}]}}
+{"_line":97,"type":"user","timestamp":"2026-12-10T14:43:04.449Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01LmUV6f5Yw52mccr1Ka8YLD","content":"样本输出"}]},"toolUseResult":"Error: Exit code 2"}
+{"_line":99,"type":"assistant","timestamp":"2026-12-10T14:43:09.400Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_017TJfJMovSVe6xyQeJnZm2U","name":"Bash","input":{}}]}}
+{"_line":100,"type":"user","timestamp":"2026-12-10T14:43:22.832Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_017TJfJMovSVe6xyQeJnZm2U","content":"样本输出"}]}}
+{"_line":102,"type":"assistant","timestamp":"2026-12-10T14:43:31.021Z","message":{"role":"assistant","content":[{"type":"text","text":"样本回复 a12"}]}}
+{"_line":105,"type":"user","timestamp":"2026-12-10T14:45:22.833Z","isMeta":true,"message":{"role":"user","content":"<system-reminder>\n样本消息 a13\n</system-reminder>"}}
+{"_line":106,"type":"user","timestamp":"2026-12-10T14:45:22.833Z","isMeta":true,"origin":{"kind":"peer"},"message":{"role":"user","content":"Another Claude session sent a message:\n<agent-message>\n样本消息 a14\n</agent-message>"}}
+{"_line":108,"type":"user","timestamp":"2026-12-10T14:45:22.976Z","isMeta":true,"message":{"role":"user","content":"<system-reminder>\n样本消息 a15\n</system-reminder>"}}
+{"_line":111,"type":"assistant","timestamp":"2026-12-10T14:45:24.078Z","message":{"role":"assistant","content":[{"type":"text","text":"样本回复 a16"}]}}
+{"_line":113,"type":"user","timestamp":"2026-12-10T14:45:24.092Z","isMeta":true,"message":{"role":"user","content":"<system-reminder>\n样本消息 a17\n</system-reminder>"}}
+{"_line":114,"type":"user","timestamp":"2026-12-10T14:45:24.092Z","origin":{"kind":"task-notification"},"message":{"role":"user","content":"<task-notification>\n样本消息 a18\n</task-notification>"}}
+{"_line":115,"type":"user","timestamp":"2026-12-10T14:45:31.712Z","isMeta":true,"message":{"role":"user","content":"<system-reminder>\n样本消息 a19\n</system-reminder>"}}
+{"_line":116,"type":"user","timestamp":"2026-12-10T14:45:31.712Z","isMeta":true,"origin":{"kind":"peer"},"message":{"role":"user","content":"Another Claude session sent a message:\n<agent-message>\n样本消息 a20\n</agent-message>"}}
+{"_line":118,"type":"user","timestamp":"2026-12-10T14:45:31.837Z","isMeta":true,"message":{"role":"user","content":"<system-reminder>\n样本消息 a15\n</system-reminder>"}}
+{"_line":119,"type":"assistant","timestamp":"2026-12-10T14:45:32.989Z","message":{"role":"assistant","content":[{"type":"text","text":"样本回复 a16"}]}}
+{"_line":123,"type":"user","timestamp":"2026-12-10T14:45:33.067Z","origin":{"kind":"task-notification"},"message":{"role":"user","content":"<task-notification>\n样本消息 a21\n</task-notification>"}}
+{"_line":124,"type":"user","timestamp":"2026-12-10T14:45:45.096Z","isMeta":true,"origin":{"kind":"peer"},"message":{"role":"user","content":"Another Claude session sent a message:\n<agent-message>\n样本消息 a22\n</agent-message>"}}
+{"_line":126,"type":"user","timestamp":"2026-12-10T14:45:45.224Z","isMeta":true,"message":{"role":"user","content":"<system-reminder>\n样本消息 a15\n</system-reminder>"}}
+{"_line":127,"type":"assistant","timestamp":"2026-12-10T14:45:46.605Z","message":{"role":"assistant","content":[{"type":"text","text":"样本回复 a16"}]}}
+{"_line":130,"type":"user","timestamp":"2026-12-10T14:45:46.668Z","origin":{"kind":"task-notification"},"message":{"role":"user","content":"<task-notification>\n样本消息 a23\n</task-notification>"}}
+{"_line":131,"type":"user","timestamp":"2026-12-10T14:46:11.597Z","isMeta":true,"origin":{"kind":"peer"},"message":{"role":"user","content":"Another Claude session sent a message:\n<agent-message>\n样本消息 a24\n</agent-message>"}}
+{"_line":134,"type":"assistant","timestamp":"2026-12-10T14:46:14.517Z","message":{"role":"assistant","content":[{"type":"text","text":"样本回复 a25"}]}}
+{"_line":135,"type":"assistant","timestamp":"2026-12-10T14:46:14.518Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01DjF2FeDh1byPw5jS2g18Qx","name":"mcp__ccd_turn__update_plan","input":{}}]}}
+{"_line":136,"type":"user","timestamp":"2026-12-10T14:46:14.585Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01DjF2FeDh1byPw5jS2g18Qx","content":"样本输出"}]}}
+{"_line":137,"type":"assistant","timestamp":"2026-12-10T14:46:15.093Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01RqRFbL6h8qQPnYfdfYrGgS","name":"Bash","input":{}}]}}
+{"_line":138,"type":"user","timestamp":"2026-12-10T14:46:15.143Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01RqRFbL6h8qQPnYfdfYrGgS","content":"样本输出"}]}}
+{"_line":139,"type":"attachment","timestamp":"2026-12-10T14:46:11.593Z","attachment":{"type":"queued_command","prompt":"<task-notification>\n样本消息 a26\n</task-notification>","origin":{"kind":"task-notification"}}}
+{"_line":142,"type":"assistant","timestamp":"2026-12-10T14:46:31.006Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_017NA4qynaDusSH6852GxN9o","name":"Bash","input":{}}]}}
+{"_line":143,"type":"user","timestamp":"2026-12-10T14:46:31.030Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_017NA4qynaDusSH6852GxN9o","content":"样本输出"}]}}
+{"_line":145,"type":"assistant","timestamp":"2026-12-10T14:46:33.792Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01C9vLt87kjXLTUMfjEe8Thh","name":"ToolSearch","input":{"query":"select:Example"}}]}}
+{"_line":146,"type":"user","timestamp":"2026-12-10T14:46:33.798Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01C9vLt87kjXLTUMfjEe8Thh","content":"样本输出"}]}}
+{"_line":148,"type":"assistant","timestamp":"2026-12-10T14:46:37.211Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01DAfYNZR32bL2NTPzUb1sHi","name":"mcp__web-search__fetchWebContent","input":{"url":"https://example.com/docs/pricing"}}]}}
+{"_line":149,"type":"user","timestamp":"2026-12-10T14:46:38.789Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01DAfYNZR32bL2NTPzUb1sHi","content":"样本输出"}]}}
+{"_line":151,"type":"assistant","timestamp":"2026-12-10T14:46:44.242Z","message":{"role":"assistant","content":[{"type":"text","text":"样本回复 a27"}]}}
+{"_line":152,"type":"assistant","timestamp":"2026-12-10T14:46:50.862Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01H2PxqZPh4zMUySRiDTa7PG","name":"Write","input":{"file_path":"C:\\work\\project\\file_a28.txt"}}]}}
+{"_line":153,"type":"assistant","timestamp":"2026-12-10T14:46:51.443Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01U8dWkwoX2HbcjL8trPR53N","name":"Bash","input":{}}]}}
+{"_line":154,"type":"user","timestamp":"2026-12-10T14:46:51.496Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01H2PxqZPh4zMUySRiDTa7PG","content":"样本输出"}]},"toolUseResult":{"type":"create","filePath":"C:\\work\\project\\file_a28.txt"}}
+{"_line":155,"type":"user","timestamp":"2026-12-10T14:46:51.643Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01U8dWkwoX2HbcjL8trPR53N","content":"样本输出"}]}}
+{"_line":158,"type":"assistant","timestamp":"2026-12-10T14:47:18.030Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01AKL2LNBF3hd77qtQSQ9aMf","name":"Agent","input":{}}]}}
+{"_line":159,"type":"assistant","timestamp":"2026-12-10T14:47:18.215Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01HVpDcdkqbZkLF63onECgk6","name":"mcp__ccd_turn__update_plan","input":{}}]}}
+{"_line":160,"type":"user","timestamp":"2026-12-10T14:47:18.248Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01AKL2LNBF3hd77qtQSQ9aMf","content":"样本输出"}]}}
+{"_line":161,"type":"user","timestamp":"2026-12-10T14:47:18.306Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01HVpDcdkqbZkLF63onECgk6","content":"样本输出"}]}}
+{"_line":163,"type":"assistant","timestamp":"2026-12-10T14:47:57.057Z","message":{"role":"assistant","content":[{"type":"text","text":"样本回复 a29"}]}}
+{"_line":164,"type":"assistant","timestamp":"2026-12-10T14:47:57.200Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01Nw83tq2WuawzHe4W75obNV","name":"mcp__ccd_turn__update_plan","input":{}}]}}
+{"_line":165,"type":"user","timestamp":"2026-12-10T14:47:57.256Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01Nw83tq2WuawzHe4W75obNV","content":"样本输出"}]}}

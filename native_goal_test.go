@@ -1,0 +1,108 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// 这里只验开工输出协议。原生 Goal 是否续跑由独立运行验收。
+func TestNativeGoalStartsAfterSuccessfulNodeSet(t *testing.T) {
+	isolateReview(t)
+	t.Setenv("CODEX_THREAD_ID", "codex-thread")
+	root := t.TempDir()
+	mustRun(t, root, "init")
+	mustRun(t, root, "new", "-", "保存结果")
+	mustRun(t, root, "new", "-", "其他工作")
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+		fail bool
+	}{
+		{"开工", []string{"set", "A", "--status", "进行中"}, true, false},
+		{"仅改摘要", []string{"set", "A", "--summary", "已经开工"}, false, false},
+		{"节点完成不完成原生Goal", []string{"set", "A", "--status", "已完成"}, false, false},
+		{"不存在", []string{"set", "Z", "--status", "进行中"}, false, true},
+		{"非法状态", []string{"set", "A", "--status", "开始"}, false, true},
+		{"同次改挂", []string{"set", "A", "--parent", "B", "--status", "进行中"}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := run(tc.args, root, &out)
+			if (err != nil) != tc.fail {
+				t.Fatalf("err=%v，输出=%s", err, &out)
+			}
+			got := out.String()
+			if strings.Contains(got, "[agent-hub 原生 Goal]") != tc.want {
+				t.Fatalf("Goal接入输出=%t，想要%t：%s", !tc.want, tc.want, got)
+			}
+			if tc.want {
+				for _, want := range []string{root, "本次 set 节点：A", "get_goal", "create_goal", "输入", "完成标准", "用户或系统/开发者指令已明确要求", "没有 Goal 或旧 Goal 已 complete", "其他委托的 unfinished Goal 不覆盖"} {
+					if !strings.Contains(got, want) {
+						t.Errorf("缺少 %q：%s", want, got)
+					}
+				}
+				if strings.Contains(got, "本 Codex 开发者指令明确要求") {
+					t.Error("set 的普通工具输出不能自称开发者授权")
+				}
+			}
+			if tc.name == "同次改挂" && (!strings.HasPrefix(got, "A → B1\n") || strings.Index(got, "A → B1") > strings.Index(got, "[agent-hub 原生 Goal]")) {
+				t.Fatalf("原有改挂对照必须在开工说明前：%s", got)
+			}
+		})
+	}
+	// Claude 会话没有原生 Goal 工具：开工不打印 Goal 用法（A19c 第 11 条）。
+	t.Setenv("CODEX_THREAD_ID", "")
+	var claude bytes.Buffer
+	if err := run([]string{"set", "B1", "--status", "进行中"}, root, &claude); err != nil || strings.Contains(claude.String(), "原生 Goal") {
+		t.Fatalf("Claude 会话收到 Goal 用法：err=%v，输出=%s", err, &claude)
+	}
+	t.Setenv("CODEX_THREAD_ID", "codex-thread")
+	// 写入失败时不能输出已经进入原生执行的动作。
+	os.WriteFile(filepath.Join(root, ".agent", "nodes", "B-其他工作", "README.md"), []byte("损坏正文"), 0600)
+	var out bytes.Buffer
+	if err := run([]string{"set", "B", "--status", "进行中"}, root, &out); err == nil || strings.Contains(out.String(), "[agent-hub 原生 Goal]") {
+		t.Fatalf("写入失败仍发Goal接入：err=%v，输出=%s", err, &out)
+	}
+}
+
+func TestNativeGoalStartupAndRoleBoundaries(t *testing.T) {
+	isolateReview(t)
+	root := t.TempDir()
+	mustRun(t, root, "init")
+	for _, source := range []string{"startup", "resume", "compact"} {
+		got := nativeContext(nativeHook(t, root, "SessionStart", map[string]any{"source": source}))
+		if !strings.Contains(got, "本 Codex 开发者指令明确要求") {
+			t.Errorf("%s 缺少实际执行节点的明确开发者指令", source)
+		}
+		if !strings.Contains(got, "没有 Goal 或旧 Goal 已 complete") {
+			t.Errorf("%s 漏掉旧 Goal 已 complete 后的新委托接入", source)
+		}
+		if !strings.Contains(got, "[agent-hub 原生 Goal]") || strings.Index(got, "[agent-hub 原生 Goal]") > strings.Index(got, "# 节点树") {
+			t.Errorf("%s 没在树前送达Goal接入：%s", source, got)
+		}
+	}
+	repo, _ := os.Getwd()
+	for _, task := range []string{"ordinary_worker", "agent_hub_checker", "agent_hub_mounter"} {
+		got, err := codexChildRoleAt(codexRoleTranscript(t, task), codexChildID, codexParentID, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(got, "[agent-hub 原生 Goal]") != (task == "ordinary_worker") {
+			t.Errorf("%s 的Goal接入边界错误：%s", task, got)
+		}
+		if strings.Contains(got, "本 Codex 开发者指令明确要求") != (task == "ordinary_worker") {
+			t.Errorf("%s 的开发者接入指令边界错误", task)
+		}
+	}
+	var claude bytes.Buffer
+	if err := sessionStartFor(strings.NewReader(jsonBody(map[string]string{"cwd": root, "session_id": "claude-goal-boundary"})), root, &claude, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(claude.String(), "[agent-hub 原生 Goal]") {
+		t.Fatal("Claude启动被当成Codex原生Goal接入")
+	}
+}

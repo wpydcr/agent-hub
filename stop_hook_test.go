@@ -1,0 +1,311 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+// 两平台都注册 Stop（A21b2c1）。不注册，判得再对也不运行。
+// JSON 写不了注释，在这里标：hooks.json 各事件 timeout 10 秒自定，无出处，钩子实际耗时没量过（A22g 盘点-A A096～A099）。
+func TestStopRegistered(t *testing.T) {
+	var cfg struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string
+				Args    []string
+			}
+		}
+	}
+	for path, call := range map[string]string{"hooks/hooks.json": "hook stop", "hooks/codex.json": "hook codex Stop"} {
+		if err := json.Unmarshal([]byte(readFile(t, path)), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, e := range cfg.Hooks["Stop"] {
+			for _, h := range e.Hooks {
+				found = found || strings.Contains(h.Command+" "+strings.Join(h.Args, " "), call)
+			}
+		}
+		if !found {
+			t.Errorf("%s 没把 Stop 接到 %s", path, call)
+		}
+	}
+}
+
+const (
+	sU     = `{"type":"user","message":{"content":"接着做"}}` + "\n"
+	sRes   = `{"type":"user","message":{"content":[{"type":"tool_result","content":"x"}]}}` + "\n"
+	sAsk   = `{"type":"assistant","message":{"content":[{"type":"text","text":"先做回放实验吗？"}]}}` + "\n"
+	sDone  = `{"type":"assistant","message":{"content":[{"type":"text","text":"做完了。"}]}}` + "\n"
+	sRead  = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"a.go"}}]}}` + "\n"
+	sEdit  = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"a.go"}}]}}` + "\n"
+	sBash  = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}` + "\n"
+	sAgent = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Agent","input":{"subagent_type":"agent-hub:checker","prompt":"停下复核"}}]}}` + "\n"
+	sAuq   = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"AskUserQuestion","input":{"questions":[{"question":"用哪个"}]}}]}}` + "\n"
+	sWrap  = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__ccd_turn__wrap_up","input":{"recap":"做完了?","ask":"接着定做法吗"}}]}}` + "\n"
+	sWrap0 = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__ccd_turn__wrap_up","input":{"recap":"做完了?"}}]}}` + "\n"
+	// 回合中途人打的消息：origin 在 attachment 里，prompt 是数组、前拼平台提醒（另一台电脑 982a495e 第 7386 行的结构）
+	queuedHuman = `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"<system-reminder>\nThe session \"侧会话\" you started finished its turn.\n</system-reminder>"},{"type":"text","text":"你到底在干什么！！！！！"}],"commandMode":"prompt","origin":{"kind":"human"},"humanTurn":true}}` + "\n"
+	// a14b3501 第 6174 行那类：在别的会话记录上跑 review（测试），不是本会话的复核
+	sReviewOther = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"PowerShell","input":{"command":"& 'agent-hub.exe' review --tool claude --transcript 'x.jsonl' --session 'c57f36f8'"}}]}}` + "\n"
+)
+
+func sReview(sid string) string {
+	return `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"PowerShell","input":{"command":"& 'agent-hub.exe' review --tool claude --transcript 'x.jsonl' --session '` + sid + `'"}}]}}` + "\n"
+}
+
+// 提问判据沿用旧 asked()（A17b、A21b2a）：本轮结尾、收尾工具的 ask 为准，没有收尾工具时正文最后一段的问号；不按短语猜。
+func TestStopTurnAsk(t *testing.T) {
+	// 真实原文：A17b 对照 B1，冒烟 S-ask1 的结尾。无问号的交回判不出，是已知上限。
+	const b1 = "目标核对：对得上（痛点\"重要规则反复忘，强调后好几轮不犯，没多久又打补丁\"）。还差一件事要你定：每回合结束时自查要用 Stop 钩子，这和项目规则\"不做拦截改动的关卡\"相冲突，目标定不了，只能由你决定。"
+	const sAsk1 = "如果你想加这一节，是因为现在的内容不够用，可以补两点：\n\n1. 写明需要哪个 Go 版本。\n\n要补的话告诉我，我来改。"
+	tr := filepath.Join(t.TempDir(), "t.jsonl")
+	for _, c := range []struct {
+		lines, last string
+		want        bool
+	}{
+		{sU + sBash + sRes + sAsk, "", true},
+		{sU, "Which one?", true},
+		{sU + sAuq + sRes + sDone, "", false}, // AskUserQuestion 在回合中途已答完
+		{sU + sDone + sWrap + sRes, "", true},
+		{sU + sWrap + sRes + sDone, "", true}, // 收尾文字在 wrap_up 之后，不清掉 ask
+		{sU + sDone + sWrap0 + sRes, "", false},
+		{sU + sWrap0 + sRes, "下一步做哪个？", false}, // 调了 wrap_up 不带 ask 就是没问（A21b2a）
+		{sU + sDone, "", false},
+		{sU + sAsk + sU + sDone, "", false},           // 上一轮的提问
+		{sU + sAsk + sBash + sRes + sDone, "", false}, // 干活中途的问句
+		{sU, b1, false},
+		{sU, sAsk1, false},
+		{sU, "你上次问\"为什么停下来？\"\n\n已经改好，测试全过。", false},
+		{sU, "改好了：\n\n```go\nx := a ? b : c\n```", false},
+		{sU, "改成 `a ? b : c` 了。", false},
+		{sU, "文档在 https://example.com/p?x=1 。", false},
+	} {
+		os.WriteFile(tr, []byte(c.lines), 0o666)
+		if got := claudeStopTurn(tr, "s", c.last).ask; got != c.want {
+			t.Errorf("ask(%q, %q) = %v，应为 %v", c.lines, c.last, got, c.want)
+		}
+	}
+}
+
+// 甲：本轮最后一次本会话 review 之后还有改文件、跑命令的调用。只读工具和派子代理不算；别的会话的 review 不算；上一轮的不算。
+func TestStopTurnActed(t *testing.T) {
+	tr := filepath.Join(t.TempDir(), "t.jsonl")
+	for _, c := range []struct {
+		name, lines string
+		want        bool
+	}{
+		{"改了文件没跑复核", sU + sEdit + sRes + sDone, true},
+		{"跑了命令没跑复核", sU + sBash + sRes + sDone, true},
+		{"只读", sU + sRead + sRes + sDone, false},
+		{"改完跑了复核再派核查", sU + sEdit + sRes + sReview("a14b3501-sid") + sRes + sAgent + sRes + sDone, false},
+		{"复核之后又改", sU + sReview("a14b3501-sid") + sRes + sEdit + sRes + sDone, true},
+		{"别的会话的 review", sU + sEdit + sRes + sReviewOther + sRes + sDone, true},
+		{"上一轮动的手", sU + sEdit + sRes + sDone + sU + sRead + sRes + sDone, false},
+		{"子代理交回不开新一轮", openTask + sEdit + sRes + handA + sDone, true},
+		{"委派方新消息开新一轮", openTask + sEdit + sRes + crossU + sDone, false},
+		{"平台续写提示不开新一轮", openTask + sEdit + sRes + metaU + sDone, true},
+		// 中途消息之前动了手没复核，之后只回话就停：仍要拦（结构仿另一台电脑 982a495e 第 7386 行）
+		{"回合中途人打的消息不开新一轮", sU + sEdit + sRes + queuedHuman + sDone, true},
+	} {
+		os.WriteFile(tr, []byte(c.lines), 0o666)
+		if got := claudeStopTurn(tr, "a14b3501-sid", "").acted; got != c.want {
+			t.Errorf("%s：acted = %v，应为 %v", c.name, got, c.want)
+		}
+	}
+}
+
+// 后台等待沿用旧 waiting()（A21b5、A21b5c、A21b5d），格式取自 cdb3989e。超时用常量本身，不写死数值。
+func TestStopTurnWaiting(t *testing.T) {
+	const (
+		launchA = `{"type":"user","message":{"content":[{"type":"tool_result","content":"Async agent launched"}]},"toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a1"}}` + "\n"
+		launchB = `{"type":"user","message":{"content":[{"type":"tool_result","content":"moved to background"}]},"toolUseResult":{"backgroundTaskId":"b1"}}` + "\n"
+		stopB   = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TaskStop","input":{"task_id":"b1"}}]}}` + "\n"
+		resumeA = `{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"{\"success\":true}"}]}]},"toolUseResult":{"success":true,"resumedAgentId":"a1"}}` + "\n"
+		waitA   = `{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-03T10:25:00Z","content":"<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent \"对照\" is waiting on its own background work</summary>\n</task-notification>"}` + "\n"
+	)
+	at := func(d time.Duration) string { // 交回（10:30:01）之后 d 的一条助手文字
+		ts := time.Date(2026, 12, 3, 10, 30, 1, 0, time.UTC).Add(d).Format(time.RFC3339)
+		return `{"type":"assistant","timestamp":"` + ts + `","message":{"content":[{"type":"text","text":"服务开着。"}]}}` + "\n"
+	}
+	tr := filepath.Join(t.TempDir(), "t.jsonl")
+	for _, c := range []struct {
+		name, lines string
+		want        bool
+	}{
+		{"派完子代理等交回", crossU + launchA + sDone, true},
+		{"子代理交回", crossU + launchA + handA + sDone, false},
+		{"后台 Bash 没交回", crossU + launchA + launchB + handA + sDone, true},
+		{"后台 Bash 被 TaskStop 停掉", crossU + launchA + launchB + stopB + handA + sDone, false},
+		{"续跑后没交回", crossU + launchA + handA + resumeA + sDone, true},
+		{"中途 waiting 通知不算交回", crossU + launchA + waitA + sDone, true},
+		{"waiting 后真正交回", crossU + launchA + waitA + handA + sDone, false},
+		{"常驻 Bash 没到超时", crossU + launchB + handA + at(stopWaitMax-21*time.Minute), true},
+		{"常驻 Bash 过了超时", crossU + launchB + handA + at(stopWaitMax), false},
+	} {
+		os.WriteFile(tr, []byte(c.lines), 0o666)
+		if got := claudeStopTurn(tr, "s", "").waiting; got != c.want {
+			t.Errorf("%s：waiting = %v，应为 %v", c.name, got, c.want)
+		}
+	}
+}
+
+// 端到端：每轮提问类、甲类各拦一次；拦时要求跑本会话的 review；续跑、子代理、项目外、等后台都放行。
+func TestStopHookOncePerRound(t *testing.T) {
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	sid := "stop-e2e"
+	claudeSession(t, dir, sid)
+	tr := filepath.Join(dir, "t.jsonl")
+	hook := func(lines string, extra map[string]any) string {
+		t.Helper()
+		os.WriteFile(tr, []byte(lines), 0o666)
+		in := map[string]any{"session_id": sid, "transcript_path": tr, "cwd": dir}
+		for k, v := range extra {
+			in[k] = v
+		}
+		raw, _ := json.Marshal(in)
+		var b bytes.Buffer
+		if err := stopHook("claude", raw, "", &b); err != nil {
+			t.Fatal(err)
+		}
+		var r struct{ Decision, Reason string }
+		if json.Unmarshal(b.Bytes(), &r) != nil || (r.Decision == "block") != (r.Reason != "") {
+			t.Fatalf("输出不是拦截：%s", b.String())
+		}
+		return r.Reason
+	}
+	// 乙（a14b3501 11:02～11:03:37 的样子）：跑了 review、复核交回后仍带 ask 问 → 拦，要求再跑本会话的 review
+	yi := sU + sEdit + sRes + sReview(sid) + sRes + sAgent + sRes + sWrap
+	r := hook(yi, nil)
+	if !strings.Contains(r, stopAskText) || strings.Contains(r, stopActText) || !regexp.MustCompile("review --tool claude --transcript '.*' --session '"+sid+"'").MatchString(r) || strings.Contains(r, "目标核对") {
+		t.Fatalf("乙应只按提问拦，给本会话 review 命令，不出目标核对：%s", r)
+	}
+	// 被拦后续跑那次停放行
+	if r := hook(yi+sDone, map[string]any{"stop_hook_active": true}); r != "" {
+		t.Fatalf("续跑应放行：%s", r)
+	}
+	// A21b2b 循环样本：后台 checker 交回开新回合（stop_hook_active 为假），再问不再拦
+	if r := hook(yi+sAgent+handA+sWrap, nil); r != "" {
+		t.Fatalf("本轮已拦过提问，再问应放行：%s", r)
+	}
+	// 同一轮里又动了手没复核：甲类还没拦过，拦一次；之后再停放行
+	if r := hook(yi+sAgent+handA+sEdit+sRes+sDone, nil); !strings.Contains(r, stopActText) || strings.Contains(r, stopAskText) {
+		t.Fatalf("甲应拦一次：%s", r)
+	}
+	if r := hook(yi+sAgent+handA+sEdit+sRes+sDone, nil); r != "" {
+		t.Fatalf("甲已拦过，应放行：%s", r)
+	}
+	// 用户新消息开新一轮：动手又提问，一次拦下两类
+	next := yi + sAgent + handA + sEdit + sRes + `{"type":"user","message":{"content":"按你说的改"}}` + "\n" + sBash + sRes + sAsk
+	if r := hook(next, nil); !strings.Contains(r, stopAskText) || !strings.Contains(r, stopActText) {
+		t.Fatalf("新一轮应同时拦两类：%s", r)
+	}
+	// 不该命中：只读问答、派完后台子代理等交回、子代理的停
+	if r := hook(next+`{"type":"user","message":{"content":"这个函数做什么"}}`+"\n"+sRead+sRes+sDone, nil); r != "" {
+		t.Fatalf("只读问答应放行：%s", r)
+	}
+	launch := `{"type":"user","message":{"content":[{"type":"tool_result","content":"Async agent launched"}]},"toolUseResult":{"isAsync":true,"agentId":"w1"}}` + "\n"
+	if r := hook(next+`{"type":"user","message":{"content":"再做一件"}}`+"\n"+sEdit+sRes+sAgent+launch+sDone, nil); r != "" {
+		t.Fatalf("后台任务没交回应放行：%s", r)
+	}
+	if r := hook(sU+sEdit+sRes+sAsk, map[string]any{"agent_id": "sub1", "session_id": "stop-sub"}); r != "" {
+		t.Fatalf("子代理的停应放行：%s", r)
+	}
+}
+
+// 没接入项目的会话照同一判据拦（A21b2c1a）：甲、乙各拦一次，只读问答放行。
+func TestStopHookNoProject(t *testing.T) {
+	isolateReview(t)
+	out := t.TempDir() // 没有 .agent/
+	tr := filepath.Join(out, "t.jsonl")
+	for i, c := range []struct {
+		name, lines, want string // want 空表示放行
+	}{
+		{"甲：动了手没复核", sU + sEdit + sRes + sDone, stopActText},
+		{"乙：只读后结尾提问", sU + sRead + sRes + sAsk, stopAskText},
+		{"只读问答", sU + sRead + sRes + sDone, ""},
+	} {
+		sid := fmt.Sprint("stop-out-", i)
+		claudeSession(t, out, sid)
+		os.WriteFile(tr, []byte(c.lines), 0o666)
+		raw, _ := json.Marshal(map[string]any{"session_id": sid, "transcript_path": tr, "cwd": out})
+		var b bytes.Buffer
+		if err := stopHook("claude", raw, "", &b); err != nil {
+			t.Fatal(err)
+		}
+		var r struct{ Decision, Reason string }
+		json.Unmarshal(b.Bytes(), &r)
+		if c.want == "" && strings.TrimSpace(b.String()) != "{}" {
+			t.Errorf("%s 应放行：%s", c.name, b.String())
+		}
+		if c.want != "" && (r.Decision != "block" || !strings.Contains(r.Reason, c.want) || !strings.Contains(r.Reason, "review --tool claude")) {
+			t.Errorf("%s 未接入也应拦：%s", c.name, b.String())
+		}
+	}
+}
+
+// Codex：动手按 item_completed 的 CommandExecution、FileChange 认；提问看 last_assistant_message；子代理会话不管；不拦也输出空对象。
+func TestCodexStop(t *testing.T) {
+	isolateReview(t)
+	project := t.TempDir()
+	mustRun(t, project, "init")
+	sid := codexParentID
+	if err := saveBinding(sid, projectBinding{Workspace: project, Root: project}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := func(c string) string {
+		b, _ := json.Marshal(c)
+		return `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["pwsh.exe","-Command",` + string(b) + `]}}}`
+	}
+	review := cmd("& 'agent-hub.exe' review --tool codex --transcript 'r.jsonl' --session '" + sid + "'")
+	change := `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","changes":{}}}}`
+	tr := filepath.Join(project, "rollout.jsonl")
+	hook := func(rows []string, extra map[string]any) string {
+		t.Helper()
+		os.WriteFile(tr, []byte(strings.Join(rows, "\n")+"\n"), 0o600)
+		in := map[string]any{"session_id": sid, "transcript_path": tr, "cwd": project, "last_assistant_message": "做完了。"}
+		for k, v := range extra {
+			in[k] = v
+		}
+		raw, _ := json.Marshal(in)
+		var b bytes.Buffer
+		if err := codexHook("Stop", bytes.NewReader(raw), project, &b); err != nil {
+			t.Fatal(err)
+		}
+		var r struct{ Decision, Reason string }
+		if err := json.Unmarshal(b.Bytes(), &r); err != nil {
+			t.Fatalf("Codex Stop 应输出 JSON：%q", b.String())
+		}
+		return r.Reason
+	}
+	if r := hook([]string{codexCorrection, cmd("go test ./...")}, nil); !strings.Contains(r, stopActText) || !strings.Contains(r, "review --tool codex") {
+		t.Fatalf("跑了命令没复核应拦：%s", r)
+	}
+	if r := hook([]string{codexCorrection, cmd("go test ./...")}, nil); r != "" {
+		t.Fatalf("同一轮甲只拦一次：%s", r)
+	}
+	if r := hook([]string{codexCorrection, change, review, codexCorrection}, map[string]any{"last_assistant_message": "要我接着改吗？"}); !strings.Contains(r, stopAskText) || strings.Contains(r, stopActText) {
+		t.Fatalf("新一轮提问应拦、无动手：%s", r)
+	}
+	if r := hook([]string{codexCorrection, change, review}, nil); r != "" {
+		t.Fatalf("复核之后没再动手应放行：%s", r)
+	}
+	if r := hook([]string{codexCorrection, codexCorrection, change}, map[string]any{"stop_hook_active": true}); r != "" {
+		t.Fatalf("续跑应放行：%s", r)
+	}
+	child := `{"type":"session_meta","payload":{"id":"c","parent_thread_id":"` + sid + `"}}`
+	if r := hook([]string{child, codexCorrection, codexCorrection, codexCorrection, change}, nil); r != "" {
+		t.Fatalf("子代理会话应放行：%s", r)
+	}
+	if r := hook([]string{codexCorrection, codexCorrection, codexCorrection, codexCorrection, change}, map[string]any{"agent_id": "child"}); r != "" {
+		t.Fatalf("带 agent_id 应放行：%s", r)
+	}
+}

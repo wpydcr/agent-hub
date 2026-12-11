@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Agent Hub</title>
+<style>
+* { box-sizing: border-box; }
+body { font: 15px/1.6 system-ui, "Microsoft YaHei", sans-serif; margin: 0; color: #222; background: #f6f7f9; }
+header { position: sticky; top: 0; z-index: 2; background: #fff; border-bottom: 1px solid #ddd; padding: 8px 16px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+header input { flex: 0 1 340px; padding: 5px 8px; border: 1px solid #bbb; border-radius: 4px; font: inherit; }
+button { font: inherit; border: 1px solid #ccc; background: #fff; border-radius: 4px; padding: 2px 10px; cursor: pointer; }
+button.on { background: #222; color: #fff; border-color: #222; }
+#stats button { border: 0; padding: 2px 8px; color: #fff; margin-right: 4px; }
+#stats button.on { outline: 3px solid #222; }
+#wrap { display: flex; align-items: flex-start; }
+aside { position: sticky; top: 50px; width: 290px; flex: none; max-height: calc(100vh - 50px); overflow: auto; padding: 8px; }
+aside a { display: block; padding: 6px 10px; margin: 2px 0; border-radius: 6px; color: inherit; text-decoration: none; }
+aside a:hover { background: #e8eaed; }
+aside a.on { background: #fff; box-shadow: 0 1px 3px #0003; font-weight: 600; }
+aside .c { display: block; font-size: 12px; color: #666; font-weight: normal; }
+main { flex: 1; min-width: 0; padding: 12px 20px 60px; max-width: 1060px; }
+.path, .ago, .meta, .crumb { color: #666; font-size: 13px; }
+.st { display: inline-block; min-width: 3.6em; text-align: center; padding: 0 6px; border-radius: 3px; color: #fff; font-size: 12px; margin-right: 6px; vertical-align: 1px; }
+.s-待定 { background: #80868b; } .s-进行中 { background: #1a73e8; } .s-已完成 { background: #188038; } .s-失败 { background: #d93025; } .s-终止 { background: #795548; }
+.row { background: #fff; border-radius: 6px; padding: 6px 12px; margin: 6px 0; cursor: pointer; box-shadow: 0 1px 2px #0002; }
+.row:hover { box-shadow: 0 1px 4px #0004; }
+.row .id { color: #555; margin-right: 6px; }
+.row .ago { float: right; margin-left: 12px; }
+.row .sum { color: #444; }
+.body { background: #fff; border: 1px solid #ccd; border-radius: 6px; padding: 4px 16px; margin: -4px 0 10px; }
+.kids { margin-left: 26px; }
+details > summary { cursor: pointer; color: #555; margin: 8px 0; }
+h1 { font-size: 20px; margin: 8px 0 4px; }
+.md h3, .md h4, .md h5 { margin: 14px 0 4px; font-size: 16px; } .md h3 { font-size: 17px; }
+.md p { margin: 6px 0; } .md .li { margin: 2px 0; padding-left: 1.2em; text-indent: -1.2em; }
+code { background: #f1f3f4; padding: 0 3px; border-radius: 3px; font: 13px Consolas, monospace; }
+pre { white-space: pre-wrap; background: #f1f3f4; padding: 8px; overflow: auto; }
+section { background: #fff; border-radius: 6px; padding: 4px 16px 10px; margin: 10px 0; box-shadow: 0 1px 2px #0002; }
+section > details > summary { font-size: 17px; font-weight: 600; color: #222; }
+.tools { display: flex; gap: 10px; align-items: center; margin: 4px 0; }
+textarea { width: 100%; min-height: 360px; font: 13px/1.5 Consolas, "Microsoft YaHei", monospace; }
+.msg { margin-left: 8px; color: #d93025; }
+</style>
+</head>
+<body>
+<header><span id="projs"></span><input id="q" placeholder="搜编号、标题、摘要（本项目全部功能）"><span id="stats"></span></header>
+<div id="wrap"><aside id="tabs"></aside><main id="main"></main></div>
+<script>
+const ORDER = ['进行中', '待定', '已完成', '失败', '终止'], GONE = new Set(['失败', '终止']); // 状态定义（A19a10）：已完成是在用；失败、终止是不在用
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const $ = s => document.querySelector(s);
+let projects = [], P = 0, T = '', S = ''; // P 项目序号，T 当前 tab（节点目录名，'#docs' 是目标与规则），S 状态筛选
+let byName, kids, tabs;
+
+// README 排版：标题、列表、段落、行内代码、代码块。段内换行保留（这些文件一行一句）。
+const inline = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+function md(src) {
+  const out = []; let para = [], code = null, m;
+  const flush = () => { if (para.length) out.push(`<p>${para.join('<br>')}</p>`); para = []; };
+  for (const line of String(src ?? '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').split(/\r?\n/)) {
+    if (line.trimStart().startsWith('```')) { if (code) { out.push(`<pre>${esc(code.join('\n'))}</pre>`); code = null; } else { flush(); code = []; } }
+    else if (code) code.push(line);
+    else if (m = line.match(/^(#{1,6})\s+(.*)/)) { flush(); const h = Math.min(m[1].length + 2, 5); out.push(`<h${h}>${inline(m[2])}</h${h}>`); }
+    else if (m = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)/)) { flush(); out.push(`<div class="li" style="margin-left:${m[1].length * 0.6}em">${/\d/.test(m[2]) ? m[2] : '•'} ${inline(m[3])}</div>`); }
+    else if (!line.trim()) flush();
+    else para.push(inline(line.trim()));
+  }
+  flush(); if (code) out.push(`<pre>${esc(code.join('\n'))}</pre>`);
+  return out.length ? `<div class="md">${out.join('')}</div>` : '';
+}
+
+const st = n => n.Meta.status || '待定';
+const sub = n => kids[n.Name] || [];
+const inUse = n => !GONE.has(st(n)) || sub(n).some(inUse); // 自己或下级在用、在做
+const todo = n => ['进行中', '待定'].includes(st(n)) || sub(n).some(todo); // 自己或下级没做完：下级默认展开
+const byUpd = (a, b) => (b.Meta.updated || '').localeCompare(a.Meta.updated || '');
+const all = n => [n, ...sub(n).flatMap(all)];
+const below = t => sub(t).length ? all(t).slice(1) : [t]; // tab 的计数只算下级，叶子 tab 算它自己
+function counts(ns) { const c = {}; ns.forEach(n => c[st(n)] = (c[st(n)] || 0) + 1); return ORDER.filter(s => c[s]).map(s => `${s} ${c[s]}`).join(' · '); }
+
+function row(n) {
+  const m = n.Meta;
+  return `<div class="row" data-name="${esc(n.Name)}"><span class="ago" title="更新 ${esc(m.updated)}｜创建 ${esc(m.created)}">${esc(n.Ago || m.updated)}</span>
+    <span class="st s-${esc(st(n))}">${esc(st(n))}</span><span class="id">${esc(n.ID)}</span><b>${esc(m.title)}</b>
+    ${m.summary ? `<div class="sum">${esc(m.summary)}</div>` : ''}</div><div class="body" hidden></div>`;
+}
+function item(n) {
+  const k = sub(n);
+  return row(n) + (k.length ? `<div class="kids"><details${todo(n) ? ' open' : ''}><summary>${k.length} 个下级（${counts(k)}）</summary>${list(k)}</details></div>` : '');
+}
+// tab 第一层：在用的全列，没做完的在前。更深的层：只列没做完的，在用的收成"在用"一组，免得没做完的埋在已完成里。不在用的都收成一组。同类按最近更新排。
+const group = (name, ns) => ns.length ? `<details><summary>${name} ${ns.length} 条（${counts(ns)}）</summary>${ns.map(item).join('')}</details>` : '';
+function list(ns, top) {
+  const live = ns.filter(inUse).sort((a, b) => !todo(a) - !todo(b) || byUpd(a, b)), gone = ns.filter(n => !inUse(n)).sort(byUpd);
+  const now = top ? live : live.filter(todo);
+  return now.map(item).join('') + group('在用', top ? [] : live.filter(n => !todo(n))) + group('已不在用', gone);
+}
+
+function build() {
+  const ns = projects[P].Nodes || [], roots = [];
+  byName = {}; kids = {};
+  ns.forEach(n => byName[n.Name] = n);
+  ns.forEach(n => (n.Parent && byName[n.Parent] && n.Parent !== n.Name ? (kids[n.Parent] ??= []) : roots).push(n));
+  tabs = roots.length === 1 && sub(roots[0]).length ? sub(roots[0]) : roots; // 只有一个顶层节点时，用它的下级分 tab
+  if (T !== '#docs' && !tabs.some(t => t.Name === T)) T = tabs[0]?.Name || '#docs';
+}
+
+function render() {
+  const p = projects[P], ns = p.Nodes || [], q = $('#q').value.trim().toLowerCase(), plain = !q && !S;
+  history.replaceState(null, '', '#' + P + '/' + encodeURIComponent(T));
+  $('#projs').innerHTML = projects.length < 2 ? '' : projects.map((x, i) => `<button data-p="${i}" class="${i === P ? 'on' : ''}" title="${esc(x.Path)}">${esc(x.Path.split(/[\\/]/).pop())}</button>`).join(' ');
+  $('#stats').innerHTML = ORDER.map(s => { const c = ns.filter(n => st(n) === s).length; return c ? `<button class="s-${s}${S === s ? ' on' : ''}" data-s="${s}" title="列出全部${s}的节点，再点取消">${s} ${c}</button>` : ''; }).join('');
+  $('#tabs').innerHTML = tabs.map(t => {
+    const a = below(t), done = a.filter(n => GONE.has(st(n))).length;
+    return `<a href="#" data-t="${esc(t.Name)}" class="${plain && t.Name === T ? 'on' : ''}">${esc(t.ID)} ${esc(t.Meta.title)}<span class="c">${[counts(a.filter(n => !GONE.has(st(n)))), done ? `已不在用 ${done}` : ''].filter(Boolean).join(' · ')}</span></a>`;
+  }).join('') + `<a href="#" data-t="#docs" class="${plain && T === '#docs' ? 'on' : ''}">目标与规则<span class="c">goal、AGENTS.md、lessons、全局规则</span></a>`;
+  const err = p.Error ? `<p class="msg">${esc(p.Error)}</p>` : '';
+  if (!plain) { // 筛选：跨 tab 平铺，标出挂在哪里
+    const hit = ns.filter(n => (!S || st(n) === S) && (!q || `${n.ID} ${(n.Old || []).join(' ')} ${n.Meta.title} ${n.Meta.summary}`.toLowerCase().includes(q))).sort(byUpd);
+    const crumb = n => { const c = []; for (let x = byName[n.Parent]; x && c.length < 20; x = byName[x.Parent]) c.unshift(`${x.ID} ${x.Meta.title}`); return c.join(' › ') || '顶层'; };
+    $('#main').innerHTML = err + `<h1>${S ? esc(S) + ' ' : ''}${q ? '搜索“' + esc(q) + '”' : ''}：${hit.length} 个节点</h1>` + hit.map(n => `<div class="crumb">${esc(crumb(n))}${n.Old ? '（旧编号 ' + esc(n.Old.sort().join('、')) + '）' : ''}</div>` + row(n)).join('');
+  } else if (T === '#docs') docs(p);
+  else {
+    const t = byName[T];
+    $('#main').innerHTML = err + (t ? `<div class="path">${esc(p.Path)}</div><h1>${esc(t.ID)} ${esc(t.Meta.title)}</h1><p class="meta">下级 ${below(t).length} 个：${counts(below(t))}</p>${row(t)}<div class="kids">${list(sub(t), true)}</div>` : '（还没有节点）');
+  }
+}
+
+// 点一行，在原处展开 README；再点收起。
+$('#main').addEventListener('click', async e => {
+  const r = e.target.closest('.row'); if (!r) return;
+  const b = r.nextElementSibling;
+  if (!b.hidden) { b.hidden = true; return; }
+  b.hidden = false;
+  if (b.innerHTML) return;
+  b.textContent = '读取中…';
+  const p = projects[P], x = await (await fetch(`/api/node?project=${encodeURIComponent(p.Path)}&name=${encodeURIComponent(r.dataset.name)}`)).json();
+  b.innerHTML = x.error ? `<p class="msg">${esc(x.error)}</p>` : (md(x.Text) || '（README 没有正文）') + `<p class="meta">${esc(p.Path)}\\.agent\\nodes\\${esc(r.dataset.name)}\\README.md</p>`;
+});
+$('#tabs').onclick = e => { const a = e.target.closest('a'); if (!a) return; e.preventDefault(); T = a.dataset.t; S = ''; $('#q').value = ''; render(); scrollTo(0, 0); };
+$('#projs').onclick = e => { const b = e.target.closest('button'); if (!b) return; P = +b.dataset.p; T = ''; S = ''; build(); render(); };
+$('#stats').onclick = e => { const b = e.target.closest('button'); if (!b) return; S = S === b.dataset.s ? '' : b.dataset.s; $('#q').value = ''; render(); }; // 状态筛选和搜索不叠加，免得结果为空却看不出原因
+$('#q').oninput = () => { S = ''; render(); };
+
+async function post(url, body) {
+  const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  return [r.status, await r.json()];
+}
+
+// 一份可改的文件：默认只展开 goal，其余点标题展开；平时排版显示，点"编辑"打开文本框。保存带上读取时的哈希，文件被别人改过就不覆盖，显示文件当前内容。
+function editor(id, title, view, save, note = '') {
+  setTimeout(() => {
+    let hash = view.Hash;
+    const msg = $(`#m-${id}`), cur = $(`#c-${id}`);
+    $(`#x-${id}`).onclick = () => { $(`#e-${id}`).hidden = !$(`#e-${id}`).hidden; };
+    $(`#b-${id}`).onclick = async () => {
+      const text = $(`#t-${id}`).value, [code, r] = await save(text, hash);
+      if (code === 200) { hash = r.Hash; msg.textContent = '已保存 ' + new Date().toLocaleTimeString(); msg.style.color = '#188038'; cur.hidden = true; $(`#v-${id}`).innerHTML = md(r.Text) || '（空）'; return; }
+      msg.style.color = '';
+      if (code === 409) {
+        hash = r.current.Hash;
+        msg.textContent = '文件已被修改，没有保存。下面是文件当前内容；你的文字还在框里，再点保存会覆盖它。';
+        cur.textContent = r.current.Text; cur.hidden = false;
+      } else msg.textContent = r.error;
+    };
+  });
+  return `<section><details${id === 'f0' ? ' open' : ''}><summary>${title}</summary><div class="tools"><button id="x-${id}">编辑</button><span class="msg" id="m-${id}"></span></div>
+    <div id="e-${id}" hidden>${note}<textarea id="t-${id}">${esc(view.Text)}</textarea><button id="b-${id}">保存</button><pre id="c-${id}" hidden></pre></div>
+    <div id="v-${id}">${md(view.Text) || '（空）'}</div></details></section>`;
+}
+
+async function docs(p) {
+  const files = [['.agent/goal.md', '目标 goal.md'], ['AGENTS.md', '项目规则 AGENTS.md'], ['.agent/lessons.md', '教训原始记录 lessons.md']];
+  $('#main').innerHTML = `<div class="path">${esc(p.Path)}</div>` + files.map(([f, t], k) => editor('f' + k, t, p.Files[f], async (text, hash) => {
+    const [code, r] = await post('/api/file', {Project: p.Path, File: f, Text: text, Hash: hash});
+    if (code === 200) p.Files[f] = r;
+    return [code, r];
+  })).join('') + '<div id="glob"></div>';
+  const g = await (await fetch('/api/global')).json();
+  if (!$('#glob')) return; // 读取期间已切走
+  $('#glob').innerHTML = editor('g', '全局规则（两份文件的共同部分）', g, async (text, hash) => {
+    const [code, r] = await post('/api/global', {Text: text, Hash: hash});
+    facts(code === 200 ? r : r.current || g);
+    return [code, r];
+  }, `<p class="meta">${esc(g.Paths[0])} 与 ${esc(g.Paths[1])} 开头逐行相同的部分是共同部分。保存时两份文件都换成新的共同部分，各自后面的部分不动，写前各留一个 .bak。<span id="facts"></span></p>`);
+  facts(g);
+}
+const facts = g => { const f = $('#facts'); if (f) f.textContent = `共同部分 ${g.SharedLines} 行；CLAUDE.md 独有 ${g.TailLines[0]} 行；AGENTS.md 独有 ${g.TailLines[1]} 行。`; };
+
+async function load() {
+  projects = await (await fetch('/api/projects')).json();
+  if (!projects.length) { $('#main').textContent = '还没有登记的项目。'; return; }
+  const [p, t] = location.hash.slice(1).split('/');
+  P = projects[+p] ? +p : 0; T = decodeURIComponent(t || '');
+  build(); render();
+}
+load();
+</script>
+</body>
+</html>

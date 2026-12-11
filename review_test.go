@@ -1,0 +1,416 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// 结构来自 work/先有再优-20261205/fixture-material/C3.json 的 Z:1330。
+// 命令与结果换成有意矛盾的样本，验证程序不按输出文字猜成功。
+const reviewCommandResult = `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-review","command":["pwsh.exe","-Command","verify artifact.txt"],"status":"completed","aggregated_output":"ALL PASSED","exit_code":7}}}`
+
+func isolateReview(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	for _, name := range []string{"HOME", "USERPROFILE", "CODEX_HOME", "AGENT_HUB_HOME"} {
+		t.Setenv(name, filepath.Join(home, name))
+	}
+	return home
+}
+
+func TestReviewNativeEvidence(t *testing.T) {
+	for _, tool := range []string{"codex", "claude"} {
+		t.Run(tool, func(t *testing.T) {
+			home := isolateReview(t)
+			rows := []string{codexCLIUser, reviewCommandResult, codexCorrection, codexCodeTool, reviewCommandResult, codexQuestionAccepted, `{"type":"response_item","payload":{"type":"reasoning","summary":[{"text":"PRIVATE_REASONING"}]}}`, `{"type":"event_msg","payload":{"type":"token_count","info":"PRIVATE_TOKEN_META"}}`}
+			if tool == "claude" {
+				rows = []string{`{"type":"user","message":{"content":"旧任务"}}`, `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"old.txt"}}]}}`, `{"type":"user","message":{"content":"请交付完整结果"}}`, `{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"PRIVATE_REASONING"},{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"verify artifact.txt"}}]}}`, `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":"ALL PASSED","is_error":true}]},"toolUseResult":{"stdout":"ALL PASSED"}}`}
+			}
+			tr := filepath.Join(home, "原生 records.jsonl")
+			os.WriteFile(tr, []byte(strings.Join(rows, "\n")+"\n"), 0o600)
+			var out bytes.Buffer
+			if err := run([]string{"review", "--tool", tool, "--session", "review-native", "--transcript", tr}, home, &out); err != nil {
+				t.Fatalf("缺可用 review 入口：%v", err)
+			}
+			file := filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "review-native.review.md")
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(data)
+			if strings.Contains(got, "PRIVATE_") {
+				t.Error("工具事实混入 reasoning 或非工具事件")
+			}
+			for _, want := range []string{"生成时间", tr, "最近输入之后的原生范围：第 3–", "第 4 行", "artifact.txt", "ALL PASSED", "退出码：未知"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("缺原生复核依据 %q：%s", want, got)
+				}
+			}
+			if strings.Contains(strings.Split(got, "## 最近输入之后的原生记录")[1], "old.txt") {
+				t.Fatal("本轮原生证据混入上一轮工具")
+			}
+			if tool == "codex" && (!strings.Contains(got, codexCodeTool) || !strings.Contains(got, "退出码：7")) {
+				t.Fatal("代码模式调用或结构化退出码丢失")
+			}
+			for _, want := range []string{file, "独立", "停下复核"} {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("命令必须交回下一步派发动作，缺 %q：%s", want, &out)
+				}
+			}
+		})
+	}
+}
+
+func TestReviewHookEntryUsesNativeArguments(t *testing.T) {
+	home := isolateReview(t)
+	root := filepath.Join(home, "project")
+	mustRun(t, root, "init")
+	tr := filepath.Join(home, "原生 ' records.jsonl")
+	raw, _ := json.Marshal(map[string]string{"session_id": "review-hook", "transcript_path": tr, "cwd": root})
+	for _, tool := range []string{"codex", "claude"} {
+		rows := codexCorrection
+		if tool == "claude" {
+			rows = `{"type":"user","message":{"content":"请交付结果"}}`
+		}
+		os.WriteFile(tr, []byte(rows+"\n"), 0o600)
+		for _, event := range []string{"SessionStart", "UserPromptSubmit"} {
+			var out bytes.Buffer
+			var err error
+			if tool == "codex" {
+				err = codexHook(event, bytes.NewReader(raw), root, &out)
+			} else if event == "SessionStart" {
+				err = sessionStartFor(bytes.NewReader(raw), root, &out, tool)
+			} else {
+				err = promptSubmit(bytes.NewReader(raw), root, &out)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := out.String()
+			if tool == "codex" {
+				var v map[string]any
+				json.Unmarshal(out.Bytes(), &v)
+				got = nativeContext(v)
+			}
+			for _, want := range []string{"review --tool " + tool, "--session 'review-hook'", "records.jsonl'", "准备结束", "按输出做", "在 PowerShell 运行", "没接入 agent-hub 项目的会话也一样"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("%s %s 未送达 %q：%s", tool, event, want, got)
+				}
+			}
+			if !strings.Contains(got, "原生 '' records.jsonl") {
+				t.Error("路径单引号未按 PowerShell 引用")
+			}
+			_, command, ok := strings.Cut(got, "在 PowerShell 运行 `")
+			if !ok {
+				t.Fatal("缺可执行命令")
+			}
+			command, _, _ = strings.Cut(command, "`")
+			cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command)
+			cmd.Env = append(os.Environ(), "AGENT_HUB_AS_MAIN=1")
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("宿主 PowerShell 执行提醒命令失败：%v，%s", err, output)
+			}
+			if _, err := os.Stat(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "review-hook.review.md")); err != nil {
+				t.Fatal("原生命令未生成材料：", err)
+			}
+		}
+	}
+}
+
+func TestReviewRejectsMissingEvidence(t *testing.T) {
+	home := isolateReview(t)
+	for _, rows := range []string{"", codexRules, "{broken"} {
+		tr := filepath.Join(home, "missing.jsonl")
+		os.WriteFile(tr, []byte(rows), 0o600)
+		var out bytes.Buffer
+		err := run([]string{"review", "--tool", "codex", "--session", "missing", "--transcript", tr}, home, &out)
+		if err == nil {
+			t.Fatal("无真实本轮输入时不能假称即时材料已生成")
+		}
+	}
+}
+
+func TestReviewClaudeUsesLastDeliveredUserBoundary(t *testing.T) {
+	home := isolateReview(t)
+	user := `{"type":"user","message":{"content":"继续"}}`
+	oldTool := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"old","name":"Read","input":{"file_path":"old-round.txt"}}]}}`
+	newTool := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"new","name":"Read","input":{"file_path":"new-round.txt"}}]}}`
+	queue := `{"type":"queue-operation","operation":"enqueue","content":"后续尚未送入的委托"}`
+	for _, rows := range [][]string{
+		{user, oldTool, user, newTool},
+		{user, oldTool, user, newTool, queue},
+	} {
+		tr := filepath.Join(home, "claude.jsonl")
+		if err := os.WriteFile(tr, []byte(strings.Join(rows, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := run([]string{"review", "--tool", "claude", "--session", "repeated-user", "--transcript", tr}, home, &out); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "repeated-user.review.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(data)
+		if !strings.Contains(got, "最近输入之后的原生范围：第 3–") || !strings.Contains(got, "new-round.txt") || strings.Contains(got, "old-round.txt") {
+			t.Fatalf("同文真实消息必须重置边界；仅排队消息不得重置：%s", got)
+		}
+	}
+}
+
+// 原生形状来自 work/先有再优-20261205/delegated-source.jsonl，原会话第 13 行。
+// 只替换密文字节为占位；author、recipient、来源及可见标头保留。
+const codexNativeDelegation = `{"type":"response_item","payload":{"type":"agent_message","author":"/root/verify_delivery_flow","recipient":"/root/verify_delivery_flow/component_n1","content":[{"type":"input_text","text":"Message Type: NEW_TASK\nTask name: /root/verify_delivery_flow/component_n1\nSender: /root/verify_delivery_flow\nPayload:\n"},{"type":"encrypted_content","encrypted_content":"PRIVATE_ENCRYPTED_BYTES"}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"tool","namespace":"collaboration"}},{"provenance":{"type":"tool","namespace":"collaboration"}}]}}}`
+
+func TestReviewCodexNativeDelegation(t *testing.T) {
+	home := isolateReview(t)
+	for _, delegation := range []string{codexNativeDelegation, strings.ReplaceAll(codexNativeDelegation, "NEW_TASK", "OTHER_VISIBLE_HEADER")} {
+		tr := goalTranscript(t, codexRules, codexNativeDelegation, codexCodeTool, delegation, reviewCommandResult)
+		var out bytes.Buffer
+		if err := run([]string{"review", "--tool", "codex", "--session", "delegated", "--transcript", tr}, home, &out); err != nil {
+			t.Fatalf("真实委派来源应能生成材料：%v", err)
+		}
+		data, err := os.ReadFile(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "delegated.review.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(data)
+		for _, want := range []string{"最近输入之后的原生范围：第 4–5 行", "## 原生委派来源", "第 4 行", "/root/verify_delivery_flow/component_n1", "正文加密不可读", "不当人类原话", "退出码：7"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("缺委派来源或当前工具事实 %q：%s", want, got)
+			}
+		}
+		if strings.Contains(got, "PRIVATE_ENCRYPTED_BYTES") || strings.Contains(got, codexCodeTool) {
+			t.Fatal("复制密文或混入上一轮工具")
+		}
+	}
+}
+
+func TestReviewCodexChildReturnIsNotDelegation(t *testing.T) {
+	home := isolateReview(t)
+	reverse := strings.ReplaceAll(codexNativeDelegation, `"author":"/root/verify_delivery_flow","recipient":"/root/verify_delivery_flow/component_n1"`, `"author":"/root/verify_delivery_flow/component_n1","recipient":"/root/verify_delivery_flow"`)
+	for _, notDelegation := range []string{reverse, strings.ReplaceAll(codexNativeDelegation, `"namespace":"collaboration"`, `"namespace":"other"`)} {
+		tr := goalTranscript(t, codexRules, notDelegation, reviewCommandResult)
+		if err := run([]string{"review", "--tool", "codex", "--session", "returned", "--transcript", tr}, home, &bytes.Buffer{}); err == nil {
+			t.Fatal("反向交回或非 collaboration 来源不能成为新工作委派")
+		}
+	}
+	root := filepath.Join(home, "project")
+	mustRun(t, root, "init")
+	tr := goalTranscript(t, codexGoalQuestion, codexNativeDelegation)
+	if err := run([]string{"confirm-goal", "--tool", "codex", "--transcript", tr, "--question-line", "1", "--reply-line", "2"}, root, &bytes.Buffer{}); err == nil {
+		t.Fatal("代理委派不能冒充用户确认")
+	}
+	if _, err := os.Stat(goalConfirmationPath(root)); !os.IsNotExist(err) {
+		t.Fatal("代理委派留下用户确认记录")
+	}
+	tr = goalTranscript(t, codexNativeDelegation)
+	var imported strings.Builder
+	_, _, count, _ := extract(tr, nil, &imported)
+	if count != 0 || imported.Len() > 0 {
+		t.Fatal("history 将代理委派当成人类原话")
+	}
+}
+
+func TestCodexDigestDelegationKeepsHumanWindow(t *testing.T) {
+	isolateReview(t)
+	rows := []string{codexCLIUser}
+	for range 7 {
+		rows = append(rows, codexNativeDelegation)
+	}
+	got := codexDigest(goalTranscript(t, rows...))
+	for _, want := range []string{"给网页加一个按状态筛选节点", "## 原生委派来源", "第 2 行", "第 8 行"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("委派不能挤掉人类原话或开场委派来源 %q", want)
+		}
+	}
+	users, _, _ := strings.Cut(strings.Split(got, "## 用户最近的原话")[1], "## 原生委派来源")
+	if strings.Contains(users, "Task name") {
+		t.Fatal("委派来源混入人类原话")
+	}
+}
+
+func TestReviewEntryBeforeProjectAssociation(t *testing.T) {
+	home := isolateReview(t)
+	root, outside := filepath.Join(home, "project"), filepath.Join(home, "outside")
+	mustRun(t, root, "init")
+	os.WriteFile(filepath.Join(root, ".agent", "goal.md"), []byte("UNRELATED_GOAL_MUST_NOT_LOAD"), 0o600)
+	os.MkdirAll(outside, 0o700)
+	raw, _ := json.Marshal(map[string]string{"session_id": "not-associated", "transcript_path": filepath.Join(home, "native.jsonl"), "cwd": outside})
+	for _, tool := range []string{"codex", "claude"} {
+		for _, event := range []string{"SessionStart", "UserPromptSubmit"} {
+			var out bytes.Buffer
+			var err error
+			if tool == "codex" {
+				err = codexHook(event, bytes.NewReader(raw), outside, &out)
+			} else if event == "SessionStart" {
+				err = sessionStartFor(bytes.NewReader(raw), outside, &out, tool)
+			} else {
+				err = promptSubmit(bytes.NewReader(raw), outside, &out)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := out.String()
+			if !strings.Contains(got, "review --tool "+tool) || !strings.Contains(got, "未关联项目") || strings.Contains(got, "UNRELATED_GOAL_MUST_NOT_LOAD") {
+				t.Fatalf("首次接入前应给本会话入口且不关联别的项目：%s %s %s", tool, event, got)
+			}
+		}
+	}
+}
+
+func TestCodexStopRoleRejectsOldDigest(t *testing.T) {
+	isolateReview(t)
+	repo, _ := os.Getwd()
+	dir := filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions")
+	os.MkdirAll(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, codexParentID+".digest.md"), []byte("# 中途复查摘要\n旧材料"), 0o600)
+	got, err := codexChildRoleAt(codexRoleTranscript(t, testStop), codexChildID, codexParentID, repo)
+	if err == nil || got != "" || !strings.Contains(err.Error(), "review") {
+		t.Fatalf("旧摘要不能冒充即时材料：%q，%v", got, err)
+	}
+}
+
+func TestReviewSurvivesDueReflection(t *testing.T) {
+	for _, tool := range []string{"codex", "claude"} {
+		t.Run(tool, func(t *testing.T) {
+			home := isolateReview(t)
+			root := filepath.Join(home, "project")
+			mustRun(t, root, "init")
+			mustRun(t, root, "new", "-", "交付结果")
+			mustRun(t, root, "set", "A", "--status", "进行中")
+			row := codexCorrection
+			if tool == "claude" {
+				row = `{"type":"user","message":{"content":"继续交付结果"}}`
+			}
+			tr := goalTranscript(t, row)
+			var out bytes.Buffer
+			if err := run([]string{"review", "--tool", tool, "--session", codexParentID, "--transcript", tr}, root, &out); err != nil {
+				t.Fatal(err)
+			}
+			line, _, _ := strings.Cut(out.String(), "\n")
+			file := strings.TrimPrefix(line, "即时材料：")
+			before, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tool == "codex" {
+				// 真实流程先记录宿主工作区，工具事件不能自行关联项目。
+				nativeHook(t, root, "SessionStart", map[string]any{"session_id": codexParentID, "transcript_path": tr})
+			}
+			sessionDir := filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions")
+			if err := os.WriteFile(filepath.Join(sessionDir, codexParentID+".reflect"), []byte(now().Add(-reflectEvery - time.Minute).Format(time.RFC3339)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tool == "codex" {
+				context := nativeContext(nativeHook(t, root, "PostToolUse", map[string]any{"session_id": codexParentID, "transcript_path": tr}))
+				if !strings.Contains(context, "定期反思") {
+					t.Fatal("未触发真实到期 PostToolUse")
+				}
+				repo, _ := os.Getwd()
+				stop, err := codexChildRoleAt(codexRoleTranscript(t, testStop), codexChildID, codexParentID, repo)
+				if err != nil || !strings.Contains(stop, "材料文件："+file) {
+					t.Errorf("review后到期反思不应使停下材料失效：%v", err)
+				}
+				mid, err := codexChildRoleAt(codexRoleTranscript(t, testMid), codexChildID, codexParentID, repo)
+				if err != nil || !strings.Contains(mid, "材料文件："+filepath.Join(sessionDir, codexParentID+".digest.md")) {
+					t.Errorf("中途角色应独立读取反思摘要：%v", err)
+				}
+			} else if !strings.Contains(reflection(codexParentID, tr), "定期反思") {
+				t.Fatal("未触发 Claude 到期反思")
+			}
+			after, err := os.ReadFile(file)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Errorf("到期反思覆盖了即时材料：%v", err)
+			}
+		})
+	}
+}
+
+// 手机发来的消息排队记录没有正文，钩子运行时 user 记录还没写进会话记录，摘要漏了它（A21b5g，a14b3501:10725→10730）。
+// checker 启动时这条消息已在记录里，摘要要按启动时的记录重写。
+func TestCheckerStartRefreshesDigest(t *testing.T) {
+	home := isolateReview(t)
+	sid := "d516d2b1-da43-47cf-9c0a-5ebc5f215594"
+	tr := filepath.Join(home, "根会话.jsonl")
+	old := `{"type":"user","timestamp":"2026-12-09T15:50:40Z","message":{"content":"为什么又停下来问我"}}` + "\n" +
+		`{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-10T19:42:59Z"}` + "\n"
+	os.WriteFile(tr, []byte(old), 0o600)
+	dg := filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", sid+".digest.md")
+	os.MkdirAll(filepath.Dir(dg), 0o777)
+	os.WriteFile(dg, []byte(digest(tr)), 0o666) // 提示钩子运行时生成的摘要
+	os.WriteFile(tr, []byte(old+`{"type":"user","timestamp":"2026-12-10T19:42:59Z","message":{"content":"还发现一个极其严重的问题"},"origin":{"kind":"human"}}`+"\n"), 0o600)
+	in := `{"session_id":"` + sid + `","transcript_path":` + strconv.Quote(tr) + `,"agent_type":"agent-hub:checker","hook_event_name":"SubagentStart"}`
+	if err := checkerStart(strings.NewReader(in), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, dg); !strings.Contains(got, "还发现一个极其严重的问题") {
+		t.Errorf("checker 启动后摘要仍缺触发复查的消息：%s", got)
+	}
+}
+
+// Claude 开工检查拿用户本人的记录（A21b16）。输入字段取自 claude 2.1.331 的真实 SubagentStart 输入：
+// session_id、transcript_path（根会话）、cwd、agent_id、agent_type、hook_event_name。
+func TestCheckerStartSendsUserRecord(t *testing.T) {
+	var cfg struct {
+		Hooks map[string][]struct {
+			Matcher string
+			Hooks   []struct{ Args []string }
+		}
+	}
+	if err := json.Unmarshal([]byte(readFile(t, "hooks/hooks.json")), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if e := cfg.Hooks["SubagentStart"]; len(e) != 1 || e[0].Matcher != "agent-hub:checker" || strings.Join(e[0].Hooks[0].Args, " ") != "hook checker-start" {
+		t.Fatalf("hooks.json 没把 agent-hub:checker 的启动接到 hook checker-start：%+v", e)
+	}
+	cross := `{"type":"user","isMeta":true,"message":{"content":"Another Claude session sent a message:\n<cross-session-message from=\"x\">\n用户 12-08 定的 draft3 保留\n</cross-session-message>"},"origin":{"kind":"peer"}}`
+	for _, c := range []struct {
+		name string
+		rows []string
+		want string
+		not  string
+	}{
+		{"人打的字", []string{`{"type":"user","message":{"content":"给我彻底解决冒充我决定的bug"}}`, cross}, "## 用户原话", "本会话没有人类原话出处"},
+		{"只有委派方", []string{cross}, "本会话没有人类原话出处", "## 用户原话"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := isolateReview(t)
+			tr := filepath.Join(home, "根会话.jsonl")
+			os.WriteFile(tr, []byte(strings.Join(c.rows, "\n")+"\n"), 0o600)
+			in := `{"session_id":"d516d2b1-da43-47cf-9c0a-5ebc5f215594","transcript_path":` + strconv.Quote(tr) + `,"agent_id":"ac3cf241f4578c31f","agent_type":"agent-hub:checker","hook_event_name":"SubagentStart"}`
+			var out bytes.Buffer
+			if err := checkerStart(strings.NewReader(in), &out); err != nil {
+				t.Fatal(err)
+			}
+			var o struct {
+				H struct{ HookEventName, AdditionalContext string } `json:"hookSpecificOutput"`
+			}
+			if json.Unmarshal(out.Bytes(), &o) != nil || o.H.HookEventName != "SubagentStart" {
+				t.Fatalf("输出不是 SubagentStart 的 additionalContext：%s", &out)
+			}
+			index := filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "d516d2b1-da43-47cf-9c0a-5ebc5f215594.start.sources.md")
+			for _, want := range []string{tr, index} {
+				if !strings.Contains(o.H.AdditionalContext, want) {
+					t.Errorf("注入缺 %q：%s", want, o.H.AdditionalContext)
+				}
+			}
+			got := readFile(t, index)
+			if !strings.Contains(got, c.want) || strings.Contains(got, c.not) {
+				t.Errorf("来源索引要有 %q、不能有 %q：%s", c.want, c.not, got)
+			}
+		})
+	}
+	var out bytes.Buffer
+	if err := checkerStart(strings.NewReader(`{"agent_type":"agent-hub:checker"}`), &out); err != nil || !strings.Contains(out.String(), "无出处") {
+		t.Fatalf("没有父会话记录时也要说明无出处，不能让检查失败：%v %s", err, &out)
+	}
+}

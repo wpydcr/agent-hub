@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "& (Join-Path $env:PLUGIN_ROOT 'bin/agent-hub.exe') hook codex SessionStart", "statusMessage": "agent-hub: SessionStart", "timeout": 10, "additionalContextLimit": 10000}]}],
+    "SubagentStart": [{"hooks": [{"type": "command", "command": "& (Join-Path $env:PLUGIN_ROOT 'bin/agent-hub.exe') hook codex SubagentStart", "statusMessage": "agent-hub: SubagentStart", "timeout": 10, "additionalContextLimit": 10000}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "& (Join-Path $env:PLUGIN_ROOT 'bin/agent-hub.exe') hook codex UserPromptSubmit", "statusMessage": "agent-hub: UserPromptSubmit", "timeout": 10}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "& (Join-Path $env:PLUGIN_ROOT 'bin/agent-hub.exe') hook codex PostToolUse", "statusMessage": "agent-hub: PostToolUse", "timeout": 10}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "& (Join-Path $env:PLUGIN_ROOT 'bin/agent-hub.exe') hook codex Stop", "statusMessage": "agent-hub: Stop", "timeout": 10}]}],
+    "PreToolUse": [{"matcher": "request_user_input|request_user_input_async|apply_patch", "hooks": [{"type": "command", "command": "& (Join-Path $env:PLUGIN_ROOT 'bin/agent-hub.exe') hook codex PreToolUse", "statusMessage": "agent-hub: PreToolUse", "timeout": 10}]}]
+  }
+}

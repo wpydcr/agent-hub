@@ -1,0 +1,135 @@
+package main
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+type codexIdentity struct {
+	ID, RootSessionID, ParentThreadID, AgentPath string
+}
+
+// 原文始终来自运行中 exe 所在仓库；不依赖复制到用户目录的角色文件。
+func codexChildRole(identity codexIdentity, transcript string) (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("定位 Codex 角色原文：%w", err)
+	}
+	return codexChildRoleText(identity, transcript, filepath.Dir(filepath.Dir(exe)))
+}
+
+// 共享根用于核对归属；直接父用于继承项目和读取父材料。
+func codexChildIdentity(transcript, agentID, sessionID string) (codexIdentity, error) {
+	var identity codexIdentity
+	if transcript == "" {
+		return identity, fmt.Errorf("Codex 子代理缺少原生会话路径；不能生成角色或自身复核入口")
+	}
+	f, err := os.Open(transcript)
+	if err != nil {
+		return identity, fmt.Errorf("读取 Codex 子代理会话：%w", err)
+	}
+	defer f.Close()
+	line, _ := bufio.NewReader(f).ReadBytes('\n')
+	var meta struct {
+		Type    string
+		Payload struct {
+			ID        string
+			SessionID string `json:"session_id"`
+			ParentID  string `json:"parent_thread_id"`
+			Source    json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(line, &meta); err != nil {
+		return identity, fmt.Errorf("读取 Codex 子代理首条元数据：%w", err)
+	}
+	var source struct {
+		Subagent struct {
+			Spawn struct {
+				Path string `json:"agent_path"`
+			} `json:"thread_spawn"`
+		}
+	}
+	if meta.Type != "session_meta" || json.Unmarshal(meta.Payload.Source, &source) != nil {
+		return identity, fmt.Errorf("Codex 子代理缺少原生 session_meta 或 subagent 来源")
+	}
+	if !sessRE.MatchString(agentID) || meta.Payload.ID != agentID {
+		return identity, fmt.Errorf("Codex 子代理 ID 不匹配：元数据 %q，钩子输入 %q", meta.Payload.ID, agentID)
+	}
+	if !sessRE.MatchString(sessionID) || meta.Payload.SessionID != sessionID {
+		return identity, fmt.Errorf("Codex 共享根会话 ID 不匹配：元数据 %q，钩子输入 %q", meta.Payload.SessionID, sessionID)
+	}
+	if !sessRE.MatchString(meta.Payload.ParentID) || meta.Payload.ParentID == meta.Payload.ID {
+		return identity, fmt.Errorf("Codex 直接父线程 ID 缺失、无效或自指：%q", meta.Payload.ParentID)
+	}
+	if source.Subagent.Spawn.Path == "" {
+		return identity, fmt.Errorf("Codex 子代理缺少原生 agent_path；不能判断是否专职角色")
+	}
+	return codexIdentity{ID: meta.Payload.ID, RootSessionID: meta.Payload.SessionID, ParentThreadID: meta.Payload.ParentID, AgentPath: source.Subagent.Spawn.Path}, nil
+}
+
+// 核查实例使用独立原生路径；不复用上一次核查的上下文或角色版本。
+func codexCheckName(base string) string {
+	return base + "__" + strings.ToLower(rand.Text())
+}
+
+func codexRole(agentPath string) (role, mode string) {
+	name, token, fresh := strings.Cut(path.Base(agentPath), "__")
+	if fresh {
+		if len(token) < 26 || strings.IndexFunc(token, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '2' && r <= '7') }) >= 0 {
+			return "", ""
+		}
+		switch name {
+		case "agent_hub_checker_mid":
+			return "checker", "中途复查"
+		case "agent_hub_checker_stop":
+			return "checker", "停下复核"
+		}
+		return "", ""
+	}
+	switch name {
+	case "agent_hub_mounter":
+		role = "mounter"
+	case "agent_hub_checker":
+		role = "checker"
+	case "agent_hub_curator":
+		role = "curator"
+	case "agent_hub_reviewer":
+		role = "reviewer"
+	}
+	return role, mode
+}
+
+func codexChildRoleText(identity codexIdentity, transcript, repo string) (string, error) {
+	role, mode := codexRole(identity.AgentPath)
+	if role == "" {
+		// 普通业务子代理不另给复核入口：父代理的停下复核已读委派来源（A19c 第 12 条）。
+		return codexGoalStart, nil
+	}
+	b, err := os.ReadFile(filepath.Join(repo, "agents", role+".md"))
+	if err != nil {
+		return "", fmt.Errorf("读取 Codex 角色 %s 原文：%w", role, err)
+	}
+	if mode != "" {
+		suffix := ".digest.md"
+		if mode == "停下复核" {
+			suffix = ".review.md"
+		}
+		material := filepath.Join(hubHome(), "sessions", identity.ParentThreadID+suffix)
+		d, err := os.ReadFile(material)
+		if err != nil {
+			return "", fmt.Errorf("读取 Codex 角色摘要：%w", err)
+		}
+		if mode == "停下复核" && !strings.HasPrefix(string(d), reviewHead) {
+			return "", fmt.Errorf("停下复核没有 review 生成的即时材料；父代理先执行 review，再派 agent_hub_checker_stop。旧中途摘要不能代替本次材料")
+		}
+		// 只送材料路径：整份材料 0.5～3.7 MB，嵌进来会被宿主截断（A19c 第 22 条）
+		return "本次执行" + mode + "，按角色原文的“" + mode + "”一节执行。材料文件：" + material + "\n\n" + string(b), nil
+	}
+	return string(b), nil
+}
