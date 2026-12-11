@@ -65,7 +65,7 @@ The Codex hooks are not registered by the plugin. They go into your user hooks f
 Set up the hooks once after installing:
 
 1. In a Codex session, run the `agent-hub:setup` skill (or ask the agent to). On Codex it first runs `agent-hub codex-hooks`, which adds the agent-hub hooks to `~/.codex/hooks.json` and keeps any hooks you already have there. The agent runs it; you don't need to.
-2. Trust the hooks once. This is a Codex requirement, and agent-hub doesn't work around it. In a terminal, run `codex`, type `/hooks` and trust the agent-hub hooks (if PowerShell blocks scripts, run `codex.cmd`). You don't need to add a project. Trust applies machine-wide, so the hooks also run in desktop chats without a project.
+2. Trust the hooks once. This is a Codex requirement, and agent-hub doesn't work around it. In a terminal, run `codex`, type `/hooks` and trust the agent-hub hooks (if PowerShell blocks scripts, run `codex.cmd`). You don't need to add a project. Trust applies machine-wide, so the hooks also run in desktop chats without a project. You do this once per machine; plugin updates don't ask for it again.
 3. If the Codex desktop app was running, quit it completely and reopen it. Threads that were already open don't pick up new hooks.
 
 ### First run
