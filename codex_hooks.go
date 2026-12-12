@@ -21,7 +21,7 @@ const codexRoleUsage = `Codex 的 agent-hub 技能由插件提供：使用 agent
 
 `
 
-const codexGoalUsage = `[agent-hub 原生 Goal] 仅实际执行节点的会话接入。用户或系统/开发者指令已明确要求原生 Goal 时，先按本次委托确定节点，读其输入里的目的和用户原话（不从完成标准出发：完成标准是代理写的），再调用 get_goal。已有属于本次委托的 unfinished Goal 就沿用，相关子步骤不替换它；其他委托的 unfinished Goal 不覆盖。没有 Goal 或旧 Goal 已 complete 时，调用 create_goal。objective 只写用户要的结果，引用户原话，加节点路径；不得缩小原委托。每一句都要对得上用户原话，对不上的不写。不写代理自定的门槛、时长、做法，完成标准里标"自定"的也不写：它们写进节点 README，标"自定"。原因：Goal 建后代理改不了 objective（create_goal 遇未完成的 Goal 报错，update_goal 只改状态），只能从会话外改：要改时问用户一次允许，同意后由程序调 app-server thread/goal/set 写入，不让用户去打 /goal edit（桌面版有没有它没人核过）；自定的写进去，就锁住它一轮轮续跑。不要从全项目进行中节点批量创建 Goal。没有明确要求时不擅自创建。仅在用户明确指定时设置 token_budget。
+const codexGoalUsage = `[agent-hub 原生 Goal] 仅实际执行节点的会话接入。用户或系统/开发者指令已明确要求原生 Goal 时，先按本次委托确定节点，读其输入里的目的和用户原话（不从完成标准出发：完成标准是代理写的），再调用 get_goal。已有属于本次委托的 unfinished Goal 就沿用，相关子步骤不替换它；其他委托的 unfinished Goal 不覆盖。没有 Goal 或旧 Goal 已 complete 时，调用 create_goal。objective 只写用户要的结果，引用户原话，加节点路径；不得缩小原委托。每一句都要对得上用户原话，对不上的不写。不写代理自定的门槛、时长、做法，完成标准里标"自定"的也不写：它们写进节点 README，标"自定"。原因：Goal 建后代理改不了 objective（create_goal 遇未完成的 Goal 报错，update_goal 只改状态），自定的写进去，就锁住它一轮轮续跑。Goal 或委托的前提已错时，不改 Goal，不发纠正让它续跑：按定期反思"判为重开时"的做法换新会话。你开出的会话报告前提已错，或你发现它的 Goal、委托与用户后来的原话冲突时，同样不给它发纠正：有授权时，新开会话接手，运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id>，然后归档旧会话。不要从全项目进行中节点批量创建 Goal。没有明确要求时不擅自创建。仅在用户明确指定时设置 token_budget。
 Goal 维持执行，不证明完成。核心结果已按原条件达到并经独立 checker 核验后，才用 update_goal 标 complete；不能用核验 bug 存在、测试通过或节点状态替代结果。先报告已有子结果，继续未完成核心工作。真实阻塞仍须遵守原生连续三回合且不能自行推进的规则。用户主动暂停遵守原生规则。没有这些工具的会话保持现有工作方式，不声称 Goal 已开启。本程序不代调 Goal 工具。
 
 `
@@ -301,6 +301,68 @@ var codexGoal = func(thread string) string {
 		return "本会话没有原生 Goal。"
 	}
 	return "状态：" + r.Goal.Status + "\n\n" + r.Goal.Objective
+}
+
+// handoff（A21a5c）：会话前提已错、新会话已接手时，暂停旧会话的原生 Goal，在节点"## 处理流程"记交接，开它的会话按节点找到新会话。
+// 旧会话里的模型停不了自己的 Goal（续跑指令不让它自己暂停），所以由程序从会话外设 paused。
+// 子代理 shell 里 CODEX_THREAD_ID 是子线程：代跑时用 --thread 指定旧会话。
+// ponytail: 不拦角色子代理误跑（没有文字让它跑，隔离环境也测不了）；先打出 objective，停错看得出。真出现误停再加 thread/read 判 agent_path。
+func handoff(root, id, next, thread string, out io.Writer) error {
+	if !sessRE.MatchString(thread) {
+		return errors.New("不知道要暂停哪个会话：用 --thread <旧会话id> 指定，或在 Codex 会话里运行（取 CODEX_THREAD_ID）")
+	}
+	names, err := listNodes(root)
+	if err != nil {
+		return err
+	}
+	idMap, _ := loadIDMap(root) // 对照坏了只是认不出旧编号
+	name := resolveNow(idMap, names, id, out)
+	if name == "" {
+		return fmt.Errorf("节点 %s 不存在", id)
+	}
+	call, stop, err := codexAppServer(30 * time.Second) // 自定，无出处：同 codexTrust
+	if err != nil {
+		return err
+	}
+	defer stop()
+	var g struct {
+		Goal *struct{ Objective, Status string }
+	}
+	if err := call("thread/goal/get", map[string]string{"threadId": thread}, &g); err != nil {
+		return err
+	}
+	if g.Goal == nil {
+		fmt.Fprintf(out, "会话 %s 没有原生 Goal，不用暂停。\n", thread)
+	} else {
+		fmt.Fprintf(out, "要暂停的 Goal（会话 %s）：\n状态：%s\n%s\n", thread, g.Goal.Status, g.Goal.Objective)
+		if err := call("thread/goal/set", map[string]any{"threadId": thread, "status": "paused", "origin": "user"}, nil); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "已暂停。")
+	}
+	line := fmt.Sprintf("- %s 重开：会话 %s 前提已错，交给 %s\n", now().Format(timeFmt), thread, next)
+	err = withLock(root, func() error {
+		p := filepath.Join(nodesDir(root), name, "README.md")
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		s, head := string(b), "\n## 处理流程\n"
+		if !strings.Contains(s, head) {
+			s = strings.TrimRight(s, "\n") + "\n" + head + "\n"
+		}
+		start := strings.Index(s, head) + len(head)
+		j := len(s) // 处理流程在文末：追加到末尾
+		if k := strings.Index(s[start:], "\n## "); k >= 0 {
+			j = start + k
+		}
+		s = s[:start] + strings.TrimRight(s[start:j], "\n") + "\n" + line + s[j:]
+		return os.WriteFile(p, []byte(s), 0o666)
+	})
+	if err == nil {
+		fmt.Fprintf(out, "已在 %s 记下交接。\n", filepath.Join(nodesDir(root), name, "README.md"))
+	}
+	return err
 }
 
 // Codex 有独立事件和原生回合状态。不要按 session_id 是否存在猜平台。

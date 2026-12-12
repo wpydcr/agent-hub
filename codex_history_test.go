@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,5 +82,36 @@ func TestCodexDigestKeepsRecentMessages(t *testing.T) {
 	got := codexDigest(codexTranscript(t, rows...))
 	if !strings.Contains(got, "给网页加一个按状态筛选节点的下拉框") || strings.Count(got, "没做完你为什么停下来？？？") != digestUsers || strings.Count(got, "我会使用 agent-reach") != digestSays {
 		t.Fatalf("摘要窗口不正确：%s", got)
+	}
+}
+
+// A21a5c：主会话用 create_thread、send_message_to_thread 转来的消息。行结构取自另一台电脑真实子线程记录（键名层级原样，正文换成测试文字）。
+func codexRelay(typ, name, input, sender string) string {
+	b, _ := json.Marshal(map[string]any{"timestamp": "2026-12-11T11:52:00.000Z", "ordinal": 21989, "type": typ,
+		"payload":  map[string]any{"type": "function_call_output", "id": "fco_1", "name": name, "namespace": "codex_app", "output": "<codex_delegation> <source_thread_id>01a2-main</source_thread_id> <input>" + input + "</input> </codex_delegation>", "internal_chat_message_metadata_passthrough": map[string]any{}},
+		"metadata": map[string]any{"history_sequence": 7, "sender_user_messages": map[string]any{"receiver_turn_id": "t1", "receiver_message_id": "fco_1", "text": sender}}})
+	return string(b)
+}
+
+func TestCodexDigestRelayedUserMessages(t *testing.T) {
+	first := ">>> SENDER USER MESSAGES START\nuser: 只做网页筛选，先别管导出\nassistant: 好的，我去开子会话\n>>> SENDER USER MESSAGES END"
+	second := ">>> SENDER USER MESSAGES START\nuser: 只做网页筛选，先别管导出\nassistant: 已开出\nuser: 范围改了：只要下拉框\n第二行也是用户的话\n>>> SENDER USER MESSAGES END"
+	f := codexTranscript(t,
+		codexRelay("response_item", "create_thread", "主会话写的第一条委托", first),
+		codexRelay("event_msg", "send_message_to_thread", "事件里的副本", "user: 事件副本里的话"),
+		codexRelay("response_item", "send_message_to_thread", "主会话写的纠正", second))
+	got := codexDigest(f)
+	sec := "## 主会话的用户原话（桌面版转达时从发送方线程抓取）"
+	if !strings.Contains(got, sec) || strings.Count(got, "只做网页筛选，先别管导出") != 1 || !strings.Contains(got, "范围改了：只要下拉框\n第二行也是用户的话") {
+		t.Errorf("没收齐转来的用户原话，或没去重：%s", got)
+	}
+	if strings.Contains(got, "事件副本") || strings.Contains(got, "我去开子会话") || strings.Contains(got, "已开出") {
+		t.Errorf("收了 event_msg 副本或助手的话：%s", got)
+	}
+	if i := strings.Index(got, "## 原生委派来源"); i < strings.Index(got, sec) || !strings.Contains(got[i:], "主会话转述，不是用户原话：\n主会话写的纠正") || !strings.Contains(got[i:], "主会话写的第一条委托") {
+		t.Errorf("主会话转述没进原生委派来源：%s", got)
+	}
+	if !strings.Contains(got, "距用户上一条消息：-1 分钟") {
+		t.Errorf("转来的原话不是本线程人打的字，不该算进距用户上一条消息：%s", got)
 	}
 }

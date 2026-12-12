@@ -46,6 +46,7 @@ const usage = `用法：
   agent-hub web [--shortcut] [--no-open]
   agent-hub setup-state [--record claude|codex]
   agent-hub codex-hooks
+  agent-hub handoff <节点> <新会话id> [--thread <旧会话id>]
   agent-hub -C <目录> <上面任一命令>`
 
 func main() {
@@ -207,6 +208,17 @@ func run(args []string, cwd string, out io.Writer) error {
 		return history(root, args[1:], out)
 	case "confirm-goal":
 		return confirmGoal(args[1:], root, out)
+	case "handoff":
+		if len(args) < 3 {
+			return errors.New(usage)
+		}
+		fs := flag.NewFlagSet("handoff", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		thread := fs.String("thread", os.Getenv("CODEX_THREAD_ID"), "")
+		if err := fs.Parse(args[3:]); err != nil || fs.NArg() > 0 {
+			return errors.New(usage)
+		}
+		return handoff(root, args[1], args[2], *thread, out)
 	}
 	return errors.New(usage)
 }
@@ -914,7 +926,7 @@ const (
 const (
 	reflectEvery = 30 * time.Minute // 自定，无出处：用户只要"按什么规律反思"，没给间隔（A22g 盘点-A A043）
 	reflectMins  = int(reflectEvery / time.Minute)
-	reflectText  = "[agent-hub 定期反思] 距上次反思已过 %d 分钟。这一轮先%s，派活说明写：%s。checker 交回后，不论结论，用三行告诉用户：用户要什么；你在做什么、在追谁定的标准；checker 的结论和该停在哪里。判为停下报告时：停掉当前这一步，先向用户报告已有结果和卡点，按 checker 写的停在哪里收住，不为自定的门槛再开一轮，把原因记进 .agent/lessons.md。判为继续时：报告后接着做，不等用户回复。\n"
+	reflectText  = "[agent-hub 定期反思] 距上次反思已过 %d 分钟。这一轮先%s，派活说明写：%s。checker 交回后，不论结论，用三行告诉用户：用户要什么；你在做什么、在追谁定的标准；checker 的结论和该停在哪里。判为停下报告时：停掉当前这一步，先向用户报告已有结果和卡点，按 checker 写的停在哪里收住，不为自定的门槛再开一轮，把原因记进 .agent/lessons.md。判为重开时：停掉当前这一步，不再按本会话的前提做，也不给前提已错的会话发纠正。有用户授权开新会话（全局或项目规则写了，或用户本人在会话里说过）时：用宿主开会话的工具新开一个用户看得到的会话，第一条消息只放 checker 列的用户原话和节点路径，新会话按原话建自己的 Goal；运行 agent-hub handoff <节点> <新会话id>，暂停本会话的 Goal，在节点记下交接；然后归档本会话。没有授权时：向用户报告前提已错，给出新会话第一条消息的原文；本会话是别的会话开的，也向开它的会话报告。不问别的。判为继续时：报告后接着做，不等用户回复。\n"
 )
 
 // 定期反思（A21a5）：同一会话距上次反思满 reflectEvery 时为真。没有记录时从现在起算。只记时间，不记派发，不拦截。

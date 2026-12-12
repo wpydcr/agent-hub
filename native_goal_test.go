@@ -115,7 +115,7 @@ func TestNativeGoalObjectiveKeepsOnlyUserResult(t *testing.T) {
 			t.Errorf("Goal 用法缺 %q：%s", want, codexGoalUsage)
 		}
 	}
-	// 小米会话：代理从自己写的完成标准出发，把"自定先取30分钟"抄进了 objective。
+	// 真实会话：代理从自己写的完成标准出发，把"自定先取30分钟"抄进了 objective。
 	if strings.Contains(codexGoalUsage, "目的和完成标准") || !strings.Contains(codexGoalUsage, "对不上的不写") {
 		t.Error("Goal 用法仍让代理从完成标准出发，或没要求每句对得上用户原话")
 	}
@@ -124,5 +124,30 @@ func TestNativeGoalObjectiveKeepsOnlyUserResult(t *testing.T) {
 	}
 	if strings.Contains(codexGoalUsage, "objective 写当前完整授权委托要得到的结果") {
 		t.Error("仍按旧写法让代理把委托结果（含自定门槛）整段写进 objective")
+	}
+}
+
+// A21a5c：会话前提已错时重开干净的会话，不发纠正让旧会话续跑，也不改旧 Goal、不问用户。
+func TestRestartWhenPremiseWrong(t *testing.T) {
+	checker := readFile(t, filepath.Join("agents", "checker.md"))
+	mid := checker[strings.Index(checker, "## 中途复查"):strings.Index(checker, "## 停下复核")]
+	for _, want := range []string{"5. 摘要的\"原生 Goal\"一节或本会话的委托里", "\"重开\"、\"停下报告\"或\"继续\"", "第 4 项或第 5 项成立，写\"重开\"", "写\"重开\"时，列出新会话第一条消息要带的内容", "主会话的用户原话"} {
+		if !strings.Contains(mid, want) {
+			t.Errorf("checker 中途复查缺 %q", want)
+		}
+	}
+	for _, want := range []string{"判为重开时", "agent-hub handoff <节点> <新会话id>", "没有授权时：向用户报告前提已错，给出新会话第一条消息的原文", "不给前提已错的会话发纠正"} {
+		if !strings.Contains(reflectText, want) {
+			t.Errorf("定期反思缺 %q", want)
+		}
+	}
+	if strings.Contains(codexGoalUsage, "问用户一次") || !strings.Contains(codexGoalUsage, "agent-hub handoff <节点> <新会话id> --thread <旧会话id>") {
+		t.Errorf("Goal 用法仍让代理问用户改 Goal，或没写换新会话：%s", codexGoalUsage)
+	}
+	if !strings.Contains(readFile(t, filepath.Join("rules", "通用规则.md")), "会话的前提已错时，开新会话接手，归档旧会话") {
+		t.Error("通用规则缺重开一条")
+	}
+	if !strings.Contains(usage, "agent-hub handoff <节点> <新会话id> [--thread <旧会话id>]") {
+		t.Error("命令一览缺 handoff")
 	}
 }

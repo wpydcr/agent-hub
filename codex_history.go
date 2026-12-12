@@ -13,10 +13,14 @@ import (
 type codexRecord struct {
 	Type, Timestamp string
 	Line            int `json:"-"`
-	Payload         struct {
-		Type, Role, Author, Recipient string
-		Content                       []struct{ Type, Text string }
-		Metadata                      struct {
+	Meta            struct {
+		Sender struct{ Text string } `json:"sender_user_messages"`
+	} `json:"metadata"`
+	Payload struct {
+		Type, Role, Author, Recipient, Name string
+		Output                              json.RawMessage
+		Content                             []struct{ Type, Text string }
+		Metadata                            struct {
 			Items json.RawMessage `json:"content_item_metadata"`
 		} `json:"internal_chat_message_metadata_passthrough"`
 	}
@@ -79,6 +83,31 @@ func (e codexRecord) workOpener() (string, bool) {
 	return fmt.Sprintf("第 %d 行 %s\nauthor：%s\nrecipient：%s\n可见文本：\n%s\n正文加密不可读，须从已确认 goal、相关节点或原始委派上下文补核；不当人类原话，不表示用户同意。加密块未复制。", e.Line, e.Timestamp, e.Payload.Author, e.Payload.Recipient, strings.Join(visible, "\n")), true
 }
 
+// 主会话用 create_thread、send_message_to_thread 转来的消息（A21a5c）。返回主会话写的 <input> 转述，
+// 和桌面版转达那一刻从发送方线程抓下的用户原话（metadata.sender_user_messages.text 里 "user: " 开头的行，续行并入；"assistant: " 的不收）。
+func (e codexRecord) relayed() (input string, users []string) {
+	var out string
+	if e.Payload.Type != "function_call_output" || e.Payload.Name != "create_thread" && e.Payload.Name != "send_message_to_thread" || json.Unmarshal(e.Payload.Output, &out) != nil {
+		return "", nil
+	}
+	if _, rest, ok := strings.Cut(out, "<input>"); ok {
+		input, _, _ = strings.Cut(rest, "</input>")
+		input = strings.TrimSpace(input)
+	}
+	user := false
+	for _, l := range strings.Split(e.Meta.Sender.Text, "\n") {
+		switch {
+		case strings.HasPrefix(l, "user: "):
+			users, user = append(users, strings.TrimPrefix(l, "user: ")), true
+		case strings.HasPrefix(l, "assistant: "), strings.HasPrefix(l, ">>>"):
+			user = false
+		case user:
+			users[len(users)-1] += "\n" + l
+		}
+	}
+	return input, users
+}
+
 // 不收 item_completed：它会重复记录已经在 response_item 里的助手文字。
 func readCodex(transcript string, visit func(codexRecord)) bool {
 	f, err := os.Open(transcript)
@@ -101,7 +130,8 @@ func readCodex(transcript string, visit func(codexRecord)) bool {
 }
 
 func codexDigest(transcript string) string {
-	var users, delegated, says []string
+	var users, delegated, says, relayed []string
+	seen := map[string]bool{}
 	var lastUser time.Time
 	if !readCodex(transcript, func(e codexRecord) {
 		if s := e.userText(); s != "" {
@@ -110,6 +140,16 @@ func codexDigest(transcript string) string {
 		}
 		if s, from := e.workOpener(); from {
 			delegated = append(delegated, s)
+		}
+		input, us := e.relayed()
+		if input != "" {
+			delegated = append(delegated, fmt.Sprintf("第 %d 行 %s %s\n主会话转述，不是用户原话：\n%s", e.Line, e.Timestamp, e.Payload.Name, input))
+		}
+		for _, u := range us { // 每次转达都抓近期消息，同一句会反复出现：按正文去重
+			if u = strings.TrimSpace(u); u != "" && !seen[u] {
+				seen[u] = true
+				relayed = append(relayed, cut(u, 500)) // 截 500 字：同"用户最近的原话"，自定，无出处（A22g 盘点-A A004）
+			}
 		}
 		if e.Payload.Type == "message" && e.Payload.Role == "assistant" {
 			var parts []string
@@ -130,8 +170,11 @@ func codexDigest(transcript string) string {
 		mins = int(now().Sub(lastUser).Minutes())
 	}
 	section := ""
+	if len(relayed) > 0 { // 这些是用户原话，但不是本线程里人打的字，不算进"距用户上一条消息"
+		section = "\n\n## 主会话的用户原话（桌面版转达时从发送方线程抓取）\n\n- " + strings.Join(firstLast(relayed, digestUsers), "\n- ")
+	}
 	if len(delegated) > 0 { // 第 1 条加最后 5 条：自定，无出处（A22g 盘点-A A006）
-		section = "\n\n## 原生委派来源\n\n" + strings.Join(firstLast(delegated, 5), "\n\n")
+		section += "\n\n## 原生委派来源\n\n" + strings.Join(firstLast(delegated, 5), "\n\n")
 	}
 	// 用户的话也留第 1 条：Codex 的中途复查没有启动钩子送来源索引，本会话最初的请求只能靠摘要带到
 	return "# 中途复查摘要\n\n距用户上一条消息：" + strconv.Itoa(mins) + " 分钟\n\n## 用户最近的原话\n\n- " + strings.Join(firstLast(users, digestUsers), "\n- ") + section +

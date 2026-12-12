@@ -331,3 +331,66 @@ func TestCodexGoalForDigest(t *testing.T) {
 		t.Errorf("取不到：%q", got)
 	}
 }
+
+// A21a5c：前提已错的会话交给新会话时，handoff 暂停旧会话的 Goal，在节点处理流程记交接。真实 app-server、隔离 CODEX_HOME。
+func TestHandoff(t *testing.T) {
+	if _, err := exec.LookPath("codex"); err != nil {
+		t.Skip("PATH 上没有 codex")
+	}
+	now = func() time.Time { return time.Date(2026, 12, 12, 18, 30, 0, 0, time.Local) }
+	defer func() { now = time.Now }()
+	home := t.TempDir()
+	for _, key := range []string{"HOME", "USERPROFILE", "AGENT_HUB_HOME", "APPDATA", "LOCALAPPDATA", "CODEX_HOME"} {
+		t.Setenv(key, filepath.Join(home, key))
+		os.MkdirAll(filepath.Join(home, key), 0o777)
+	}
+	t.Setenv("CODEX_THREAD_ID", "")
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	mustRun(t, dir, "new", "-", "交接测试")
+	readme := filepath.Join(nodesDir(dir), "A-交接测试", "README.md")
+	call, stop, err := codexAppServer(30 * time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r struct{ Thread struct{ ID string } }
+	if err := call("thread/start", map[string]any{"cwd": home}, &r); err != nil {
+		t.Fatal(err)
+	}
+	old := r.Thread.ID
+	if err := call("thread/goal/set", map[string]any{"threadId": old, "objective": "旧范围（用户原话）", "origin": "user"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+
+	out := mustRun(t, dir, "handoff", "A", "new-thread-1", "--thread", old)
+	if !strings.Contains(out, "旧范围（用户原话）") || !strings.Contains(out, "状态：active") {
+		t.Errorf("没打出要暂停的 Goal：%s", out)
+	}
+	call, stop, err = codexAppServer(30 * time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g struct{ Goal struct{ Status string } }
+	err = call("thread/goal/get", map[string]string{"threadId": old}, &g)
+	stop()
+	if err != nil || g.Goal.Status != "paused" {
+		t.Errorf("Goal 没暂停：%v %+v", err, g)
+	}
+	want := "## 处理流程\n\n- 2026-12-12T18:30 重开：会话 " + old + " 前提已错，交给 new-thread-1\n\n## 结论\n"
+	if got := readFile(t, readme); !strings.Contains(got, want) {
+		t.Errorf("README 没在处理流程末尾记交接：%s", got)
+	}
+
+	// 线程不存在、没给线程：报错，README 不动
+	before := readFile(t, readme)
+	if err := run([]string{"handoff", "A", "new-thread-2", "--thread", "019b0000-0000-7000-8000-000000000000"}, dir, io.Discard); err == nil {
+		t.Error("线程不存在没报错")
+	}
+	if err := run([]string{"handoff", "A", "new-thread-2"}, dir, io.Discard); err == nil || !strings.Contains(err.Error(), "--thread") {
+		t.Errorf("没给线程时没让人用 --thread 指定：%v", err)
+	}
+	if readFile(t, readme) != before {
+		t.Error("出错时仍改了 README")
+	}
+}

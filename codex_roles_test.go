@@ -148,7 +148,7 @@ func TestCodexChildWithoutTranscript(t *testing.T) {
 	}
 }
 
-// A21a11：执行会话给专职子代理改名（Codex 同一路径只能派一次，再派报 already exists）。另一台电脑小米会话 41 个开工检查里，
+// A21a11：执行会话给专职子代理改名（Codex 同一路径只能派一次，再派报 already exists）。另一台电脑一个真实会话 41 个开工检查里，
 // 25 个带 "__" 非 base32 后缀，15 个直接在名字后接词，只有 1 个用正名。名字以四个角色名开头就认；
 // 中途、停下核查先比（前缀更长），不论后缀是否合规都认成各自模式，不落进 checker 变成没有模式。名字取自那台电脑的 agent_path。
 func TestCodexSuffixedRoleNames(t *testing.T) {
