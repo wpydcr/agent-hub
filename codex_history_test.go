@@ -145,3 +145,13 @@ func TestCodexDigestRelayedUserMessages(t *testing.T) {
 		t.Errorf("转来的原话不是本线程人打的字，不该算进距用户上一条消息：%s", got)
 	}
 }
+
+// A20e：sender 里挂在 "user: " 下的平台注入（另一台电脑 12-13 实测：Goal 状态变更）不算用户原话。去掉 relayed 里的过滤 → 红。
+func TestCodexRelayedSkipsInjection(t *testing.T) {
+	sender := "user: 先做 A\nuser: <codex_internal_context source=\"user_goal\">\nUser set goal status: \"paused\".\n</codex_internal_context>\nuser: 再做 B\nassistant: 好"
+	var c codexRecord
+	json.Unmarshal([]byte(codexRelay("response_item", "send_message_to_thread", "转述", sender)), &c)
+	if _, us := c.relayed(); strings.Join(us, "|") != "先做 A|再做 B" {
+		t.Errorf("用户原话应只有两句、不含平台注入：%q", us)
+	}
+}

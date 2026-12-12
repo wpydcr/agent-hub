@@ -135,7 +135,7 @@ func codexCreateSeen(transcript string) (seen, child bool, queries []string, rou
 			case e.Type == "response_item":
 				var c codexRecord
 				if json.Unmarshal(line, &c) == nil {
-					if s, _ := c.workOpener(); s != "" {
+					if c.opensRound() {
 						seen, round = false, n
 					}
 				}

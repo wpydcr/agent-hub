@@ -302,7 +302,7 @@ func (c stopCheck) reason() string {
 	}
 }
 
-// 读 Codex 原生记录。动手按 item_completed 的 CommandExecution、FileChange 认；本轮起点按 workOpener。
+// 读 Codex 原生记录。动手按 item_completed 的 CommandExecution、FileChange 认；本轮起点按 opensRound（人打的字、spawn_agent 委派、主会话转话）。
 // 提问只看 last_assistant_message：request_user_input 已由 PreToolUse 拦。没有后台等待判断（Codex 侧未核实原生记录）。
 // child：首条 session_meta 带 parent_thread_id，是子代理的会话。
 func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
@@ -332,7 +332,7 @@ func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
 				var c codexRecord
 				if json.Unmarshal(line, &c) == nil {
 					c.Line = n
-					if s, _ := c.workOpener(); s != "" {
+					if c.opensRound() {
 						t.round, t.acted = n, false
 						check = stopCheck{}
 						work = ""

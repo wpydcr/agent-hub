@@ -483,6 +483,11 @@ func TestCodexStop(t *testing.T) {
 	if r := hook([]string{codexCorrection, codexCorrection, change}, map[string]any{"stop_hook_active": true}); r != "" {
 		t.Fatalf("续跑应放行：%s", r)
 	}
+	// A20e：只收主会话转话的子会话（另一台电脑 12-13 一个只收转话的子会话交付时 Stop 放行）。去掉 opensRound 里的 relayed → 红。
+	relay := codexRelay("response_item", "create_thread", "主会话写的委托", "user: 做 X")
+	if r := hook([]string{change, change, change, change, change, relay, cmd("go test ./...")}, nil); !strings.Contains(r, stopActText) {
+		t.Fatalf("只收转话的会话跑了命令没复核应拦：%s", r)
+	}
 	child := `{"type":"session_meta","payload":{"id":"c","parent_thread_id":"` + sid + `"}}`
 	if r := hook([]string{child, codexCorrection, codexCorrection, codexCorrection, change}, nil); r != "" {
 		t.Fatalf("子代理会话应放行：%s", r)

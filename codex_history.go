@@ -90,6 +90,16 @@ func (e codexRecord) workOpener() (string, bool) {
 	return fmt.Sprintf("第 %d 行 %s\nauthor：%s\nrecipient：%s\n可见文本：\n%s\n正文加密不可读，须从已确认 goal、相关节点或原始委派上下文补核；不当人类原话，不表示用户同意。加密块未复制。", e.Line, e.Timestamp, e.Payload.Author, e.Payload.Recipient, strings.Join(visible, "\n")), true
 }
 
+// 本轮起点：人打的字、spawn_agent 委派、主会话转话（A20e）。Stop 和开工钩子用它；review、digest 另取正文。
+// 只收转话的子会话原先认不出起点：Stop 放行、review 没材料（另一台电脑 12-12 一个只收转话的子会话）。
+func (e codexRecord) opensRound() bool {
+	if s, _ := e.workOpener(); s != "" {
+		return true
+	}
+	input, users := e.relayed()
+	return input != "" || len(users) > 0
+}
+
 // 主会话用 create_thread、send_message_to_thread 转来的消息（A21a5c）。返回主会话写的 <input> 转述，
 // 和桌面版转达那一刻从发送方线程抓下的用户原话（metadata.sender_user_messages.text 里 "user: " 开头的行，续行并入；"assistant: " 的不收）。
 func (e codexRecord) relayed() (input string, users []string) {
@@ -101,9 +111,13 @@ func (e codexRecord) relayed() (input string, users []string) {
 		input, _, _ = strings.Cut(rest, "</input>")
 		input = strings.TrimSpace(input)
 	}
-	user := false
+	user, inject := false, false
 	for _, l := range strings.Split(e.Meta.Sender.Text, "\n") {
 		switch {
+		// 平台注入（如 Goal 状态变更）也挂在 "user: " 下，不是用户打的字（另一台电脑 12-13 实测，A20e）。
+		// ponytail: 注入块不闭合时其后全跳过；真实样本都闭合，见到不闭合的再按下一行 "user: " 截断。
+		case inject || strings.HasPrefix(strings.TrimPrefix(l, "user: "), "<codex_internal_context"):
+			inject, user = !strings.Contains(l, "</codex_internal_context>"), false
 		case strings.HasPrefix(l, "user: "):
 			users, user = append(users, strings.TrimPrefix(l, "user: ")), true
 		case strings.HasPrefix(l, "assistant: "), strings.HasPrefix(l, ">>>"):

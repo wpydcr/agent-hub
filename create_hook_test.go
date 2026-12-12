@@ -149,6 +149,16 @@ func TestCreateHookCodex(t *testing.T) {
 	if r := preTool(t, in(before, add)); r != "" {
 		t.Errorf("同轮拒过一次，重试该放：%q", r)
 	}
+	// A20e：只收主会话转话的子会话，本轮起点是转话那行。去掉 opensRound 里的 relayed → 红。
+	// 上一轮已新建过文件，主会话再转来一条，是新一轮，新建要再拦一次。
+	relayed := filepath.Join(t.TempDir(), "relayed.jsonl")
+	relay := func(s string) string { return codexRelay("response_item", "send_message_to_thread", s, "user: "+s) + "\n" }
+	os.WriteFile(relayed, []byte(relay("第一件")+strings.Join(lines[1:], "")+relay("第二件")+lines[1]), 0o666)
+	rin := in(relayed, strings.Replace(add, "hello.txt", "third.txt", 1))
+	rin["session_id"] = "relayed"
+	if r := preTool(t, rin); !strings.Contains(r, "third.txt") {
+		t.Errorf("主会话转来新一轮后 Add File 该拦：%q", r)
+	}
 	after := filepath.Join(t.TempDir(), "after.jsonl")
 	os.WriteFile(after, []byte(readFile(t, "testdata/create-codex-fixture.jsonl")), 0o666)
 	if r := preTool(t, in(after, strings.Replace(add, "hello.txt", "second.txt", 1))); r != "" {
