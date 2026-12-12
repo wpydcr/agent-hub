@@ -304,10 +304,11 @@ var codexGoal = func(thread string) string {
 }
 
 // handoff（A21a5c）：会话前提已错、新会话已接手时，暂停旧会话的原生 Goal，在节点"## 处理流程"记交接，开它的会话按节点找到新会话。
-// 旧会话里的模型停不了自己的 Goal（续跑指令不让它自己暂停），所以由程序从会话外设 paused。
+// 别的会话的 Goal 由程序从会话外设 paused（续跑指令不让会话自己暂停）。本会话正在运行，桌面版占着写入，程序设不了：
+// 要它先用原生 update_goal 暂停（codexPause）；没有用户消息时它照不照做没样本，不照做时这里报错、看得见。
 // 子代理 shell 里 CODEX_THREAD_ID 是子线程：代跑时用 --thread 指定旧会话。
 // ponytail: 不拦角色子代理误跑（没有文字让它跑，隔离环境也测不了）；先打出 objective，停错看得出。真出现误停再加 thread/read 判 agent_path。
-// next 为 "-"（A21a5c1）：本会话判了重开、没有开新会话的授权。照旧暂停 Goal，节点记"重开待接手"，再给开它的会话记一条，
+// next 为 "-"（A21a5c1）：本会话判了重开、没有开新会话的授权。Goal 要已暂停（同上），节点记"重开待接手"，再给开它的会话记一条，
 // 那边下一次调工具时收到替它重开的提醒（restartNotice）。顶层会话没有开它的会话，只叫它向用户报告。
 func handoff(root, id, next, thread string, out io.Writer) error {
 	if !sessRE.MatchString(thread) {
