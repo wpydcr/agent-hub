@@ -76,7 +76,7 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 	if tool == "claude" {
 		meta = metaSetReader(io.NewSectionReader(f, 0, stat.Size()))
 	}
-	var records, sources strings.Builder
+	var records, sources, checks strings.Builder
 	start, src, end := 0, 0, 0 // start：本轮起点；src：来源索引当前一段的起点
 	lastInput, lastKind := "", ""
 	previousAnswer, replyTo := 0, 0
@@ -115,6 +115,12 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 						return "", "", err
 					}
 					c.Line = n
+					// 单独给出检查者的回信和出处，不当作用户输入或本次放行决定。
+					if msg := c.finalReplyToRoot(); msg != "" {
+						if role, _ := codexRole(c.Payload.Author); role == "checker" {
+							fmt.Fprintf(&checks, "- 第 %d 行 %s：%s\n", n, c.Payload.Author, cut(strings.Join(strings.Fields(msg), " "), 500))
+						}
+					}
 					if e.Payload.Type == "message" && e.Payload.Role == "user" || e.Payload.Type == "agent_message" {
 						var delegated bool
 						open, delegated = c.workOpener()
@@ -159,6 +165,7 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 					if !e.Queued || start == 0 {
 						start = n
 						records.Reset()
+						checks.Reset()
 					}
 				}
 				if visible := reviewVisibleText(tool, e); start > 0 && strings.TrimSpace(visible) != "" {
@@ -189,6 +196,10 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 	}
 	writeSource(end)
 	boundary := fmt.Sprintf("快照末行：第 %d 行。原生会话后续追加不属于本次材料。\n", end)
+	checkIndex := ""
+	if checks.Len() > 0 {
+		checkIndex = "\n## 最近输入后的检查者回信摘录（仅作证据线索）\n\n" + checks.String() + "\n"
+	}
 	noHuman := ""
 	if !human {
 		noHuman = "本会话没有人类原话出处：下列输入都来自委派方。归给用户的说法在这里找不到用户本人的动作，判无出处，往上游追。\n"
@@ -198,7 +209,7 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 	if strings.HasPrefix(lastKind, "父代理委派来源") {
 		latest = "\n## 原生委派来源\n\n" + lastInput + "\n"
 	}
-	return boundary + fmt.Sprintf("最近输入之后的原生范围：第 %d–%d 行。以下保留助手可见原文、工具参数、结果及源行。完整原要求见来源索引。成败不按输出关键词推断；退出码只代表该命令，不能证明用户结果。\n\n## 最近输入之后的原生记录\n\n%s", start, end, &records) + latest, sourceIndex, nil
+	return boundary + checkIndex + fmt.Sprintf("最近输入之后的原生范围：第 %d–%d 行。以下保留助手可见原文、工具参数、结果及源行。完整原要求见来源索引。成败不按输出关键词推断；退出码只代表该命令，不能证明用户结果。\n\n## 最近输入之后的原生记录\n\n%s", start, end, &records) + latest, sourceIndex, nil
 }
 
 // Claude SubagentStart，只注册给 agent-hub:checker（hooks.json 的 matcher）。

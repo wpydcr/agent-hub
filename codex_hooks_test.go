@@ -44,6 +44,60 @@ func nativeContext(result map[string]any) string {
 	return ""
 }
 
+// D8 已经交付，其他会话的 F 仍在做。收尾时不应再派中途检查。
+func TestCodexMidwayUsesCurrentGoalNode(t *testing.T) {
+	root := t.TempDir()
+	tr := codexTranscript(t, codexCorrection)
+	mustRun(t, root, "init")
+	mustRun(t, root, "new", "-", "本次任务")
+	mustRun(t, root, "new", "-", "其他会话")
+	mustRun(t, root, "set", "A", "--status", "已完成")
+	mustRun(t, root, "set", "B", "--status", "进行中")
+	file := func(name string) string { return filepath.Join(nodesDir(root), name, "README.md") }
+	node := file("A-本次任务")
+	old := codexGoal
+	defer func() { codexGoal = old }()
+	for _, tc := range []struct {
+		label, goal string
+		want        bool
+	}{
+		{"active", "状态：active\n\n完成 " + node + " 所属任务", false},
+		{"paused", "状态：paused\n\n" + filepath.ToSlash(node), false},
+		{"doing", "状态：active\n\n" + file("B-其他会话"), true},
+		{"multiple", "状态：active\n\n" + node + " " + file("B-其他会话"), true},
+		{"unknown", "取不到：服务不可用", true},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			codexGoal = func(string) string { return tc.goal }
+			for _, event := range []string{"PostToolUse", "UserPromptSubmit"} {
+				sid := "mid-" + tc.label + event
+				if err := saveBinding(sid, projectBinding{Root: root, Workspace: root}); err != nil {
+					t.Fatal(err)
+				}
+				clock := filepath.Join(hubHome(), "sessions", sid+".reflect")
+				due := now().Add(-reflectEvery - time.Minute).Format(time.RFC3339)
+				if err := os.WriteFile(clock, []byte(due), 0600); err != nil {
+					t.Fatal(err)
+				}
+				raw, _ := json.Marshal(map[string]string{"session_id": sid, "cwd": root, "transcript_path": tr})
+				var out bytes.Buffer
+				if err := codexHook(event, bytes.NewReader(raw), root, &out); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(out.String(), "agent_hub_checker_mid__") != tc.want {
+					t.Errorf("%s: 中途复查派发与预期不符，want=%v", event, tc.want)
+				}
+				if !tc.want && readFile(t, clock) != due {
+					t.Error("跳过收尾不能消耗下一次复查")
+				}
+				if event == "UserPromptSubmit" && !strings.Contains(out.String(), "review --tool") {
+					t.Error("交付复核提醒丢失")
+				}
+			}
+		})
+	}
+}
+
 func TestCodexNativeLifecycle(t *testing.T) {
 	home, root := t.TempDir(), t.TempDir()
 	t.Setenv("USERPROFILE", home)

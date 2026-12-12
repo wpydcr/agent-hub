@@ -266,9 +266,19 @@ type stopCheck struct {
 }
 
 func (c *stopCheck) receive(e codexRecord) {
-	p := e.Payload
-	if c.path == "" || p.Type != "agent_message" || p.Author != c.path || p.Recipient != "/root" || c.thread == "" {
+	if c.path == "" || e.Payload.Author != c.path || c.thread == "" {
 		return
+	}
+	if msg := e.finalReplyToRoot(); msg != "" {
+		line, _, _ := strings.Cut(msg, "\n")
+		c.verdict = strings.TrimSpace(line)
+	}
+}
+
+func (e codexRecord) finalReplyToRoot() string {
+	p := e.Payload
+	if p.Type != "agent_message" || p.Recipient != "/root" {
+		return ""
 	}
 	for _, part := range p.Content {
 		if part.Type != "input_text" {
@@ -279,10 +289,10 @@ func (c *stopCheck) receive(e codexRecord) {
 			continue
 		}
 		if _, msg, ok := strings.Cut(body, "\nPayload:\n"); ok {
-			line, _, _ := strings.Cut(strings.TrimSpace(msg), "\n")
-			c.verdict = strings.TrimSpace(line)
+			return strings.TrimSpace(msg)
 		}
 	}
+	return ""
 }
 
 func (c stopCheck) reason() string {

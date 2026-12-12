@@ -1054,15 +1054,44 @@ func codexHookError(event, sessionID, agentID, transcript string, cause error) {
 	_ = writeFile(filepath.Join(dir, name+".hook-error.json"), data)
 }
 
+// 其他会话仍在做事，不代表本会话还在执行。只认本项目唯一且明确的
+// Goal 节点。映射不明时保留中途复查。节点状态不能替代交付复核。
+func codexGoalNodeDone(root, goal string) bool {
+	_, objective, ok := strings.Cut(goal, "\n\n")
+	if !ok || !strings.HasPrefix(goal, "状态：") {
+		return false
+	}
+	objective = filepath.ToSlash(objective)
+	if strings.Count(objective, "/.agent/nodes/") != 1 {
+		return false
+	}
+	names, err := listNodes(root)
+	if err != nil {
+		return false
+	}
+	for _, name := range names {
+		path := filepath.Join(nodesDir(root), name, "README.md")
+		if strings.Contains(objective, filepath.ToSlash(path)) {
+			meta, err := readMeta(path)
+			return err == nil && meta["status"] == "已完成"
+		}
+	}
+	return false
+}
+
 func codexReflection(root, sid, transcript string) string {
 	if !reflectDue(sid) {
+		return ""
+	}
+	goal := codexGoal(sid)
+	if codexGoalNodeDone(root, goal) {
 		return ""
 	}
 	summary := codexDigest(transcript)
 	if summary == "" {
 		return fmt.Sprintf("[agent-hub 定期反思] 已过 %d 分钟，但会话记录不可读。先按项目目标复查本轮工作，并报告缺少摘要。\n", reflectMins)
 	}
-	summary += "\n## 原生 Goal\n\n" + codexGoal(sid) + "\n"
+	summary += "\n## 原生 Goal\n\n" + goal + "\n"
 	file, err := saveReflection(sid, summary)
 	if err != nil {
 		return fmt.Sprintf("[agent-hub 定期反思] 已过 %d 分钟，但摘要写入失败：%v。先按项目目标复查本轮工作。\n", reflectMins, err)

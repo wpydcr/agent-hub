@@ -194,6 +194,37 @@ func TestReviewCodexNativeDelegation(t *testing.T) {
 	}
 }
 
+func TestReviewIndexesCheckerResultsAfterLatestInput(t *testing.T) {
+	verdict := func(name, kind, msg string) string {
+		content := "Message Type: " + kind + "\nTask name: /root\nSender: " + name + "\nPayload:\n" + msg
+		raw, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": name, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": content}}}})
+		return string(raw)
+	}
+	name := "/root/agent_hub_checker__scope"
+	tr := codexTranscript(t, codexCorrection, verdict(name, "FINAL_ANSWER", "旧范围"), codexCorrection,
+		verdict(name, "MESSAGE", "进度消息"), verdict("/root/worker", "FINAL_ANSWER", "执行者自评"),
+		verdict(name, "FINAL_ANSWER", "交付\n正常态有限交付，见 scope.md"), reviewCommandResult,
+		verdict("/root/agent_hub_checker_stop__next", "FINAL_ANSWER", "继续\n核实后续变更"))
+	body, sources, err := reviewEvidence("codex", tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, _, _ := strings.Cut(body, "## 最近输入之后的原生记录")
+	for _, want := range []string{"第 6 行", name, "正常态有限交付，见 scope.md", "第 8 行", "核实后续变更"} {
+		if !strings.Contains(head, want) {
+			t.Errorf("收尾核查缺少 %s", want)
+		}
+	}
+	for _, bad := range []string{"旧范围", "执行者自评", "进度消息"} {
+		if strings.Contains(head, bad) {
+			t.Errorf("混入 %s", bad)
+		}
+	}
+	if strings.Contains(sources, "scope.md") || !strings.Contains(body, "verify artifact.txt") {
+		t.Error("检查者答复被当作委托，或丢失后续操作")
+	}
+}
+
 func TestReviewCodexChildReturnIsNotDelegation(t *testing.T) {
 	home := isolateReview(t)
 	reverse := strings.ReplaceAll(codexNativeDelegation, `"author":"/root/verify_delivery_flow","recipient":"/root/verify_delivery_flow/component_n1"`, `"author":"/root/verify_delivery_flow/component_n1","recipient":"/root/verify_delivery_flow"`)
@@ -307,7 +338,7 @@ func TestReviewSurvivesDueReflection(t *testing.T) {
 				nativeHook(t, root, "SessionStart", map[string]any{"session_id": codexParentID, "transcript_path": tr})
 			}
 			sessionDir := filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions")
-			if err := os.WriteFile(filepath.Join(sessionDir, codexParentID+".reflect"), []byte(now().Add(-reflectEvery - time.Minute).Format(time.RFC3339)), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(sessionDir, codexParentID+".reflect"), []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if tool == "codex" {
