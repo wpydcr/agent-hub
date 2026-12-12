@@ -119,6 +119,9 @@ func TestNativeGoalObjectiveKeepsOnlyUserResult(t *testing.T) {
 	if strings.Contains(codexGoalUsage, "目的和完成标准") || !strings.Contains(codexGoalUsage, "对不上的不写") {
 		t.Error("Goal 用法仍让代理从完成标准出发，或没要求每句对得上用户原话")
 	}
+	if strings.Contains(codexGoalUsage, "只有用户能用 /goal edit") {
+		t.Error("Goal 用法仍让桌面用户去打 /goal edit（A21b2f1a 梳理）")
+	}
 	if strings.Contains(codexGoalUsage, "objective 写当前完整授权委托要得到的结果") {
 		t.Error("仍按旧写法让代理把委托结果（含自定门槛）整段写进 objective")
 	}
