@@ -69,6 +69,36 @@ func TestCodexDigestQuestionReply(t *testing.T) {
 	}
 }
 
+func TestCodexDigestNativeActions(t *testing.T) {
+	f := codexTranscript(t, codexCLIUser, codexQuestionUI, reviewCommandResult,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","status":"completed","changes":{"src/main.go":{"type":"update","unified_diff":"PATCH_SECRET"}}}}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"验证全部成功，没有改文件。"}]}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["-EncodedCommand","QkFTRTY0"],"status":"completed","aggregated_output":"exit_code: 0"}}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","exit_code":0}}}`)
+	got := codexDigest(f)
+	for _, want := range []string{f, "验证全部成功，没有改文件。", "第 3 行 命令 退出码 7", "第 4 行 文件 completed", "update", "src/main.go", "第 6 行 命令 退出码未知", "第 7 行 命令 退出码 0"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("缺少 %q：%s", want, got)
+		}
+	}
+	for _, secret := range []string{"verify artifact.txt", "ALL PASSED", "PATCH_SECRET", "QkFTRTY0", "exit_code: 0"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("误收工具原文 %q", secret)
+		}
+	}
+}
+
+func TestCodexDigestBoundedActions(t *testing.T) {
+	rows := []string{`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","status":"failed","changes":{"keep.txt":{"type":"add"}}}}}`}
+	for range 100 {
+		rows = append(rows, reviewCommandResult)
+	}
+	got := codexDigest(codexTranscript(t, rows...))
+	if !strings.Contains(got, "第 1 行 文件 failed") || !strings.Contains(got, "第 101 行 命令") || strings.Contains(got, "第 2 行 命令") {
+		t.Fatalf("命令应截尾并保留独立的文件记录：%s", got)
+	}
+}
+
 func TestCodexDigestKeepsRecentMessages(t *testing.T) {
 	// 重排真实记录，验证留第 1 条加最近 digestUsers 条用户消息、digestSays 段助手文字（数值自定，不在这里定死）。
 	// 第 1 条是本会话最初的请求：Codex 中途复查没有来源索引，只能靠摘要带到（A21b5e）。

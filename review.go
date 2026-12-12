@@ -16,6 +16,8 @@ import (
 )
 
 const reviewHead = "# 停下复核即时摘要\n"
+const reviewFileLabel = "即时材料："
+const codexStopDispatch = "下一步必须用 spawn_agent 新建独立子代理，task_name 为 "
 
 // 只准备材料。独立派发和收到结论后的实际动作仍由执行代理完成。
 func review(args []string, cwd string, out io.Writer) error {
@@ -52,7 +54,7 @@ func review(args []string, cwd string, out io.Writer) error {
 	if err := os.WriteFile(file, []byte(material), 0o666); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "即时材料："+file)
+	fmt.Fprintln(out, reviewFileLabel+file)
 	fmt.Fprintln(out, reviewDispatch(*tool, file))
 	return nil
 }
@@ -77,12 +79,16 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 	var records, sources strings.Builder
 	start, src, end := 0, 0, 0 // start：本轮起点；src：来源索引当前一段的起点
 	lastInput, lastKind := "", ""
+	previousAnswer, replyTo := 0, 0
 	human := false
 	writeSource := func(lastLine int) {
 		if src == 0 {
 			return
 		}
 		fmt.Fprintf(&sources, "## %s\n\n输入源行：第 %d 行\n", lastKind, src)
+		if replyTo > 0 {
+			fmt.Fprintf(&sources, "此前助手答复：第 %d 行。用户承接这条答复时回查原文，区分已指出的问题和代理建议。\n", replyTo)
+		}
 		if src < lastLine {
 			fmt.Fprintf(&sources, "后续原生记录：第 %d–%d 行\n", src+1, lastLine)
 		} else {
@@ -146,6 +152,7 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 				if open != "" {
 					human = human || !strings.Contains(kind, "委派")
 					writeSource(n - 1)
+					replyTo = previousAnswer
 					src = n
 					lastInput, lastKind = open, kind
 					// 回合中途的消息只进来源索引，不清主材料：清了会丢掉它之前动手的记录（A21b5f）
@@ -155,6 +162,12 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 					}
 				}
 				if visible := reviewVisibleText(tool, e); start > 0 && strings.TrimSpace(visible) != "" {
+					if tool == "codex" {
+						var msg struct{ Payload struct{ Phase string } }
+						if json.Unmarshal(line, &msg) == nil && msg.Payload.Phase == "final_answer" {
+							previousAnswer = n
+						}
+					}
 					fmt.Fprintf(&records, "### 第 %d 行：助手可见原文\n\n%s\n\n", n, visible)
 				}
 				if selected := reviewToolRecord(tool, e, line); start > 0 && len(selected) > 0 {
@@ -265,7 +278,7 @@ func reviewToolRecord(tool string, e record, line []byte) []byte {
 				Payload struct{ Item struct{ Type string } }
 			}
 			json.Unmarshal(line, &native)
-			if native.Payload.Item.Type == "CommandExecution" {
+			if native.Payload.Item.Type == "CommandExecution" || native.Payload.Item.Type == "SubAgentActivity" || native.Payload.Item.Type == "FileChange" {
 				return line
 			}
 		}
@@ -328,7 +341,7 @@ func reviewExitCode(line []byte) string {
 
 func reviewDispatch(tool, file string) string {
 	if tool == "codex" {
-		return "下一步必须用 spawn_agent 新建独立子代理，task_name 为 " + codexCheckName("agent_hub_checker_stop") + "，fork_turns 为 none。用本次生成的名字，不用 followup_task 复用旧核查。派活说明写：" + codexCheckerPrompt("停下复核", file) + "。本命令没有派发。父代理收到具体结论后实际执行，并正常回复用户；不以一行核对代替答复。"
+		return codexStopDispatch + codexCheckName("agent_hub_checker_stop") + "，fork_turns 为 none。用本次生成的名字，不用 followup_task 复用旧核查。派活说明写：" + codexCheckerPrompt("停下复核", file) + "。本命令没有派发。等该检查者最终交回。判为继续时先完成缺项，重新复核。仅判为交付且结果核实后才结束委托和完成 Goal。正常回复用户，不以一行核对代替答复。"
 	}
 	return "下一步必须派独立的 agent-hub:checker，派活说明写：停下复核，摘要文件 " + file + "。本命令没有派发。父代理收到具体结论后实际执行，并正常回复用户；不以一行核对代替答复。"
 }

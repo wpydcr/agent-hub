@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,9 +20,14 @@ type codexRecord struct {
 	} `json:"metadata"`
 	Payload struct {
 		Type, Role, Author, Recipient, Name string
-		Output                              json.RawMessage
-		Content                             []struct{ Type, Text string }
-		Metadata                            struct {
+		Item                                struct {
+			Type, Status string
+			ExitCode     *int `json:"exit_code"`
+			Changes      map[string]struct{ Type string }
+		}
+		Output   json.RawMessage
+		Content  []struct{ Type, Text string }
+		Metadata struct {
 			Items json.RawMessage `json:"content_item_metadata"`
 		} `json:"internal_chat_message_metadata_passthrough"`
 	}
@@ -108,7 +115,7 @@ func (e codexRecord) relayed() (input string, users []string) {
 	return input, users
 }
 
-// 不收 item_completed：它会重复记录已经在 response_item 里的助手文字。
+// item_completed 只收操作事件，跳过重复的助手文字。
 func readCodex(transcript string, visit func(codexRecord)) bool {
 	f, err := os.Open(transcript)
 	if err != nil {
@@ -119,21 +126,45 @@ func readCodex(transcript string, visit func(codexRecord)) bool {
 	for n := 1; ; n++ {
 		line, err := r.ReadBytes('\n')
 		var e codexRecord
-		if json.Unmarshal(line, &e) == nil && e.Type == "response_item" {
+		if json.Unmarshal(line, &e) == nil && (e.Type == "response_item" ||
+			e.Type == "event_msg" && e.Payload.Type == "item_completed" &&
+				(e.Payload.Item.Type == "CommandExecution" || e.Payload.Item.Type == "FileChange")) {
 			e.Line = n
 			visit(e)
 		}
 		if err != nil {
-			return true
+			return err == io.EOF
 		}
 	}
 }
 
 func codexDigest(transcript string) string {
 	var users, delegated, says, relayed []string
+	var commands, files []string
 	seen := map[string]bool{}
 	var lastUser time.Time
 	if !readCodex(transcript, func(e codexRecord) {
+		// 自定窗口分开保留，避免连续命令挤掉文件记录。命令正文、输出和补丁按行号回查。
+		if e.Type == "event_msg" {
+			item := e.Payload.Item
+			switch item.Type {
+			case "CommandExecution":
+				code := "未知"
+				if item.ExitCode != nil {
+					code = " " + strconv.Itoa(*item.ExitCode)
+				}
+				commands = append(commands[max(0, len(commands)-7):], fmt.Sprintf("第 %d 行 命令 退出码%s %s", e.Line, code, cut(item.Status, 20)))
+			case "FileChange":
+				var paths []string
+				for path, change := range item.Changes {
+					paths = append(paths, fmt.Sprintf("%s %q", cut(change.Type, 12), cut(path, 120)))
+				}
+				sort.Strings(paths)
+				entry := fmt.Sprintf("第 %d 行 文件 %s 共 %d 项 %s", e.Line, cut(item.Status, 20), len(paths), strings.Join(paths[:min(3, len(paths))], "、"))
+				files = append(files[max(0, len(files)-3):], entry)
+			}
+			return
+		}
 		if s := e.userText(); s != "" {
 			users = append(users, e.Timestamp+" "+cut(s, 500)) // 截 500 字：自定，无出处（A22g 盘点-A A004）
 			lastUser, _ = time.Parse(time.RFC3339, e.Timestamp)
@@ -175,6 +206,12 @@ func codexDigest(transcript string) string {
 	}
 	if len(delegated) > 0 { // 第 1 条加最后 5 条：自定，无出处（A22g 盘点-A A006）
 		section += "\n\n## 原生委派来源\n\n" + strings.Join(firstLast(delegated, 5), "\n\n")
+	}
+	section += "\n\n## 最近操作（按原生记录行号回查）\n\n" + transcript
+	for _, group := range [][]string{commands, files} {
+		if len(group) > 0 {
+			section += "\n\n- " + strings.Join(group, "\n- ")
+		}
 	}
 	// 用户的话也留第 1 条：Codex 的中途复查没有启动钩子送来源索引，本会话最初的请求只能靠摘要带到
 	return "# 中途复查摘要\n\n距用户上一条消息：" + strconv.Itoa(mins) + " 分钟\n\n## 用户最近的原话\n\n- " + strings.Join(firstLast(users, digestUsers), "\n- ") + section +

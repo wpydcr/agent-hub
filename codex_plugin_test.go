@@ -361,12 +361,28 @@ func TestHandoff(t *testing.T) {
 	if err := call("thread/goal/set", map[string]any{"threadId": old, "objective": "旧范围（用户原话）", "origin": "user"}, nil); err != nil {
 		t.Fatal(err)
 	}
+	if err := call("thread/start", map[string]any{"cwd": dir}, &r); err != nil {
+		t.Fatal(err)
+	}
+	next := r.Thread.ID
 	stop()
 
-	out := mustRun(t, dir, "handoff", "A", "new-thread-1", "--thread", old)
+	out := mustRun(t, dir, "handoff", "A", next, "--thread", old)
 	if !strings.Contains(out, "旧范围（用户原话）") || !strings.Contains(out, "状态：active") {
 		t.Errorf("没打出要暂停的 Goal：%s", out)
 	}
+	if next == old || !strings.Contains(out, "待它在项目") || !strings.Contains(pendingRestart(old), next) {
+		t.Fatalf("直接交接不应冒充新会话已开工：%s", out)
+	}
+	if got := csHook(t, "SessionStart", next, "", dir); !strings.Contains(got, "你接任会话 "+old) || !strings.Contains(got, "set A --status 进行中") {
+		t.Fatalf("新会话没有收到本节点的接手提示：%s", got)
+	}
+	t.Setenv("CODEX_THREAD_ID", next)
+	mustRun(t, dir, "set", "A", "--summary", "已阅读节点，重新核实委托")
+	if pendingRestart(old) != "" || pendingRestart(next) != "" {
+		t.Fatal("接任会话更新进度后待办未清")
+	}
+	t.Setenv("CODEX_THREAD_ID", "")
 	call, stop, err = codexAppServer(30 * time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -377,7 +393,7 @@ func TestHandoff(t *testing.T) {
 	if err != nil || g.Goal.Status != "paused" {
 		t.Errorf("Goal 没暂停：%v %+v", err, g)
 	}
-	want := "## 处理流程\n\n- 2026-12-12T18:30 重开：会话 " + old + " 前提已错，交给 new-thread-1\n\n## 结论\n"
+	want := "## 处理流程\n\n- 2026-12-12T18:30 重开：会话 " + old + " 前提已错，交给 " + next + "\n\n## 结论\n"
 	if got := readFile(t, readme); !strings.Contains(got, want) {
 		t.Errorf("README 没在处理流程末尾记交接：%s", got)
 	}
@@ -432,7 +448,7 @@ func TestHandoff(t *testing.T) {
 }
 
 // A21a5c1：执行会话判了重开、没有开新会话的授权时，跑 handoff <节点> -；开它的主线程下一次调工具就收到替它重开的提醒。
-// Goal 暂停用替身（真实 app-server 上 goal/set 在 TestHandoff 测）。去掉送达、去掉清除、去掉送后删、去掉项目根，相应断言变红。
+// Goal 暂停用替身（真实 app-server 上 goal/set 在 TestHandoff 测）。
 func TestHandoffPendingNotifiesParent(t *testing.T) {
 	base := time.Date(2026, 12, 12, 19, 0, 0, 0, time.Local)
 	at := func(d time.Duration) { now = func() time.Time { return base.Add(d) } }
@@ -495,6 +511,9 @@ func TestHandoffPendingNotifiesParent(t *testing.T) {
 	if n := strings.Count(readFile(t, state), child); n != 1 {
 		t.Fatalf("开它的会话的重开记录应有 1 条，有 %d 条", n)
 	}
+	if got := successorOf(dir, child); got != "" {
+		t.Errorf("未指定接任者就登记了接任：%q", got)
+	}
 
 	// 项目里没有进行中节点、主线程的工作目录也不是项目：照样送到，只送给开它的会话，-C 指子会话的项目根
 	if got := hook("PostToolUse", "019b0000-0000-7000-8000-0000000000ee", elsewhere); strings.Contains(got, child) {
@@ -504,20 +523,50 @@ func TestHandoffPendingNotifiesParent(t *testing.T) {
 	if !strings.Contains(got, reminder) || !strings.Contains(got, "handoff A <新会话id> --thread "+child) || !strings.Contains(got, "不给它发纠正") {
 		t.Fatalf("主线程下一次调工具没收到重开提醒：%s", got)
 	}
-	if !strings.Contains(got, `agent-hub -C "`+dir+`" handoff`) {
+	exe, _ := os.Executable()
+	if !strings.Contains(got, shellCall(exe)+" -C "+shellQuote(dir)+" handoff") {
 		t.Errorf("提醒里的项目根不是子会话的项目 %s：%s", dir, got)
 	}
-	if _, err := os.Stat(state); !os.IsNotExist(err) {
-		t.Errorf("送出后没删记录：%v", err)
+	if _, err := os.Stat(state); err != nil {
+		t.Errorf("送出即删，协调会话中断会丢工作：%v", err)
 	}
 	if got := hook("PostToolUse", parent, elsewhere); strings.Contains(got, child) {
 		t.Errorf("送过一次后仍提醒：%s", got)
 	}
 
-	// 另一份记录：新会话接手、handoff <新> --thread <旧> 后清掉，主线程不再收到
+	for _, event := range []string{"SessionStart", "UserPromptSubmit"} {
+		if got := hook(event, parent, elsewhere); !strings.Contains(got, reminder) {
+			t.Errorf("%s 没恢复提醒：%s", event, got)
+		}
+	}
+	t.Setenv("CODEX_THREAD_ID", parent)
+	mustRun(t, dir, "handoff", "A", "new-thread-8", "--thread", child)
+	mustRun(t, dir, "set", "A", "--summary", "协调者的更新")
+	t.Setenv("CODEX_THREAD_ID", "new-thread-8")
+	mustRun(t, dir, "new", "-", "其他节点")
+	mustRun(t, dir, "set", "B", "--status", "进行中")
+	other := t.TempDir()
+	mustRun(t, other, "init")
+	mustRun(t, other, "new", "-", "其他项目")
+	mustRun(t, other, "set", "A", "--status", "进行中")
+	mustRun(t, dir, "set", "A", "--title", "改名")
+	if got := hook("UserPromptSubmit", parent, elsewhere); !strings.Contains(got, "new-thread-8") || strings.Contains(got, "用 create_thread") {
+		t.Errorf("只指定接任者，或其他线程、项目、节点更新，不能清除待办或要求重复开会话：%s", got)
+	}
+	mustRun(t, dir, "set", "a", "--status", "进行中")
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Errorf("接手后记录没清：%v", err)
+	}
+
+	// 接任者可能比协调者的 handoff 命令更早开始工作。
 	t.Setenv("CODEX_THREAD_ID", child2)
 	mustRun(t, dir, "handoff", "A", "-")
-	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "new-thread-9")
+	mustRun(t, dir, "set", "A", "--summary", "已按节点开始")
+	if _, err := os.Stat(state); err != nil {
+		t.Errorf("尚未指定接任者就清除：%v", err)
+	}
+	t.Setenv("CODEX_THREAD_ID", parent)
 	mustRun(t, dir, "handoff", "A", "new-thread-9", "--thread", child2)
 	if got := hook("PostToolUse", parent, elsewhere); strings.Contains(got, child2) {
 		t.Errorf("接手后仍提醒：%s", got)
@@ -526,7 +575,7 @@ func TestHandoffPendingNotifiesParent(t *testing.T) {
 		t.Errorf("接手后记录没清：%v", err)
 	}
 
-	// 送一次后记录已删，定期反思也不再提醒
+	// 确认接手后，定期反思也不再提醒。
 	hook("SessionStart", parent, dir)
 	mustRun(t, dir, "set", "A", "--status", "进行中")
 	at(time.Minute)

@@ -25,6 +25,68 @@ func mustRun(t *testing.T, dir string, args ...string) string {
 	return out.String()
 }
 
+func TestHandoffHidesOnlyRejectedSummary(t *testing.T) {
+	csHome(t)
+	oldNow, oldPause := now, codexPause
+	defer func() { now, codexPause = oldNow, oldPause }()
+	codexPause = func(string, io.Writer) error { return nil }
+	for _, mode := range []string{"直接交接", "先待接手", "旧版记录"} {
+		t.Run(mode, func(t *testing.T) {
+			now = func() time.Time { return time.Date(2026, 12, 13, 0, 10, 0, 0, time.Local) }
+			root := t.TempDir()
+			mustRun(t, root, "init")
+			mustRun(t, root, "new", "-", "长任务")
+			mustRun(t, root, "set", "A", "--status", "已完成", "--summary", "旧版已交付")
+			mustRun(t, root, "set", "A", "--status", "进行中")
+			p := filepath.Join(nodesDir(root), "A-长任务", "README.md")
+			check := func(want, reject string) {
+				t.Helper()
+				tree, err := treeSection(root, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				list, _, err := nodeList(root, "a5-test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, text := range []string{tree, list, mustRun(t, root, "tree")} {
+					if !strings.Contains(text, want) || strings.Contains(text, reject) {
+						t.Errorf("要显示 %q，不能显示 %q，收到 %s", want, reject, text)
+					}
+				}
+			}
+			check("旧版已交付", "待复核")
+			switch mode {
+			case "旧版记录":
+				legacy := strings.Replace(readFile(t, p), "## 处理流程\n", "## 处理流程\n- 2026-12-13T00:11 重开：会话 old 前提已错，交给 new\n", 1)
+				if err := os.WriteFile(p, []byte(legacy), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "先待接手":
+				mustRun(t, root, "handoff", "A", "-", "--thread", codexChildID)
+			default:
+				mustRun(t, root, "handoff", "A", codexParentID, "--thread", codexChildID)
+			}
+			check("待复核", "旧版已交付")
+			if !strings.Contains(readFile(t, p), "旧版已交付") {
+				t.Fatal("原始记录被改写")
+			}
+			if mode != "旧版记录" && !strings.Contains(readFile(t, p), "已失效的旧摘要：旧版已交付") {
+				t.Fatal("未归档旧摘要")
+			}
+			if mode == "旧版记录" {
+				now = func() time.Time { return time.Date(2026, 12, 13, 0, 11, 0, 0, time.Local) }
+			}
+			mustRun(t, root, "set", "A", "--summary", "已核实任务范围")
+			if mode == "先待接手" {
+				now = func() time.Time { return time.Date(2026, 12, 13, 0, 12, 0, 0, time.Local) }
+				mustRun(t, root, "handoff", "A", codexParentID, "--thread", codexChildID)
+			}
+			check("已核实任务范围", "待复核")
+		})
+	}
+}
+
 // 不带参数是看命令一览，不算错（A23d）；命令写错仍报错。
 func TestNoArgs(t *testing.T) {
 	if out := mustRun(t, t.TempDir()); !strings.Contains(out, "agent-hub tree") {
@@ -969,6 +1031,95 @@ func TestReflect(t *testing.T) {
 	}
 	if s := at(11 + reflectMins); strings.Contains(s, "定期反思") {
 		t.Fatalf("刚反思过不该再反思：\n%s", s)
+	}
+}
+
+func TestConcurrentReflection(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AGENT_HUB_HOME", home)
+	reflectDue("concurrent")
+	clock := filepath.Join(home, "sessions", "concurrent.reflect")
+	due := now().Add(-reflectEvery - time.Minute).Format(time.RFC3339)
+	if err := os.WriteFile(clock, []byte(due), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	// 两个钩子都已读完记录，再同时尝试派发。
+	files := make(chan string, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			file, err := saveReflection("concurrent", "摘要")
+			if err != nil {
+				t.Error(err)
+			}
+			files <- file
+		}()
+	}
+	if a, b := <-files, <-files; (a == "") == (b == "") {
+		t.Fatalf("应只派发一次，得到 %q 和 %q", a, b)
+	}
+}
+
+func TestReflectionRetriesAfterFailure(t *testing.T) {
+	for _, tool := range []string{"codex", "claude"} {
+		for _, failure := range []string{"open", "read", "write"} {
+			t.Run(tool+"/"+failure, func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("AGENT_HUB_HOME", home)
+				t.Setenv("USERPROFILE", home)
+				t.Setenv("HOME", home)
+				tr := filepath.Join(home, "rollout.jsonl")
+				run := func() string {
+					if tool == "codex" {
+						return codexReflection(home, "retry", tr)
+					}
+					return reflection("retry", tr)
+				}
+				if got := run(); got != "" {
+					t.Fatal("首次调用只应起算", got)
+				}
+				clock := filepath.Join(home, "sessions", "retry.reflect")
+				due := now().Add(-reflectEvery - time.Minute).Format(time.RFC3339)
+				if err := os.WriteFile(clock, []byte(due), 0o666); err != nil {
+					t.Fatal(err)
+				}
+				file := filepath.Join(home, "sessions", "retry.digest.md")
+				writeTranscript := func() {
+					if err := os.WriteFile(tr, []byte("{}\n"), 0o666); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if failure == "read" { // 目录可以打开，读取时才报错
+					if err := os.Mkdir(tr, 0o777); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if failure == "write" {
+					writeTranscript()
+					if err := os.Mkdir(file, 0o777); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := run(); strings.Contains(got, "中途复查") {
+					t.Fatal("失败时不能派发", got)
+				}
+				if failure != "write" {
+					if failure == "read" {
+						if err := os.Remove(tr); err != nil {
+							t.Fatal(err)
+						}
+					}
+					writeTranscript()
+				} else if err := os.Remove(file); err != nil {
+					t.Fatal(err)
+				}
+				if got := run(); !strings.Contains(got, "中途复查") || readFile(t, file) == "" {
+					t.Fatal("恢复后下一次调用没有派发复查", got)
+				}
+				if got := run(); got != "" {
+					t.Fatal("成功后重复派发", got)
+				}
+			})
+		}
 	}
 }
 

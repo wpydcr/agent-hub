@@ -79,7 +79,17 @@ Run `agent-hub:setup` to audit the global rules of the tool you're using. It com
 - To follow progress, run `agent-hub web` to open the local page in your browser. `agent-hub web --shortcut` puts a shortcut on your desktop.
 - For the full command list, run `agent-hub` with no arguments.
 
-Before the agent ends a turn, declares something done, pauses, or moves on to non-essential polish, it runs the `agent-hub review` command given in the reminder and then sends the checker agent to do a stop review. The review pulls the exact words of the user and of whoever delegated the work from the native session logs, and checks whether this turn achieved what was asked. The hooks only guarantee that the review runs, not that the model judges correctly. Passing tests alone don't count as delivery either.
+Before ending a turn, declaring completion, pausing or moving on to polish, the agent runs `agent-hub review` and sends an independent checker to compare the result with the original request. The review separates user messages from delegated instructions in the native session log. Encrypted delegation text stays unreadable.
+
+Codex Stop checks the command's exit code and the review material and dispatch lines for this session. It follows the generated checker name through the native start and completion events and checks the final reply from that agent. The first line must be 交付 (deliver), 继续 (continue), 提问 (ask) or 阻塞 (blocked). A missing decision or 继续 prompts the executor to finish the work. Later commands, edits or worker activity require fresh review. Older records without output or exit status only support checking the command text.
+
+The input index points to the preceding assistant answer so the checker can recover what the user was responding to. The checker compares the full request with actual results. Stop tracks review reminders by the unique checker name. Waiting for a checker, an invalid reply and an explicit 继续 can each prompt once per review, including on a resumed Codex turn. Commands and edits preserve an outstanding decision until a fresh review replaces it. Question and handoff reminders remain limited to once per turn. Stop cannot judge the answer itself, prevent a native Goal update or force a stopped host to resume.
+
+For independent steps, pass a fresh worker the node path, the user's words and the necessary scope and interfaces. Ordinary Codex workers get the project goal and entry point without the node tree or the coordinator's instructions. Replace a worker whose premise is wrong. A new worker should check the original input before relying on previous conclusions.
+
+For Codex session handoffs, `handoff <node> -` leaves a pending request with the coordinator. After `handoff <node> <new-id> --thread <old-id>`, the replacement must update the same node with `set <node> --status 进行中` or a progress summary from its own session. The request survives reminder delivery and can be recovered at session start or the next user message. Confirm the actual outcome separately. The coordinator still needs a host event to receive a reminder.
+
+When a project has work in progress, a message or tool event can trigger a midway check after 30 minutes. If reading the log or saving the digest fails, the next eligible event retries. The Codex digest points to the last eight commands and four file change events by log line, with exit codes and up to three paths per change. The checker can verify the underlying actions without loading full tool output into its initial context.
 
 ## Update
 

@@ -58,7 +58,14 @@ func successorScenario(t *testing.T, withFile bool) {
 		csHook(t, "SessionStart", sid, p, dir)
 	}
 	mustRun(t, dir, "handoff", "A", s9688, "--thread", s01a2)
+	t.Setenv("CODEX_THREAD_ID", s9688)
+	mustRun(t, dir, "set", "A", "--status", "进行中")
 	mustRun(t, dir, "handoff", "A", s00df, "--thread", s9688)
+	t.Setenv("CODEX_THREAD_ID", s00df)
+	mustRun(t, dir, "set", "A", "--summary", "第二次接手")
+	if got := pendingRestart(s00df); got != "" {
+		t.Errorf("接任链末端已更新同一节点，仍有待办：%s", got)
+	}
 	succ := filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", s9688+".successor")
 	if withFile {
 		if b, _ := os.ReadFile(succ); strings.TrimSpace(string(b)) != s00df {

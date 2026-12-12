@@ -107,6 +107,51 @@ func TestCodexArchived(t *testing.T) {
 	}
 }
 
+func TestSpawnAgentRestartGoesToDirectParent(t *testing.T) {
+	csHome(t)
+	realPause := codexPause
+	codexPause = func(string, io.Writer) error { return nil }
+	defer func() { codexPause = realPause }()
+	root := t.TempDir()
+	mustRun(t, root, "init")
+	mustRun(t, root, "new", "-", "核对委托")
+	trP := csRollout(t, csParent, false, "")
+	child := csRollout(t, csChild, false, "")
+	// spawn_agent 的 session_id 指向整棵树的根，交接应通知直接父线程。
+	meta := map[string]any{"type": "session_meta", "payload": map[string]any{"id": csChild, "parent_thread_id": csParent, "session_id": csTop, "agent_path": "/root/p/child"}}
+	if err := os.WriteFile(child, []byte(jsonBody(meta)+"\n"+codexCLIUser+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, root, "handoff", "A", csChild2, "--thread", csChild)
+	if !strings.Contains(csHook(t, "SessionStart", csParent, trP, root), csChild2) || pendingRestart(csTop) != "" || pendingRestart(csChild) != "" {
+		t.Fatal("直接父线程没有独占协调提醒")
+	}
+	t.Setenv("CODEX_THREAD_ID", csParent)
+	mustRun(t, root, "set", "A", "--summary", "协调进度")
+	if !strings.Contains(pendingRestart(csParent), csChild2) {
+		t.Fatal("协调者更新被误认为接手")
+	}
+	// 接任者尚未更新就再次中断。只保留当前接任者，迟到的更新不能清待办。
+	second := csRollout(t, csChild2, false, "")
+	if err := os.WriteFile(second, []byte(strings.ReplaceAll(jsonBody(meta), csChild, csChild2)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, root, "handoff", "A", csLate, "--thread", csChild2)
+	if pendingRestart(csChild2) != "" {
+		t.Fatal("已中断的执行者仍作为待接任者收到通知")
+	}
+	t.Setenv("CODEX_THREAD_ID", csChild2)
+	mustRun(t, root, "set", "A", "--summary", "迟到的进度")
+	if !strings.Contains(pendingRestart(csParent), csLate) {
+		t.Fatal("已中断的接任者清了新待办")
+	}
+	t.Setenv("CODEX_THREAD_ID", csLate)
+	mustRun(t, root, "set", "A", "--summary", "执行者已核对")
+	if pendingRestart(csParent) != "" {
+		t.Fatal("接手后仍发提醒")
+	}
+}
+
 // 第 3、4、5 项：Codex 子会话登记到开它的会话；主会话每条消息提醒列没归档的子会话；handoff 把登记转给新会话，
 // handoff - 的收件方改成现在登记着它的会话。会红的地方：
 // 去掉 codexHook 里的 codexRegisterChild 调用 → "没登记"红；去掉 coordinatorOf 的已登记判断 → "登记了 2 次"红；
@@ -178,6 +223,11 @@ func TestCodexChildrenRegistry(t *testing.T) {
 		t.Errorf("没有子会话的会话也加了这段：%s", p)
 	}
 
+	// 在协调者重开前就已发出并提醒过的请求也必须转交。
+	mustRun(t, dir, "handoff", "A", "-", "--thread", csChild)
+	if got := csHook(t, "PostToolUse", csParent, trP, dir); !strings.Contains(got, csChild) {
+		t.Fatalf("旧主会话没收到待办：%s", got)
+	}
 	// 主会话重开：handoff 把登记转给新会话，删旧文件；子会话的钩子不再登记回旧主会话
 	mustRun(t, dir, "handoff", "A", csNewTop, "--thread", csParent)
 	if _, err := os.Stat(childrenFile(csParent)); !os.IsNotExist(err) {
@@ -185,6 +235,14 @@ func TestCodexChildrenRegistry(t *testing.T) {
 	}
 	if !hasChild(readChildren(csNewTop), csChild) || !hasChild(readChildren(csNewTop), csChild2) {
 		t.Fatalf("登记没转给新会话：%+v", readChildren(csNewTop))
+	}
+	if got := pendingRestart(csNewTop); !strings.Contains(got, csParent) || !strings.Contains(got, "set A --status 进行中") {
+		t.Fatalf("直接交接后新主会话没收到开工提醒：%s", got)
+	}
+	t.Setenv("CODEX_THREAD_ID", csNewTop)
+	mustRun(t, dir, "set", "A", "--status", "进行中")
+	if got := pendingRestart(csNewTop); strings.Contains(got, csParent) || !strings.Contains(got, csChild) {
+		t.Fatalf("新主会话开工后应只留下子会话的待办：%s", got)
 	}
 	csHook(t, "PostToolUse", csChild, trC, dir)
 	if _, err := os.Stat(childrenFile(csParent)); !os.IsNotExist(err) {

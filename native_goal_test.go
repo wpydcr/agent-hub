@@ -91,11 +91,14 @@ func TestNativeGoalStartupAndRoleBoundaries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(got, "[agent-hub 原生 Goal]") != (task == "ordinary_worker") {
+		if strings.Contains(got, "[agent-hub 原生 Goal]") {
 			t.Errorf("%s 的Goal接入边界错误：%s", task, got)
 		}
-		if strings.Contains(got, "本 Codex 开发者指令明确要求") != (task == "ordinary_worker") {
+		if strings.Contains(got, "本 Codex 开发者指令明确要求") {
 			t.Errorf("%s 的开发者接入指令边界错误", task)
+		}
+		if task == "ordinary_worker" && (!strings.Contains(got, "只做分派的一步") || !strings.Contains(got, "用户原话") || !strings.Contains(got, "--summary")) {
+			t.Errorf("子步骤要能自己查委托来源和记录进度：%s", got)
 		}
 	}
 	var claude bytes.Buffer

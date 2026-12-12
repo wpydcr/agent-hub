@@ -253,6 +253,188 @@ func TestStopHookNoProject(t *testing.T) {
 }
 
 // Codex：动手按 item_completed 的 CommandExecution、FileChange 认；提问看 last_assistant_message；子代理会话不管；不拦也输出空对象。
+func TestCodexStopReviewEvidence(t *testing.T) {
+	isolateReview(t)
+	sid := codexParentID
+	tr := filepath.Join(t.TempDir(), "rollout.jsonl")
+	var b bytes.Buffer
+	if err := os.WriteFile(tr, []byte(codexCorrection+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &b); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	cmd := func(command, output string, code int) string {
+		item := map[string]any{"type": "CommandExecution", "command": []string{"pwsh", "-Command", command}, "exit_code": code, "aggregated_output": output}
+		line, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}})
+		return string(line)
+	}
+	wrapped := ". 'Use-CodexTemp.ps1' -SessionId '" + sid + "' -EncodedScript 'AA=='"
+	plain := "agent-hub review --tool codex --transcript r --session " + sid
+	ok := cmd(wrapped, "prior output\r\n"+strings.ReplaceAll(out, "\n", "\r\n"), 0)
+	for _, tc := range []struct {
+		name, events string
+		wantAct      bool
+	}{
+		{"wrapped", ok, false},
+		{"plain", cmd(plain, out, 0), false},
+		{"wrong session", cmd(wrapped, strings.ReplaceAll(out, sid, "different"), 0), true},
+		{"failed", cmd(plain, out, 1), true},
+		{"mention", cmd("echo "+plain, plain, 0), true},
+		{"incomplete", cmd(plain, strings.Split(out, "\n")[0], 0), true},
+		{"later command", ok + "\n" + cmd("go test", "", 0), true},
+		{"later edit", ok + "\n" + `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange"}}}`, true},
+	} {
+		if err := os.WriteFile(tr, []byte(codexCorrection+"\n"+tc.events+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		turn, _ := codexStopTurn(tr, sid, "done")
+		if turn.acted != tc.wantAct || turn.round == 0 {
+			t.Errorf("%s: acted=%v, want %v", tc.name, turn.acted, tc.wantAct)
+		}
+	}
+}
+
+func TestStopNeedsIndependentVerdict(t *testing.T) {
+	isolateReview(t)
+	sid := codexParentID
+	tr := codexTranscript(t, codexCorrection)
+	var out bytes.Buffer
+	if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+		t.Fatal(err)
+	}
+	name := "/root/" + reviewTask(t, out.String())
+	event := func(item map[string]any) string {
+		b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}})
+		return string(b)
+	}
+	prepare := event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": out.String()})
+	activity := func(kind string) string {
+		return event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": kind, "agent_thread_id": "check-1"})
+	}
+	result := func(author, kind, verdict string) string {
+		msg := "Message Type: " + kind + "\nTask name: /root\nSender: " + author + "\nPayload:\n" + verdict + "\n证据来自现场"
+		b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": author, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
+		return string(b)
+	}
+	ok := result(name, "FINAL_ANSWER", "交付")
+	done := activity("started") + "\n" + activity("completed") + "\n"
+	// 每条链只用一个会话和一份去重记录。不能为每次 Stop 清空状态。
+	for _, active := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sequence-active-%v", active), func(t *testing.T) {
+			t.Setenv("AGENT_HUB_HOME", t.TempDir())
+			rows := codexCorrection + "\n" + prepare + "\n"
+			check := func(extra string, resume, want bool) string {
+				t.Helper()
+				rows += extra
+				if err := os.WriteFile(tr, []byte(rows), 0600); err != nil {
+					t.Fatal(err)
+				}
+				raw, _ := json.Marshal(map[string]any{"session_id": sid, "transcript_path": tr, "stop_hook_active": resume})
+				var buf bytes.Buffer
+				if err := stopHook("codex", raw, "", &buf); err != nil {
+					t.Fatal(err)
+				}
+				var got struct{ Decision, Reason string }
+				if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				if (got.Decision == "block") != want {
+					t.Errorf("want block %v, got %s", want, buf.String())
+				}
+				return got.Reason
+			}
+			check("", false, true)
+			check(done, active, false)
+			check(result(name, "FINAL_ANSWER", "继续")+"\n", active, true)
+			check("", active, false)
+			var fresh bytes.Buffer
+			if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &fresh); err != nil {
+				t.Fatal(err)
+			}
+			next := strings.ReplaceAll(prepare+"\n"+done+ok+"\n", strings.TrimPrefix(name, "/root/"), reviewTask(t, fresh.String()))
+			check(next, active, false)
+			t.Setenv("AGENT_HUB_HOME", t.TempDir())
+			rows = codexCorrection + "\n"
+			for _, log := range []string{prepare + "\n" + done + ok + "\n", next} {
+				events := strings.Split(strings.TrimSpace(log), "\n")
+				check(strings.Join(events[:3], "\n")+"\n", active, true)
+				check("", active, false)
+				reason := check(strings.Replace(events[3], "交付", "继续", 1)+"\n", active, true)
+				if !strings.Contains(reason, "本次独立检查要求继续") {
+					t.Error("新复核的决定被旧复核覆盖")
+				}
+				check("", active, false)
+			}
+			// 真实顺序也会先处理复核意见，直到命令失败才尝试结束。
+			for _, action := range []string{
+				event(map[string]any{"type": "CommandExecution", "exit_code": 1, "aggregated_output": "FAIL"}),
+				event(map[string]any{"type": "FileChange"}),
+			} {
+				t.Setenv("AGENT_HUB_HOME", t.TempDir())
+				rows = codexCorrection + "\n"
+				check(action+"\n", false, true)
+				check(prepare+"\n"+done, active, true)
+				reason := check(result(name, "FINAL_ANSWER", "继续")+"\n"+action+"\n", active, true)
+				if !strings.Contains(reason, "本次独立检查要求继续") {
+					t.Errorf("命令或编辑覆盖了决定：%q", reason)
+				}
+				check("", active, false)
+				check(next, active, false)
+				t.Setenv("AGENT_HUB_HOME", t.TempDir())
+				rows = codexCorrection + "\n"
+				check(action+"\n", false, true)
+				check(next, active, false)
+				check(action+"\n", active, true)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		label, extra string
+		block        bool
+	}{
+		{"prepared only", "", true},
+		{"running", activity("started"), true},
+		{"no answer", done, true},
+		{"different checker", done + result(name+"old", "FINAL_ANSWER", "交付"), true},
+		{"progress", done + result(name, "MESSAGE", "交付"), true},
+		{"continue", done + result(name, "FINAL_ANSWER", "继续"), true},
+		{"prose", done + result(name, "FINAL_ANSWER", "现在交付第一轮"), true},
+		{"current verdict", done + ok, false},
+		{"blocked", done + result(name, "FINAL_ANSWER", "阻塞"), false},
+		{"later action", done + ok + "\n" + event(map[string]any{"type": "FileChange"}), true},
+		{"worker interrupted after review", done + ok + "\n" + event(map[string]any{"type": "SubAgentActivity", "kind": "interrupted", "agent_path": "/root/work"}), true},
+		{"worker started after review", done + ok + "\n" + event(map[string]any{"type": "SubAgentActivity", "kind": "started", "agent_path": "/root/work"}), true},
+		{"new message", done + ok + "\n" + codexCorrection, false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			t.Setenv("AGENT_HUB_HOME", t.TempDir())
+			if err := os.WriteFile(tr, []byte(codexCorrection+"\n"+prepare+"\n"+tc.extra+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			turn, _ := codexStopTurn(tr, sid, "done")
+			if reason := stopReason("codex", sid, tr, turn); (reason != "") != tc.block {
+				t.Fatalf("want block %v; got %q", tc.block, reason)
+			}
+		})
+	}
+}
+
+func TestWorkerInterruptionNeedsReview(t *testing.T) {
+	isolateReview(t)
+	interrupted := `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","kind":"interrupted","agent_path":"/root/worker"}}}`
+	tr := codexTranscript(t, codexCorrection, interrupted)
+	turn, _ := codexStopTurn(tr, codexParentID, "done")
+	if reason := stopReason("codex", codexParentID, tr, turn); reason == "" {
+		t.Error("只派子代理，工作被中断，仍允许结束")
+	}
+	main, _, err := reviewEvidence("codex", tr)
+	if err != nil || !strings.Contains(main, "/root/worker") || !strings.Contains(main, "interrupted") {
+		t.Error("检查者看不到中断", err)
+	}
+}
+
 func TestCodexStop(t *testing.T) {
 	isolateReview(t)
 	project := t.TempDir()

@@ -314,8 +314,11 @@ var codexGoal = func(thread string) string {
 // 协调它的会话：children.json 里登记着它的那个（A20e），没登记退回开它的会话（codexParentThread）沿接任链走到底。
 // next 是会话 id 时另写接任记录 <旧>.successor。
 func handoff(root, id, next, thread string, out io.Writer) error {
-	if !sessRE.MatchString(thread) {
+	if thread == "-" || !sessRE.MatchString(thread) {
 		return errors.New("不知道要暂停哪个会话：用 --thread <旧会话id> 指定，或在 Codex 会话里运行（取 CODEX_THREAD_ID）")
+	}
+	if next == thread || !sessRE.MatchString(next) {
+		return errors.New("接任者应为另一会话的 ID，尚未指定时填 -")
 	}
 	names, err := listNodes(root)
 	if err != nil {
@@ -339,7 +342,7 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		s, head := string(b), "\n## 处理流程\n"
+		s, head := strings.ReplaceAll(string(b), "\r\n", "\n"), "\n## 处理流程\n"
 		if !strings.Contains(s, head) {
 			s = strings.TrimRight(s, "\n") + "\n" + head + "\n"
 		}
@@ -348,15 +351,28 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 		if k := strings.Index(s[start:], "\n## "); k >= 0 {
 			j = start + k
 		}
-		s = s[:start] + strings.TrimRight(s[start:j], "\n") + "\n" + line + s[j:]
-		return os.WriteFile(p, []byte(s), 0o666)
+		// 同一旧会话先报待接手再交接时，新执行者可能已经更新摘要。只归档第一次。
+		process := strings.TrimRight(s[start:j], "\n")
+		prefix := s[:start]
+		if firstHandoffs(strings.Split(process, "\n"))[thread] == "" {
+			lines, end := frontmatter([]byte(prefix))
+			if summary := metaFromLines(lines, end)["summary"]; summary != "" && summary != handoffReview {
+				line += "  已失效的旧摘要：" + summary + "\n"
+				if err := editFields(p, lines, end, map[string]string{"summary": handoffReview, "updated": now().Format(timeFmt)}); err != nil {
+					return err
+				}
+				prefix = strings.Join(lines, "\n")
+			}
+		}
+		s = prefix + process + "\n" + line + s[j:]
+		return writeFile(p, []byte(s))
 	})
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "已在 %s 记下交接。\n", filepath.Join(nodesDir(root), name, "README.md"))
 	// 旧会话协调的子会话随交接转给新会话（A20e）
-	if moved := readChildren(thread); sessRE.MatchString(next) && len(moved) > 0 {
+	if moved := readChildren(thread); next != "-" && len(moved) > 0 {
 		err := editList(childrenFile(next), func(rs []childRecord) []childRecord {
 			for _, m := range moved {
 				if !hasChild(rs, m.Session) {
@@ -371,9 +387,12 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 		os.Remove(childrenFile(thread))
 	}
 	// 接任记录：子会话按它找现在协调自己的会话、认出新主会话（successorOf）
-	if sessRE.MatchString(next) && next != thread {
+	if next != "-" {
 		os.MkdirAll(filepath.Dir(successorFile(thread)), 0o777)
 		if err := writeFile(successorFile(thread), []byte(next)); err != nil {
+			return err
+		}
+		if err := transferRestarts(thread, next); err != nil {
 			return err
 		}
 	}
@@ -385,22 +404,51 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 			parent = chain[len(chain)-1]
 		}
 	}
-	if parent == "" {
+	// 主会话连续重开时，沿接任链会走到自己或刚登记的新主会话，二者都不是上级。
+	if parent == "" || parent == thread || parent == next {
 		if next == "-" {
 			fmt.Fprintln(out, "没有开它的会话：向用户报告前提已错，给出新会话第一条消息的原文。")
+			return nil
 		}
-		return nil
+		parent = thread
 	}
-	// 先删同一会话的旧记录（新会话已接手，或同一会话又跑了一次 handoff -），待接手时再记一条
+	// 交接登记和接任者实际开工可以先后颠倒。两者都到才撤掉待办。
+	node := idOf(name)
+	confirmed := false
 	err = editRestart(parent, func(rs []restartRecord) []restartRecord {
-		rs = slices.DeleteFunc(rs, func(r restartRecord) bool { return r.Session == thread })
-		if next == "-" {
-			rs = append(rs, restartRecord{Session: thread, Node: idOf(name), Root: root})
+		// 接任者开工前又中断时，用这次交接替换失效的上一次交接。
+		rs = slices.DeleteFunc(rs, func(r restartRecord) bool {
+			return r.Next == thread && r.matches(root, node)
+		})
+		for i := range rs {
+			r := &rs[i]
+			if r.Session != thread || !r.matches(root, node) {
+				continue
+			}
+			if next != "-" {
+				if slices.Contains(r.Started, next) {
+					confirmed = true
+					return slices.Delete(rs, i, i+1)
+				}
+				if r.Next != next {
+					r.Notified = false
+				}
+				r.Next = next
+			}
+			return rs
 		}
-		return rs
+		r := restartRecord{Session: thread, Node: node, Root: root}
+		if next != "-" {
+			r.Next = next
+		}
+		return append(rs, r)
 	})
 	if err == nil && next == "-" {
 		fmt.Fprintf(out, "已记给协调它的会话 %s：它下一次调工具时收到提醒，替本会话开新会话接手。向用户报告前提已错，给出新会话第一条消息的原文。\n", parent)
+	} else if err == nil && confirmed {
+		fmt.Fprintf(out, "接任会话 %s 已更新节点 %s。\n", next, node)
+	} else if err == nil {
+		fmt.Fprintf(out, "已登记接任会话 %s，待它在项目 %s 更新节点 %s 后确认接手。\n", next, root, node)
 	}
 	return err
 }
@@ -438,8 +486,7 @@ var codexPause = func(thread string, out io.Writer) error {
 	return nil
 }
 
-// 开本线程的会话：rollout 里第一条 create_thread 委派行（function_call_output）的 <source_thread_id>。
-// 顶层会话没有，返回空。行结构只在另一台电脑的真实 rollout 上核过（A21a5c1 已知上限）。
+// spawn_agent 的直接父线程在首行，session_id 可能是更上层的根。桌面子会话另查 create_thread 回执。
 func codexParentThread(tid string) string {
 	for _, f := range codexRollouts(tid) {
 		fh, err := os.Open(f)
@@ -447,8 +494,23 @@ func codexParentThread(tid string) string {
 			continue
 		}
 		r := bufio.NewReaderSize(fh, 1<<20)
-		for {
+		for n := 1; ; n++ {
 			line, err := r.ReadBytes('\n')
+			if n == 1 {
+				var meta struct {
+					Type    string
+					Payload struct {
+						ID     string
+						Parent string `json:"parent_thread_id"`
+					}
+				}
+				if json.Unmarshal(line, &meta) == nil && meta.Type == "session_meta" && meta.Payload.ID == tid {
+					if id := meta.Payload.Parent; id != tid && id != "-" && sessRE.MatchString(id) {
+						fh.Close()
+						return id
+					}
+				}
+			}
 			if bytes.Contains(line, []byte("source_thread_id")) { // 不带尖括号：Go 写的 JSON 把 < 转成 \u003c
 				var e codexRecord
 				var output string
@@ -505,7 +567,9 @@ func childSession(transcript string) bool {
 // 协调会话登记的子会话（A20e）：~/.agent-hub/sessions/<协调会话>.children.json，只归程序管。
 type childRecord struct{ Session, Root string }
 
-func childrenFile(sid string) string { return filepath.Join(hubHome(), "sessions", sid+".children.json") }
+func childrenFile(sid string) string {
+	return filepath.Join(hubHome(), "sessions", sid+".children.json")
+}
 
 func readChildren(sid string) (rs []childRecord) {
 	b, _ := os.ReadFile(childrenFile(sid))
@@ -539,7 +603,7 @@ var handoffRE = regexp.MustCompile(`重开：会话 (\S+) 前提已错，交给 
 // ponytail: 从人读改的 README 读程序写过的交接行，人改了这行就认不出；只兼容旧交接，那些会话都归档后删掉这段和 root 参数。
 func successorOf(root, id string) string {
 	if b, err := os.ReadFile(successorFile(id)); err == nil {
-		if s := strings.TrimSpace(string(b)); sessRE.MatchString(s) {
+		if s := strings.TrimSpace(string(b)); s != "-" && sessRE.MatchString(s) {
 			return s
 		}
 	}
@@ -650,46 +714,187 @@ func childrenText(sid string) string {
 }
 
 // 程序自己的状态（~/.agent-hub/sessions/<协调它的会话>.restart.json），不写进人读的文件。
-type restartRecord struct{ Session, Node, Root string }
-
-func editRestart(sid string, f func([]restartRecord) []restartRecord) error {
-	return editList(filepath.Join(hubHome(), "sessions", sid+".restart.json"), f)
+type restartRecord struct {
+	Session, Node, Root string
+	Next                string
+	Started             []string // 请求发出后、指定接任者前，在这个节点开工的线程。
+	Notified            bool
 }
 
-// 改程序自己的列表状态文件，改完为空就删文件。
-// ponytail: 不加锁，两个钩子或 handoff 同一刻读写同一文件时可能丢一条；真出现再加文件锁
-func editList[T any](p string, f func([]T) []T) error {
-	var rs []T
-	if b, err := os.ReadFile(p); err == nil {
-		json.Unmarshal(b, &rs) // 坏了当没有：最多少送一次提醒、重登一次
-	}
-	if rs = f(rs); len(rs) == 0 {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+func (r restartRecord) matches(root, id string) bool {
+	if root != r.Root {
+		a, _ := os.Stat(root)
+		b, _ := os.Stat(r.Root)
+		if !os.SameFile(a, b) {
+			return false
 		}
+	}
+	if strings.EqualFold(r.Node, idOf(id)) {
+		return true
+	}
+	m, _ := loadIDMap(root)
+	current := func(id string) string {
+		key := encode(decode(idOf(id)))
+		if v := m[key]; v != "" {
+			return v
+		}
+		return key
+	}
+	return current(r.Node) == current(id)
+}
+
+func restartFile(sid string) string { return filepath.Join(hubHome(), "sessions", sid+".restart.json") }
+
+// 只认 set 成功后从 CODEX_THREAD_ID 取得的线程，不用最近活动时间或摘要文字推测。
+func acknowledgeWork(root, id, thread string) error {
+	if !sessRE.MatchString(thread) || thread == "-" {
 		return nil
 	}
+	files, err := filepath.Glob(restartFile("*"))
+	if err != nil {
+		return err
+	}
+	for _, p := range files {
+		sid := strings.TrimSuffix(filepath.Base(p), ".restart.json")
+		if sid == thread {
+			continue
+		}
+		err := editRestart(sid, func(rs []restartRecord) []restartRecord {
+			for i := range rs {
+				r := &rs[i]
+				if r.Session == thread || !r.matches(root, id) {
+					continue
+				}
+				if r.Next == "" && !slices.Contains(r.Started, thread) {
+					r.Started = append(r.Started, thread)
+				}
+			}
+			return slices.DeleteFunc(rs, func(r restartRecord) bool {
+				return r.Next == thread && r.matches(root, id)
+			})
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func editRestart(sid string, f func([]restartRecord) []restartRecord) error {
+	return editList(restartFile(sid), f)
+}
+
+// 协调会话自身重开时，连同其子会话的未结请求一起移交。先写入新收件方再清旧记录。
+func transferRestarts(old, next string) error {
+	var saveErr error
+	err := editRestart(old, func(rs []restartRecord) []restartRecord {
+		if len(rs) == 0 {
+			return nil
+		}
+		saveErr = editRestart(next, func(dst []restartRecord) []restartRecord {
+			for _, r := range rs {
+				if r.Session != old && !slices.ContainsFunc(dst, func(d restartRecord) bool {
+					return d.Session == r.Session && d.matches(r.Root, r.Node)
+				}) {
+					r.Notified = false
+					dst = append(dst, r)
+				}
+			}
+			return dst
+		})
+		if saveErr != nil {
+			return rs
+		}
+		return slices.DeleteFunc(rs, func(r restartRecord) bool { return r.Session != old })
+	})
+	return errors.Join(err, saveErr)
+}
+
+// 同一个会话的开工、交接和工具提醒可能并发。按文件锁住读、改、写。
+func editList[T any](p string, f func([]T) []T) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o777); err != nil {
 		return err
 	}
-	b, _ := json.Marshal(rs)
-	return writeFile(p, b)
+	return withFileLock(p+".lock", func() error {
+		var rs []T
+		b, err := os.ReadFile(p)
+		if err == nil {
+			if err := json.Unmarshal(b, &rs); err != nil {
+				return fmt.Errorf("%s: %w", p, err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		rs = f(rs)
+		if len(rs) == 0 {
+			if b == nil {
+				return nil
+			}
+			return os.Remove(p)
+		}
+		next, _ := json.Marshal(rs)
+		if bytes.Equal(b, next) {
+			return nil
+		}
+		return writeFile(p, next)
+	})
 }
 
-const restartText = "[agent-hub 重开待接手] 你开的会话 %s（节点 %s）判了重开：前提已错，它的 Goal 已暂停。不给它发纠正。有开新会话的授权时：用 create_thread 开新会话，第一条消息用它最后报告里给的原文（用 read_thread 读）；运行 agent-hub -C \"%s\" handoff %s <新会话id> --thread %s；再用 set_thread_archived 归档 %s。没有授权时，向用户报告。\n"
+const restartText = "[agent-hub 重开待接手] 你开的会话 %s（节点 %s）判了重开，前提已错。不给它发纠正。子代理用 spawn_agent 换新名字，fork_turns=none。独立会话有授权时用 create_thread，无授权时向用户报告。只给用户原话和节点路径。运行 %s handoff %s <新会话id> --thread %s。核实接任者更新节点后，只对独立会话用 set_thread_archived 归档 %s。\n"
 
-// 主线程 PostToolUse（A21a5c1）：它开的会话跑了 handoff <节点> - 时，送替它重开的提醒。判据是状态文件，不从 read_thread 的文字里匹配词。
-// 每条只送一次，送出即删（审查：重复送防的是假设情形）。
-func restartNotice(sid string) string {
+func (r restartRecord) command() string {
+	exe, _ := os.Executable()
+	return shellCall(exe) + " -C " + shellQuote(r.Root)
+}
+
+func (r restartRecord) notice() string {
+	if r.Next != "" {
+		return fmt.Sprintf("[agent-hub 重开待接手] 会话 %s 已指定接任者 %s，项目 %s 的节点 %s 仍待接任者更新。核实执行者状态。接任者已中断且任务未完时，从用户原话和节点重派。\n", r.Session, r.Next, r.Root, r.Node)
+	}
+	return fmt.Sprintf(restartText, r.Session, r.Node, r.command(), r.Node, r.Session, r.Session)
+}
+
+// 恢复会话、收到用户消息或停下复核时重新读取。只读，不消耗待办。
+func pendingRestart(sid string) string {
 	if !sessRE.MatchString(sid) {
 		return ""
 	}
 	var b strings.Builder
-	editRestart(sid, func(rs []restartRecord) []restartRecord {
-		for _, r := range rs {
-			fmt.Fprintf(&b, restartText, r.Session, r.Node, r.Root, r.Node, r.Session, r.Session)
+	files, _ := filepath.Glob(restartFile("*"))
+	for _, p := range files {
+		var rs []restartRecord
+		raw, _ := os.ReadFile(p)
+		if json.Unmarshal(raw, &rs) != nil {
+			continue
 		}
-		return nil
+		for _, r := range rs {
+			if r.Next == sid {
+				fmt.Fprintf(&b, "[agent-hub 待接手] 你接任会话 %s。先读 %s 的用户原话和目的，实际开工时运行 %s set %s --status 进行中。\n", r.Session, filepath.Join(nodesDir(r.Root), r.Node+"-*", "README.md"), r.command(), r.Node)
+			} else if p == restartFile(sid) {
+				b.WriteString(r.notice())
+			}
+		}
+	}
+	return b.String()
+}
+
+// 每个阶段只在下一次调工具时提醒一次。后续工具不重复发送。
+func restartNotice(sid string) string {
+	if !sessRE.MatchString(sid) {
+		return ""
+	}
+	if _, err := os.Stat(restartFile(sid)); err != nil {
+		return ""
+	}
+	var b strings.Builder
+	editRestart(sid, func(rs []restartRecord) []restartRecord {
+		for i := range rs {
+			if !rs[i].Notified {
+				b.WriteString(rs[i].notice())
+				rs[i].Notified = true
+			}
+		}
+		return rs
 	})
 	return b.String()
 }
@@ -747,13 +952,11 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 	case "SessionStart", "SubagentStart":
 		var text strings.Builder
 		role, _ := codexRole(identity.AgentPath)
-		if event == "SessionStart" && role == "" {
-			if identity.ID == "" {
-				text.WriteString(reviewReminder("codex", currentID, input.Transcript))
-			}
+		if identity.ID == "" {
+			text.WriteString(reviewReminder("codex", currentID, input.Transcript))
+			text.WriteString(pendingRestart(currentID))
 			text.WriteString(codexGoalStart)
-		}
-		if event == "SubagentStart" {
+		} else if event == "SubagentStart" || role == "" {
 			s, err := codexChildRole(identity, input.Transcript)
 			if err != nil {
 				codexHookError(event, input.SessionID, input.AgentID, input.Transcript, err)
@@ -761,12 +964,14 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 			}
 			text.WriteString(s)
 		}
-		if role != "" {
+		if identity.ID != "" {
 			// 专职角色只拿判断要用的项目内容；执行用法（new/set 步骤）、角色派法、原生 Goal 和 setup 提示是给执行代理的，
 			// 另一台电脑的 mounter 拿到后改了主会话在用节点的摘要（A21a11）。
 			// 未关联时照旧只给状态和入口，角色据此知道没有项目记录。
 			if rootErr != nil {
 				err = unassociated(raw, &text, true)
+			} else if role == "" {
+				err = workerInject(root, root != dir, &text)
 			} else {
 				err = roleInject(root, root != dir, &text)
 			}
@@ -801,6 +1006,7 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		if err := promptSubmitFor(bytes.NewReader(raw), cwd, &text, false); err != nil {
 			return err
 		}
+		text.WriteString(pendingRestart(currentID))
 		return context(text.String())
 	case "PostToolUse":
 		s := ""
@@ -857,9 +1063,12 @@ func codexReflection(root, sid, transcript string) string {
 		return fmt.Sprintf("[agent-hub 定期反思] 已过 %d 分钟，但会话记录不可读。先按项目目标复查本轮工作，并报告缺少摘要。\n", reflectMins)
 	}
 	summary += "\n## 原生 Goal\n\n" + codexGoal(sid) + "\n"
-	file := filepath.Join(hubHome(), "sessions", sid+".digest.md")
-	if err := os.WriteFile(file, []byte(summary), 0o666); err != nil {
+	file, err := saveReflection(sid, summary)
+	if err != nil {
 		return fmt.Sprintf("[agent-hub 定期反思] 已过 %d 分钟，但摘要写入失败：%v。先按项目目标复查本轮工作。\n", reflectMins, err)
+	}
+	if file == "" {
+		return ""
 	}
 	dispatch := "用 spawn_agent 新建 task_name 为 " + codexCheckName("agent_hub_checker_mid") + "、fork_turns 为 none 的独立子代理做中途复查，不用 followup_task 复用旧核查"
 	return fmt.Sprintf(reflectFor(childSession(transcript) && !codexSuccessor(root, sid), false), reflectMins, dispatch, codexCheckerPrompt("中途复查", file))

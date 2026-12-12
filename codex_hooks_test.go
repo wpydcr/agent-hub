@@ -62,7 +62,16 @@ func TestCodexNativeLifecycle(t *testing.T) {
 		}
 		context := nativeContext(nativeHook(t, root, event, input))
 		exe, _ := os.Executable()
-		for _, want := range []string{exe, "agent_hub_mounter", "agent_hub_checker", "agent-hub:setup", "agent-hub:import"} {
+		if !strings.Contains(context, exe) {
+			t.Fatalf("%s 缺少本机命令入口", event)
+		}
+		if event == "SubagentStart" {
+			if strings.Contains(context, "agent_hub_mounter") || strings.Contains(context, "A [进行中]") || !strings.Contains(context, "节点输入") {
+				t.Errorf("普通子代理应只收到执行指引和项目入口：%s", context)
+			}
+			continue
+		}
+		for _, want := range []string{"agent_hub_mounter", "agent_hub_checker", "agent-hub:setup", "agent-hub:import", "fork_turns=none", "用户原话", "新开"} {
 			if !strings.Contains(context, want) {
 				t.Fatalf("%s 未从插件自身送达运行入口或角色约定 %q：%s", event, want, context)
 			}
@@ -97,7 +106,7 @@ func TestCodexTimedReflection(t *testing.T) {
 	os.WriteFile(transcript, []byte(raw), 0o666)
 	nativeHook(t, root, "UserPromptSubmit", map[string]any{"transcript_path": transcript})
 	clockFile := filepath.Join(home, "hub", "sessions", "codex-lifecycle.reflect")
-	os.WriteFile(clockFile, []byte(time.Now().Add(-reflectEvery - time.Minute).Format(time.RFC3339)), 0o666)
+	os.WriteFile(clockFile, []byte(time.Now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)), 0o666)
 	// 子代理不消耗父会话的到期时间。
 	if nativeContext(nativeHook(t, root, "PostToolUse", map[string]any{"agent_id": "child", "transcript_path": transcript})) != "" {
 		t.Fatal("子代理触发父反思")

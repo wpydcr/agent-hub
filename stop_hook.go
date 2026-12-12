@@ -12,13 +12,13 @@ import (
 	"time"
 )
 
-// 结束拦截（A21b2c1）：代理结束本轮时，下面两类各拦一次，只要求跑交付前复核，不判答复内容。
+// 结束拦截（A21b2c1）：按轮去重。Codex 的复核决定和后续操作按本次检查者去重。
 // 甲：本轮最后一次运行 agent-hub review 之后（本轮没跑过就从本轮起点算）还改了文件或跑了命令。
 // 乙：结尾向用户提了问题。Claude 看收尾工具（wrap_up）的 ask，没有收尾工具时看正文最后一段有没有问号；Codex 看 last_assistant_message 最后一段。
-// 本轮从最后一条开启一轮的消息算起（真实用户消息或委派方的话），与 review 材料的起点同一判据。每轮提问类、甲类各最多拦一次。
+// 本轮从最后一条开启一轮的消息算起（真实用户消息或委派方的话），与 review 材料的起点同一判据。
 // 拦过几次记在 hubHome/sessions/<会话>.stop.json，只归程序管。
 // 起点是 9392b80^ 的旧 Stop。删了"目标核对"一行：它把答复挤成一行（用户 12-05）。删了"本轮已复核过就放行"：它正好放过跑了复核仍问的情形。
-// 放行：续跑（stop_hook_active）、子代理、后台任务没交回（只 Claude）。没接入项目的会话也拦（A21b2c1a）。
+// 续跑跳过复核前的动手和提问。Codex 仍核对复核决定、后续工作和交接。子代理和 Claude 后台等待放行。
 
 // 后台任务启动或续跑超过它还没交回，不再算在等，认错只多出看得见的拦截。
 // 自定，无出处；参考：旧 Stop 实测最长的正常任务 51 分钟（cdb3989e a0f44，A21b5d）。
@@ -38,6 +38,8 @@ type stopTurn struct {
 	ask     bool
 	acted   bool
 	waiting bool
+	check   stopCheck
+	work    string
 }
 
 // 本会话的 review：命令参数里有 review --tool 和本会话 ID。在别的会话记录上跑的 review（测试、回放）不算（a14b3501 第 6174 行）。
@@ -48,21 +50,54 @@ func isReview(cmd, sid string) bool {
 
 // 返回拦截理由；空表示放行。没记下次数就不拦，免得每次停都拦。
 func stopReason(tool, sid, transcript string, t stopTurn) string {
-	if t.round == 0 || t.waiting || !t.ask && !t.acted || !sessRE.MatchString(sid) {
+	if t.round == 0 || t.waiting || !sessRE.MatchString(sid) {
+		return ""
+	}
+	var restart string
+	if tool == "codex" {
+		restart = pendingRestart(sid)
+	}
+	reason := t.check.reason()
+	if !t.ask && !t.acted && reason == "" && t.work == "" && restart == "" {
 		return ""
 	}
 	f := filepath.Join(hubHome(), "sessions", sid+".stop.json")
-	var s struct {
-		Round    int
-		Ask, Act bool
+	type stopState struct {
+		Round                      int
+		Review                     string
+		Ask, Act, Work, Restart    bool
+		Pending, Invalid, Continue bool
 	}
+	var s stopState
 	if b, err := os.ReadFile(f); err == nil {
 		json.Unmarshal(b, &s)
 	}
 	if s.Round != t.round {
-		s.Round, s.Ask, s.Act = t.round, false, false
+		s = stopState{Round: t.round}
+	}
+	// 派发名由每次 review 独立生成。新检查不能沿用上次的提醒记录。
+	if s.Review != t.check.path {
+		s = stopState{Round: t.round, Review: t.check.path, Ask: s.Ask, Restart: s.Restart}
 	}
 	text := ""
+	// 等待回信不能用掉随后“继续”的提醒。
+	if reason != "" {
+		seen := &s.Invalid
+		if !t.check.completed || t.check.verdict == "" {
+			seen = &s.Pending
+		} else if t.check.verdict == "继续" {
+			seen = &s.Continue
+		}
+		if !*seen {
+			*seen, text = true, reason
+		}
+	}
+	if t.work != "" && !s.Work {
+		s.Work, text = true, text+t.work
+	}
+	if restart != "" && !s.Restart {
+		s.Restart, text = true, text+restart
+	}
 	if t.ask && !s.Ask {
 		s.Ask, text = true, text+stopAskText
 	}
@@ -189,10 +224,90 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 	return t
 }
 
+// PowerShell 包装后 command 可能只有编码参数。review 写完两份材料才输出路径和派活说明。
+// 核对同一次命令的退出码和相邻两行，不能把命令里提到 review、别的会话或失败当成成功。
+type codexStopItem struct {
+	Type        string
+	Kind        string
+	AgentPath   string `json:"agent_path"`
+	AgentThread string `json:"agent_thread_id"`
+	Command     json.RawMessage
+	ExitCode    *int    `json:"exit_code"`
+	Output      *string `json:"aggregated_output"`
+}
+
+func (item codexStopItem) reviewResult(sid string) (bool, string) {
+	if item.Output == nil && item.ExitCode == nil { // 只有命令的旧记录
+		return isReview(string(item.Command), sid), ""
+	}
+	if sid == "" || item.ExitCode == nil || *item.ExitCode != 0 || item.Output == nil {
+		return false, ""
+	}
+	var file string
+	for line := range strings.Lines(*item.Output) {
+		line = strings.TrimSpace(line)
+		if file != "" && strings.HasPrefix(line, codexStopDispatch+"agent_hub_checker_stop__") && strings.Contains(line, file) {
+			if name, _, ok := strings.Cut(strings.TrimPrefix(line, codexStopDispatch), "，"); ok && sessRE.MatchString(name) {
+				return true, "/root/" + name
+			}
+		}
+		file = ""
+		if p, ok := strings.CutPrefix(line, reviewFileLabel); ok && filepath.Base(p) == sid+".review.md" {
+			file = p
+		}
+	}
+	return false, ""
+}
+
+// 只信本次随机任务名、原生启动和完成事件及相同来源的最终回信。引用、普通消息和旧复核都不算。
+type stopCheck struct {
+	path, thread, verdict string
+	completed             bool
+}
+
+func (c *stopCheck) receive(e codexRecord) {
+	p := e.Payload
+	if c.path == "" || p.Type != "agent_message" || p.Author != c.path || p.Recipient != "/root" || c.thread == "" {
+		return
+	}
+	for _, part := range p.Content {
+		if part.Type != "input_text" {
+			continue
+		}
+		body := strings.ReplaceAll(part.Text, "\r\n", "\n")
+		if !strings.HasPrefix(body, "Message Type: FINAL_ANSWER\n") {
+			continue
+		}
+		if _, msg, ok := strings.Cut(body, "\nPayload:\n"); ok {
+			line, _, _ := strings.Cut(strings.TrimSpace(msg), "\n")
+			c.verdict = strings.TrimSpace(line)
+		}
+	}
+}
+
+func (c stopCheck) reason() string {
+	if c.path == "" {
+		return ""
+	}
+	if !c.completed || c.verdict == "" {
+		return "本次只生成了材料或检查者还没交回最终决定。先核对 " + c.path + " 的进度，仍在运行就等它。不要提前结束 Goal。缺少有效复核时再运行下列命令。"
+	}
+	switch c.verdict {
+	case "交付", "阻塞", "提问":
+		return ""
+	case "继续":
+		return "本次独立检查要求继续。按 " + c.path + " 交回的缺项继续执行，再复核。不要只重复派检查。"
+	default:
+		return "本次独立检查没有给出可核对的决定。按原始委托逐项核实后再交付。"
+	}
+}
+
 // 读 Codex 原生记录。动手按 item_completed 的 CommandExecution、FileChange 认；本轮起点按 workOpener。
 // 提问只看 last_assistant_message：request_user_input 已由 PreToolUse 拦。没有后台等待判断（Codex 侧未核实原生记录）。
 // child：首条 session_meta 带 parent_thread_id，是子代理的会话。
 func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
+	var check stopCheck
+	var work string
 	fh, err := os.Open(transcript)
 	if err != nil {
 		return t, false
@@ -206,10 +321,7 @@ func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
 			Payload struct {
 				Type     string
 				ParentID string `json:"parent_thread_id"`
-				Item     struct {
-					Type    string
-					Command json.RawMessage // 本机记录是字符串数组；按原文认 review，不依赖形状
-				}
+				Item     codexStopItem
 			}
 		}
 		if json.Unmarshal(line, &e) == nil {
@@ -222,12 +334,39 @@ func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
 					c.Line = n
 					if s, _ := c.workOpener(); s != "" {
 						t.round, t.acted = n, false
+						check = stopCheck{}
+						work = ""
 					}
+					check.receive(c)
 				}
 			case e.Type == "event_msg" && e.Payload.Type == "item_completed":
 				switch e.Payload.Item.Type {
 				case "CommandExecution":
-					t.acted = !isReview(string(e.Payload.Item.Command), sid)
+					reviewed, path := e.Payload.Item.reviewResult(sid)
+					t.acted = !reviewed
+					// 命令和编辑会使放行失效，但不能撤销检查者要求的工作。
+					// 只有新的有效复核才能替换上次决定及待核对的执行记录。
+					if reviewed {
+						check = stopCheck{path: path}
+						work = ""
+					}
+				case "SubAgentActivity":
+					item := e.Payload.Item
+					if role, _ := codexRole(item.AgentPath); role == "" && item.AgentPath != "" {
+						switch item.Kind {
+						case "started", "completed", "interacted", "interrupted":
+							work = "代理 " + item.AgentPath + " 有尚未复核的工作（" + item.Kind + "）。核对节点和实际交回。中断或前提错误且任务未完时换新执行者。"
+						}
+					}
+					if check.path == "" || item.AgentPath != check.path || item.AgentThread == "" {
+						break
+					}
+					switch item.Kind {
+					case "started":
+						check = stopCheck{path: check.path, thread: item.AgentThread}
+					case "completed":
+						check.completed = check.thread == item.AgentThread
+					}
 				case "FileChange":
 					t.acted = true
 				}
@@ -238,6 +377,7 @@ func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
 		}
 	}
 	t.ask = strings.ContainsAny(lastPara(last), "？?")
+	t.check, t.work = check, work
 	return t, child
 }
 
@@ -256,10 +396,16 @@ func stopHook(tool string, raw []byte, _ string, out io.Writer) error {
 		return fmt.Errorf("Codex 钩子输入：%w", err)
 	}
 	reason := ""
-	if !input.Active && input.AgentID == "" {
+	if input.AgentID == "" && (!input.Active || tool == "codex") {
 		if tool == "claude" {
 			reason = stopReason(tool, input.SessionID, input.Transcript, claudeStopTurn(input.Transcript, input.SessionID, input.Last))
 		} else if t, child := codexStopTurn(input.Transcript, input.SessionID, input.Last); !child {
+			if input.Active {
+				t.ask = false
+				if t.check.path == "" {
+					t.acted = false
+				}
+			}
 			reason = stopReason(tool, input.SessionID, input.Transcript, t)
 		}
 	}

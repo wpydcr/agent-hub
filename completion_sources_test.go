@@ -82,6 +82,17 @@ func TestCompletionReviewAllInputSources(t *testing.T) {
 	}
 }
 
+func TestSourcesLocateProposalBeforeApproval(t *testing.T) {
+	tr := codexTranscript(t, completionInput("codex", "分析问题"),
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"问题甲和乙"}]}}`,
+		completionInput("codex", "同意，请修复"),
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"只做甲"}]}}`)
+	_, index, err := reviewEvidence("codex", tr)
+	if err != nil || !strings.Contains(index, "输入源行：第 3 行\n此前助手答复：第 2 行") || strings.Contains(index, "问题甲和乙") {
+		t.Fatalf("承接来源错误或混入助手原文：%s %v", index, err)
+	}
+}
+
 func TestCompletionSourcesDelegationIsNotHuman(t *testing.T) {
 	home := isolateReview(t)
 	tr := filepath.Join(home, "delegated.jsonl")

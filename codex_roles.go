@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -105,8 +106,7 @@ func codexRole(agentPath string) (role, mode string) {
 func codexChildRoleText(identity codexIdentity, transcript, repo string) (string, error) {
 	role, mode := codexRole(identity.AgentPath)
 	if role == "" {
-		// 普通业务子代理不另给复核入口：父代理的停下复核已读委派来源（A19c 第 12 条）。
-		return codexGoalStart, nil
+		return "只做分派的一步。按节点路径读 README.md 的“## 输入”，对照用户原话和最新纠正。核对现场后再用旧结论。节点输入与原话冲突或前提已错时，停止沿用，报给协调者重派。按委托用 set <编号> --summary 记录进度，回报证据和未完成项。协调者负责分派、Goal 和结项。\n", nil
 	}
 	b, err := os.ReadFile(filepath.Join(repo, "agents", role+".md"))
 	if err != nil {
@@ -129,4 +129,19 @@ func codexChildRoleText(identity codexIdentity, transcript, repo string) (string
 		return "本次执行" + mode + "，按角色原文的“" + mode + "”一节执行。材料文件：" + material + "\n\n" + string(b), nil
 	}
 	return string(b), nil
+}
+
+// 普通执行者从委托中的路径找节点，不把别的节点摘要或协调者的派活流程带入。
+func workerInject(root string, rules bool, out io.Writer) error {
+	command, err := codexCommand()
+	if err != nil {
+		return err
+	}
+	goal, _ := os.ReadFile(filepath.Join(root, ".agent", "goal.md"))
+	fmt.Fprintf(out, "项目根：%s。%s 在项目外先加 -C <项目根>。\n%s\n", root, command, goal)
+	if rules {
+		b, _ := os.ReadFile(filepath.Join(root, "AGENTS.md"))
+		out.Write(b)
+	}
+	return nil
 }

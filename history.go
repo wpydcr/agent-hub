@@ -408,6 +408,9 @@ func digest(transcript string) string {
 			}
 		}
 		if err != nil {
+			if err != io.EOF {
+				return ""
+			}
 			break
 		}
 	}

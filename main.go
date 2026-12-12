@@ -26,7 +26,7 @@ import (
 
 var (
 	statuses = []string{"待定", "进行中", "已完成", "失败", "终止"}
-	now      = time.Now // 测试里换成固定时间
+	now      = time.Now                              // 测试里换成固定时间
 	nonWord  = regexp.MustCompile(`[^\p{L}\p{N}_]+`) // 比规格（只换 Windows 文件名不允许的字符和空白）宽，自定，无出处（A22g 盘点-A A048）
 	segRE    = regexp.MustCompile(`[A-Za-z]+|[0-9]+`)
 	sessRE   = regexp.MustCompile(`^[\w-]+$`)
@@ -193,6 +193,11 @@ func run(args []string, cwd string, out io.Writer) error {
 		}
 		if err := setNode(root, args[1], set, out); err != nil {
 			return err
+		}
+		if tid := os.Getenv("CODEX_THREAD_ID"); tid != "" && (set["status"] == "进行中" || strings.TrimSpace(set["summary"]) != "") {
+			if err := acknowledgeWork(root, args[1], tid); err != nil {
+				return fmt.Errorf("节点已更新，接手确认失败：%w", err)
+			}
 		}
 		_, st := set["status"]
 		if _, sm := set["summary"]; st || sm {
@@ -421,7 +426,10 @@ func dirTitle(title string) string {
 
 // 项目锁：O_EXCL 建锁文件，跨进程互斥"分配序号→建目录"和"读→改→写"。
 func withLock(root string, f func() error) error {
-	p := filepath.Join(root, ".agent", ".lock")
+	return withFileLock(filepath.Join(root, ".agent", ".lock"), f)
+}
+
+func withFileLock(p string, f func() error) error {
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		h, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
@@ -493,15 +501,54 @@ func frontmatter(b []byte) ([]string, int) {
 }
 
 func readMeta(path string) (map[string]string, error) {
+	return nodeMeta(path, false)
+}
+
+const handoffReview = "旧前提已错，结论待复核。请读节点输入和用户原话。"
+
+var priorHandoff = regexp.MustCompile(`^- (\d{4}-\d\d-\d\dT\d\d:\d\d) 重开(?:待接手)?：会话 ([\w-]+) 前提已错(?:，交给 [\w-]+)?$`)
+
+// 先报待接手再指定接任者时，以第一次判错的时间为准。两次之间可能已经写了新进度。
+func firstHandoffs(lines []string) map[string]string {
+	at := map[string]string{}
+	for _, line := range lines {
+		if h := priorHandoff.FindStringSubmatch(line); h != nil && at[h[2]] == "" {
+			at[h[2]] = h[1]
+		}
+	}
+	return at
+}
+
+func metaFromLines(lines []string, end int) map[string]string {
+	meta := map[string]string{}
+	for _, l := range lines[1:max(end, 1)] {
+		if k, v, ok := strings.Cut(l, ":"); ok {
+			meta[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	return meta
+}
+
+func nodeMeta(path string, display bool) (map[string]string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
 	lines, end := frontmatter(b)
-	meta := map[string]string{}
-	for _, l := range lines[1:max(end, 1)] {
-		if k, v, ok := strings.Cut(l, ":"); ok {
-			meta[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	meta := metaFromLines(lines, end)
+	// 旧版交接没有归档摘要。仅屏蔽早于交接的摘要，同一分钟无法推断先后。
+	if display && meta["summary"] != "" && bytes.Contains(b, []byte("前提已错")) {
+		if start := slices.Index(lines, "## 处理流程"); start >= 0 {
+			process := lines[start+1:]
+			if i := slices.IndexFunc(process, func(line string) bool { return strings.HasPrefix(line, "## ") }); i >= 0 {
+				process = process[:i]
+			}
+			for _, at := range firstHandoffs(process) {
+				if meta["updated"] < at {
+					meta["summary"] = handoffReview
+					break
+				}
+			}
 		}
 	}
 	return meta, nil
@@ -614,7 +661,7 @@ var mdRef = regexp.MustCompile("[^\\s，。、；：（）()\"'`<>]+\\.md")
 
 func printRuleRefs(root, id string, out io.Writer) {
 	names, _ := listNodes(root)
-	m, _ := loadIDMap(root) // 对照读不了，只少搜旧编号
+	m, _ := loadIDMap(root)                      // 对照读不了，只少搜旧编号
 	name := resolveNow(m, names, id, io.Discard) // 同次改挂过的，id 已是旧编号
 	var ids []string
 	for _, x := range append(slices.Collect(maps.Keys(m)), idOf(name)) {
@@ -656,6 +703,13 @@ func setFields(path string, set map[string]string) error {
 		return err
 	}
 	lines, end := frontmatter(b)
+	if err := editFields(path, lines, end, set); err != nil {
+		return err
+	}
+	return writeFile(path, []byte(strings.Join(lines, "\n")))
+}
+
+func editFields(path string, lines []string, end int, set map[string]string) error {
 	if end < 0 {
 		return fmt.Errorf("%s 没有 frontmatter", path)
 	}
@@ -673,7 +727,7 @@ func setFields(path string, set map[string]string) error {
 		}
 		lines[i+1] = strings.TrimSpace(k + ": " + oneLine(v))
 	}
-	return writeFile(path, []byte(strings.Join(lines, "\n")))
+	return nil
 }
 
 // brief 为真时（会话开始注入）只列前两层（顶层和它的下一层：本项目是项目节点 A 和它下面的功能）的整行，
@@ -688,7 +742,7 @@ func printTree(root string, brief, trim bool, out io.Writer) error {
 	kids := map[string][]string{}
 	var roots []string
 	for _, name := range names {
-		meta, err := readMeta(filepath.Join(nodesDir(root), name, "README.md"))
+		meta, err := nodeMeta(filepath.Join(nodesDir(root), name, "README.md"), true)
 		if err != nil {
 			meta = map[string]string{"title": "（读不到 README.md）"}
 		}
@@ -791,7 +845,7 @@ agent-hub 命令在 Bash 与 PowerShell 的 PATH 上。写 agent-hub 即可。�
 1. 开始前，派 agent-hub:mounter 找上级节点和旧节点，它也找出项目文件里已有的相关产物。然后用 agent-hub new 建节点。在节点 README 的"## 输入"写目的、做什么、完成标准。然后派 agent-hub:checker。checker 判为不合理时，按它说的改，或不做并告诉用户。改动再小、只改规则或文档，也这样做。
 2. 开工时，set --status 进行中。工作过程中，在"## 处理流程"记关键步骤和决定。
 3. 做完时，在"## 结论"逐条写完成标准是否达到和证据。然后 set --status <状态> --summary "<结论一句话>"。状态说这个节点做出的东西现在怎样：在用的（包括后来被换回、或只等别处验证）已完成；停用、等用户定是否恢复的也已完成，摘要第一句写现停用及原因；不在用、被另一个节点的东西顶替的终止，摘要第一句写被谁取代、现在用什么；被用户去掉的终止；做了没成的失败；还在做的进行中，没开始的待定。失败或终止时，写出原因。最后派 agent-hub:curator。curator 交回全局候选时，派 agent-hub:reviewer。在派活说明里写上候选原文和原样记录。
-4. 派子代理做节点的一步时，在派活说明里写明节点编号。要求子代理做完时用 agent-hub set <编号> --summary "<做到哪一步、下一步>" 写进度。
+4. 把可独立完成的步骤交给新子代理或子会话。Codex 派子代理用 fork_turns=none。只给节点编号和路径、用户原话、任务边界及必要接口。执行者核对输入和现场，用 agent-hub set <编号> --summary "<做到哪一步、下一步>" 写进度。若前提已错，停用旧执行者，新开接手，只给用户原话和节点路径。先核对接手结果再结项。
 不要手写 frontmatter。用命令改状态和时间。
 `
 
@@ -919,7 +973,7 @@ const (
 	injectMax = 10000 // Claude Code 钩子输出上限（字符）
 	remindMax = 344   // 节点清单的字数上限（每条消息提醒、定期反思）。原管整条提醒（300，加纠正句 44 字）；A20b2a 起只管清单，不含目标行和纠正句：原算法 13 个进行中节点时整栏只剩"另有 N 个"。自定，无出处（A22g 盘点-A A040）
 	// 纠正那一句放最前：用户中途的纠正，过去只在节点结束时由 curator 收，常常漏掉（A22e5）
-	remindRule = "这条消息若在纠正你，先把原话、日期和你前一轮做了什么追加到 .agent/lessons.md 末尾，行首写当前进行中节点的编号（如\"- A2c：\"），节点结束时 curator 一并梳理；再做别的。一件事一个节点。做完时，在\"## 结论\"逐条写完成标准是否达到和证据。然后按用法第 3 步选状态，set --status 和 --summary。"
+	remindRule    = "这条消息若在纠正你，先把原话、日期和你前一轮做了什么追加到 .agent/lessons.md 末尾，行首写当前进行中节点的编号（如\"- A2c：\"），节点结束时 curator 一并梳理；再做别的。一件事一个节点。做完时，在\"## 结论\"逐条写完成标准是否达到和证据。然后按用法第 3 步选状态，set --status 和 --summary。"
 	remindMore    = "- 另有 %d 个进行中的节点。用 agent-hub tree 查看。\n" // 守 remindMax 的配套，同 A040：自定（A22g 盘点-A A042）
 	remindMoreNew = "- 另有 %d 个新建或更新的节点。用 agent-hub tree 查看。\n"
 )
@@ -943,12 +997,28 @@ func reflectDue(sid string) bool {
 	f := filepath.Join(hubHome(), "sessions", sid+".reflect")
 	b, _ := os.ReadFile(f) // 没有文件时 b 为空，Parse 失败，从现在起算
 	t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(b)))
-	due := err == nil && now().Sub(t) >= reflectEvery
-	if err != nil || due {
+	if err != nil {
 		os.MkdirAll(filepath.Dir(f), 0o777)
 		os.WriteFile(f, []byte(now().Format(time.RFC3339)), 0o666)
 	}
-	return due
+	return err == nil && now().Sub(t) >= reflectEvery
+}
+
+// 读记录可能很慢，放在锁外。并发钩子写摘要前再查一次，写成功才开始下个间隔。
+func saveReflection(sid, summary string) (string, error) {
+	base := filepath.Join(hubHome(), "sessions", sid)
+	var file string
+	err := withFileLock(base+".reflect.lock", func() error {
+		if !reflectDue(sid) {
+			return nil
+		}
+		file = base + ".digest.md"
+		if err := writeFile(file, []byte(summary)); err != nil {
+			return err
+		}
+		return writeFile(base+".reflect", []byte(now().Format(time.RFC3339)))
+	})
+	return file, err
 }
 
 const (
@@ -975,8 +1045,11 @@ func reflection(sid, transcript string) string {
 		return ""
 	}
 	d := digest(transcript)
-	f := filepath.Join(hubHome(), "sessions", sid+".digest.md")
-	if d == "" || os.WriteFile(f, []byte(d), 0o666) != nil {
+	if d == "" {
+		return ""
+	}
+	f, err := saveReflection(sid, d)
+	if err != nil || f == "" {
 		return ""
 	}
 	return fmt.Sprintf(reflectFor(childSession(transcript), true), reflectMins, "派 agent-hub:checker 做中途复查", "中途复查，摘要文件 "+f)
@@ -1108,7 +1181,7 @@ func nodeList(root, sid string) (string, int, error) {
 	var fresh, rest [][2]string // 编号（状态）标题、摘要
 	doing := 0
 	for _, name := range names {
-		m, _ := readMeta(filepath.Join(nodesDir(root), name, "README.md"))
+		m, _ := nodeMeta(filepath.Join(nodesDir(root), name, "README.md"), true)
 		if m["status"] == "进行中" {
 			doing++
 		}

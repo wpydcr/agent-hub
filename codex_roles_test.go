@@ -103,7 +103,7 @@ func TestCodexChildReservedRoles(t *testing.T) {
 func TestCodexChildOrdinaryNamesDoNotBindRole(t *testing.T) {
 	for _, name := range []string{"runtime_child", "checker", "curator", "checker_mid", "my_agent_hub_checker"} {
 		got, err := codexChildRoleAt(codexRoleTranscript(t, name), codexChildID, codexParentID, t.TempDir())
-		if err != nil || got != codexGoalStart {
+		if err != nil || !strings.Contains(got, "节点输入") || !strings.Contains(got, "用户原话") || strings.Contains(got, "[agent-hub 原生 Goal]") {
 			t.Fatalf("普通名称 %s 不绑定角色，也不另给复核入口：%q，%v", name, got, err)
 		}
 	}
@@ -178,7 +178,7 @@ func TestCodexSuffixedRoleNames(t *testing.T) {
 }
 
 // A21a11：专职角色的 SubagentStart 只给角色原文和项目内容（目标、树、命令入口），
-// 不给执行用法（new/set 步骤）、角色派法和原生 Goal；普通子代理照旧。走真实进程，角色原文按 exe 所在仓库读。
+// 普通子代理只拿执行指引，不给项目树和协调工作。走真实进程，角色原文按 exe 所在仓库读。
 func TestCodexRoleStartHasNoExecutorUsage(t *testing.T) {
 	home, root := t.TempDir(), t.TempDir()
 	t.Setenv("USERPROFILE", home)
@@ -187,7 +187,7 @@ func TestCodexRoleStartHasNoExecutorUsage(t *testing.T) {
 	mustRun(t, root, "init")
 	os.WriteFile(filepath.Join(root, ".agent", "goal.md"), []byte("# 目标\n\nGOAL-A21a11\n"), 0o666)
 	mustRun(t, root, "new", "-", "保存结果")
-	mustRun(t, root, "set", "A", "--status", "进行中")
+	mustRun(t, root, "set", "A", "--status", "进行中", "--summary", "无关节点旧结论")
 	repo, _ := os.Getwd()
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "bin", filepath.Base(os.Args[0]))
@@ -199,7 +199,7 @@ func TestCodexRoleStartHasNoExecutorUsage(t *testing.T) {
 	os.WriteFile(exe, b, 0o777)
 	os.CopyFS(filepath.Join(dir, "agents"), os.DirFS(filepath.Join(repo, "agents")))
 	roles := map[string]string{"agent_hub_mounter__health_probe": "mounter", "agent_hub_checker_float_output_actual": "checker", "runtime_child": ""}
-	usage := []string{"agent-hub new <上级编号>", "agent-hub set <编号>", "[agent-hub 原生 Goal]", "工作角色用 spawn_agent"}
+	usage := []string{"agent-hub new <上级编号>", "[agent-hub 原生 Goal]", "工作角色用 spawn_agent", setupAsk}
 	for name, role := range roles {
 		raw, _ := json.Marshal(map[string]any{"cwd": root, "session_id": codexParentID, "agent_id": codexChildID, "turn_id": "t", "hook_event_name": "SubagentStart", "transcript_path": codexRoleTranscript(t, name)})
 		cmd := exec.Command(exe, "hook", "codex", "SubagentStart")
@@ -212,16 +212,29 @@ func TestCodexRoleStartHasNoExecutorUsage(t *testing.T) {
 		var result map[string]any
 		json.Unmarshal(out, &result)
 		got := nativeContext(result)
-		if !strings.Contains(got, "GOAL-A21a11") || !strings.Contains(got, "A [进行中]") || !strings.Contains(got, exe) {
+		if !strings.Contains(got, "GOAL-A21a11") || strings.Contains(got, "A [进行中]") != (role != "") || !strings.Contains(got, exe) {
 			t.Errorf("%s 缺目标、树或命令入口：%s", name, got)
 		}
 		for _, u := range usage {
-			if strings.Contains(got, u) != (name == "runtime_child") {
+			if strings.Contains(got, u) {
 				t.Errorf("%s：含 %q 为 %t", name, u, strings.Contains(got, u))
 			}
 		}
+		if role == "" && (strings.Contains(got, "无关节点旧结论") || !strings.Contains(got, "用户原话") || !strings.Contains(got, "--summary")) {
+			t.Errorf("派活入口错误：%s", got)
+		}
 		if role != "" && !strings.Contains(got, readFile(t, filepath.Join(repo, "agents", role+".md"))) {
 			t.Errorf("%s：没送达 %s.md 原文", name, role)
+		}
+	}
+}
+
+func TestOrdinaryWorkerUnbound(t *testing.T) {
+	csHome(t)
+	for _, event := range []string{"SubagentStart", "SessionStart"} {
+		got := nativeContext(nativeHook(t, t.TempDir(), event, map[string]any{"session_id": codexParentID, "agent_id": codexChildID, "transcript_path": codexRoleTranscript(t, "ordinary_leaf")}))
+		if !strings.Contains(got, "未关联项目") || !strings.Contains(got, codexChildID) || !strings.Contains(got, "节点输入") || strings.Contains(got, "agent_hub_checker") || strings.Contains(got, setupAsk) || strings.Contains(got, "[agent-hub 原生 Goal]") {
+			t.Errorf("%s 未关联项目应保留子会话入口，省去协调流程：%s", event, got)
 		}
 	}
 }
