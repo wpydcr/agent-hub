@@ -382,8 +382,44 @@ func TestHandoff(t *testing.T) {
 		t.Errorf("README 没在处理流程末尾记交接：%s", got)
 	}
 
-	// 线程不存在、没给线程：报错，README 不动
+	// 对自己跑（CODEX_THREAD_ID 就是要暂停的线程）：运行中的线程由桌面版占着写入，程序不写；
+	// Goal 没暂停时报错叫它先用原生 update_goal，README 不动；暂停后再跑就记交接
+	call, stop, err = codexAppServer(30 * time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := call("thread/start", map[string]any{"cwd": home}, &r); err != nil {
+		t.Fatal(err)
+	}
+	self := r.Thread.ID
+	if err := call("thread/goal/set", map[string]any{"threadId": self, "objective": "自己的旧范围", "origin": "user"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	t.Setenv("CODEX_THREAD_ID", self)
 	before := readFile(t, readme)
+	if err := run([]string{"handoff", "A", "new-thread-3"}, dir, io.Discard); err == nil || !strings.Contains(err.Error(), "update_goal") {
+		t.Errorf("对自己跑、Goal 没暂停时没叫它先用 update_goal：%v", err)
+	}
+	if readFile(t, readme) != before {
+		t.Error("自己的 Goal 没暂停时仍记了交接")
+	}
+	call, stop, err = codexAppServer(30 * time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = call("thread/goal/set", map[string]any{"threadId": self, "status": "paused", "origin": "user"}, nil)
+	stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := mustRun(t, dir, "handoff", "A", "new-thread-3"); !strings.Contains(out, "已是暂停") || !strings.Contains(readFile(t, readme), "会话 "+self+" 前提已错，交给 new-thread-3") {
+		t.Errorf("自己已暂停后没记交接：%s", out)
+	}
+	t.Setenv("CODEX_THREAD_ID", "")
+
+	// 线程不存在、没给线程：报错，README 不动
+	before = readFile(t, readme)
 	if err := run([]string{"handoff", "A", "new-thread-2", "--thread", "019b0000-0000-7000-8000-000000000000"}, dir, io.Discard); err == nil {
 		t.Error("线程不存在没报错")
 	}

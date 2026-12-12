@@ -136,7 +136,7 @@ func TestRestartWhenPremiseWrong(t *testing.T) {
 			t.Errorf("checker 中途复查缺 %q", want)
 		}
 	}
-	for _, want := range []string{"判为重开时", "agent-hub handoff <节点> <新会话id>", "没有授权时：运行 agent-hub handoff <节点> -，程序暂停本会话的 Goal、通知开它的会话；向用户报告前提已错，给出新会话第一条消息的原文", "不给前提已错的会话发纠正"} {
+	for _, want := range []string{"判为重开时", "agent-hub handoff <节点> <新会话id>", "没有授权时：先用原生 update_goal 把本会话的 Goal 设为 paused，再运行 agent-hub handoff <节点> -，程序通知开它的会话；向用户报告前提已错，给出新会话第一条消息的原文", "先用原生 update_goal 把本会话的 Goal 设为 paused（会话运行时程序写不了它）", "不给前提已错的会话发纠正"} {
 		if !strings.Contains(reflectText, want) {
 			t.Errorf("定期反思缺 %q", want)
 		}

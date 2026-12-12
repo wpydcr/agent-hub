@@ -390,6 +390,14 @@ var codexPause = func(thread string, out io.Writer) error {
 		return nil
 	}
 	fmt.Fprintf(out, "要暂停的 Goal（会话 %s）：\n状态：%s\n%s\n", thread, g.Goal.Status, g.Goal.Objective)
+	if g.Goal.Status == "paused" {
+		fmt.Fprintln(out, "已是暂停。")
+		return nil
+	}
+	// 本会话正在运行时，桌面版占着它的写入，独立 app-server 设不了（真实报错"already has an active writer"，A21a5c 12-12）
+	if thread == os.Getenv("CODEX_THREAD_ID") {
+		return errors.New("本会话正在运行，程序写不了它的 Goal：先用原生 update_goal 把本会话的 Goal 设为 paused，再运行本命令")
+	}
 	if err := call("thread/goal/set", map[string]any{"threadId": thread, "status": "paused", "origin": "user"}, nil); err != nil {
 		return err
 	}
