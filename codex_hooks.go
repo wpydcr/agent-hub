@@ -1092,6 +1092,11 @@ func codexReflection(root, sid, transcript string) string {
 		return fmt.Sprintf("[agent-hub 定期反思] 已过 %d 分钟，但会话记录不可读。先按项目目标复查本轮工作，并报告缺少摘要。\n", reflectMins)
 	}
 	summary += "\n## 原生 Goal\n\n" + goal + "\n"
+	// 子会话清单也随定期反思送：重开开出的主会话不收用户消息，每条消息提醒到不了（那台电脑 12-13，A20e）。
+	kids := childrenText(sid)
+	if kids != "" {
+		summary += "\n## " + kids
+	}
 	file, err := saveReflection(sid, summary)
 	if err != nil {
 		return fmt.Sprintf("[agent-hub 定期反思] 已过 %d 分钟，但摘要写入失败：%v。先按项目目标复查本轮工作。\n", reflectMins, err)
@@ -1100,5 +1105,5 @@ func codexReflection(root, sid, transcript string) string {
 		return ""
 	}
 	dispatch := "用 spawn_agent 新建 task_name 为 " + codexCheckName("agent_hub_checker_mid") + "、fork_turns 为 none 的独立子代理做中途复查，不用 followup_task 复用旧核查"
-	return fmt.Sprintf(reflectFor(childSession(transcript) && !codexSuccessor(root, sid), false), reflectMins, dispatch, codexCheckerPrompt("中途复查", file))
+	return fmt.Sprintf(reflectFor(childSession(transcript) && !codexSuccessor(root, sid), false), reflectMins, dispatch, codexCheckerPrompt("中途复查", file)) + kids
 }

@@ -219,6 +219,14 @@ func TestCodexChildrenRegistry(t *testing.T) {
 	if strings.Contains(p, csChild2) {
 		t.Errorf("归档的子会话仍列出：%s", p)
 	}
+	// 定期反思也带清单，并写进中途复查摘要：重开开出的主会话不收用户消息（那台电脑 12-13）。去掉 codexReflection 里的 kids → 红。
+	os.WriteFile(filepath.Join(home, "AGENT_HUB_HOME", "sessions", csParent+".reflect"), []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)), 0o600)
+	if r := codexReflection(dir, csParent, trP); !strings.Contains(r, "你开的子会话") || !strings.Contains(r, csChild) {
+		t.Errorf("定期反思没带子会话清单：%s", r)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, "AGENT_HUB_HOME", "sessions", csParent+".digest.md")); !strings.Contains(string(b), csChild) {
+		t.Errorf("中途复查摘要没带子会话清单：%s", b)
+	}
 	if p := csHook(t, "UserPromptSubmit", csTop, trT, dir); strings.Contains(p, "你开的子会话") {
 		t.Errorf("没有子会话的会话也加了这段：%s", p)
 	}
