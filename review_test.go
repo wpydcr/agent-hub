@@ -414,3 +414,28 @@ func TestCheckerStartSendsUserRecord(t *testing.T) {
 		t.Fatalf("没有父会话记录时也要说明无出处，不能让检查失败：%v %s", err, &out)
 	}
 }
+
+// A20e：只收过主会话转话的 Codex 子会话（另一台电脑 12-12：三次 review 都"未找到输入起点"）。
+// 去掉 review.go 里认转话的分支 → "只收转话的子会话应能生成材料"红。
+func TestReviewCodexRelayedOnly(t *testing.T) {
+	home := isolateReview(t)
+	sender := ">>> SENDER USER MESSAGES START\nuser: 只做网页筛选\nassistant: 好\n>>> SENDER USER MESSAGES END"
+	tr := goalTranscript(t, codexRules, codexRelay("response_item", "create_thread", "主会话写的委托", sender), codexCodeTool, reviewCommandResult)
+	var out bytes.Buffer
+	if err := run([]string{"review", "--tool", "codex", "--session", "relayed", "--transcript", tr}, home, &out); err != nil {
+		t.Fatalf("只收转话的子会话应能生成材料：%v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "relayed.review.sources.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	for _, want := range []string{"主会话转话，含转达时抓取的用户原话", "create_thread", "主会话转述，不是用户原话：\n主会话写的委托", "不是本线程里人打的字）：\n- 只做网页筛选"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("材料缺 %q：%s", want, got)
+		}
+	}
+	if main, _ := os.ReadFile(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "relayed.review.md")); strings.Contains(string(main), "本会话没有人类原话出处") {
+		t.Errorf("转话里带了用户原话，不该说没有人类原话出处：%s", main)
+	}
+}

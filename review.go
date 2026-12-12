@@ -103,13 +103,13 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 			if !e.IsSidechain {
 				open := ""
 				kind := "用户原话"
-				if tool == "codex" {
-					if e.Type == "response_item" && (e.Payload.Type == "message" && e.Payload.Role == "user" || e.Payload.Type == "agent_message") {
-						var c codexRecord
-						if err := json.Unmarshal(line, &c); err != nil {
-							return "", "", err
-						}
-						c.Line = n
+				if tool == "codex" && e.Type == "response_item" {
+					var c codexRecord
+					if err := json.Unmarshal(line, &c); err != nil {
+						return "", "", err
+					}
+					c.Line = n
+					if e.Payload.Type == "message" && e.Payload.Role == "user" || e.Payload.Type == "agent_message" {
 						var delegated bool
 						open, delegated = c.workOpener()
 						kind = "人类原话"
@@ -117,6 +117,17 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 							kind = "父代理委派来源（正文加密不可读）"
 						} else if open != "" {
 							open = c.userTextRaw()
+						}
+					} else if e.Payload.Type == "function_call_output" {
+						// 主会话用 create_thread、send_message_to_thread 转来的消息（A20e）：只收这类转话的子会话原先找不到起点。
+						// 带抓取的用户原话时 kind 不含"委派"，human 为真，不出"本会话没有人类原话出处"。
+						if input, users := c.relayed(); input != "" || len(users) > 0 {
+							open = fmt.Sprintf("第 %d 行 %s %s\n主会话转述，不是用户原话：\n%s", n, c.Timestamp, c.Payload.Name, input)
+							kind = "主会话转话（委派来源）"
+							if len(users) > 0 {
+								open += "\n\n转达时从主会话线程抓取的用户原话（不是本线程里人打的字）：\n- " + strings.Join(users, "\n- ")
+								kind = "主会话转话，含转达时抓取的用户原话"
+							}
 						}
 					}
 				} else if e.Type == "user" {
