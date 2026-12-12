@@ -914,7 +914,7 @@ const (
 const (
 	reflectEvery = 30 * time.Minute // 自定，无出处：用户只要"按什么规律反思"，没给间隔（A22g 盘点-A A043）
 	reflectMins  = int(reflectEvery / time.Minute)
-	reflectText  = "[agent-hub 定期反思] 距上次反思已过 %d 分钟。这一轮先%s，派活说明写：%s。checker 交回后，不论结论，用三行告诉用户：用户要什么；你在做什么、在追谁定的标准；checker 的结论和该停在哪里。判为跑题时：停下，分析为什么跑题，记进 .agent/lessons.md。判为没跑题时：报告后接着做，不等用户回复。\n"
+	reflectText  = "[agent-hub 定期反思] 距上次反思已过 %d 分钟。这一轮先%s，派活说明写：%s。checker 交回后，不论结论，用三行告诉用户：用户要什么；你在做什么、在追谁定的标准；checker 的结论和该停在哪里。判为停下报告时：停掉当前这一步，先向用户报告已有结果和卡点，按 checker 写的停在哪里收住，不为自定的门槛再开一轮，把原因记进 .agent/lessons.md。判为继续时：报告后接着做，不等用户回复。\n"
 )
 
 // 定期反思（A21a5）：同一会话距上次反思满 reflectEvery 时为真。没有记录时从现在起算。只记时间，不记派发，不拦截。
