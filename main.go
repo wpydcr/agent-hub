@@ -979,12 +979,12 @@ func reflection(sid, transcript string) string {
 	if d == "" || os.WriteFile(f, []byte(d), 0o666) != nil {
 		return ""
 	}
-	return fmt.Sprintf(reflectFor(transcript, true), reflectMins, "派 agent-hub:checker 做中途复查", "中途复查，摘要文件 "+f)
+	return fmt.Sprintf(reflectFor(childSession(transcript), true), reflectMins, "派 agent-hub:checker 做中途复查", "中途复查，摘要文件 "+f)
 }
 
 // 判重开时谁开新会话（A20e）：子会话不自己开，交给协调它的会话；顶层会话照旧。
-func reflectFor(transcript string, claude bool) string {
-	child := childSession(transcript)
+// child 由调用方判：Codex 另排除接任者（新主会话由旧主会话开出，也带子会话标记）。
+func reflectFor(child, claude bool) string {
 	switch {
 	case !child:
 		return reflectText
@@ -1071,7 +1071,7 @@ func promptSubmitFor(in io.Reader, cwd string, out io.Writer, claude bool) error
 		if claude {
 			fmt.Fprint(out, reflection(input.SessionID, input.TranscriptPath))
 		} else {
-			fmt.Fprint(out, codexReflection(input.SessionID, input.TranscriptPath))
+			fmt.Fprint(out, codexReflection(root, input.SessionID, input.TranscriptPath))
 		} // 普通提醒仍跟在后面：那句“当场记纠正”不能丢（A22e5）
 	}
 	// 来源状态放最前：待核时也要看得到节点。

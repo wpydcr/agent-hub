@@ -53,7 +53,7 @@ func TestCodexReflectionUsesFreshNativeInstances(t *testing.T) {
 	seen := map[string]bool{}
 	for range 2 {
 		os.WriteFile(filepath.Join(dir, "fresh-mid.reflect"), []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)), 0600)
-		name := reviewTask(t, codexReflection("fresh-mid", tr))
+		name := reviewTask(t, codexReflection("", "fresh-mid", tr))
 		if seen[name] || !strings.HasPrefix(name, "agent_hub_checker_mid__") {
 			t.Fatal("中途核查复用了旧路径：", name)
 		}

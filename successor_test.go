@@ -1,0 +1,120 @@
+package main
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// 接任链（A20e，那台电脑 12-12 真实现场）：01a2 开 9688、5dc1，01a2 交接给 9688；9688 开 00df、e1f1、e472、e6fd，9688 交接给 00df。
+// 00df 的 thread_source 也是 agent_created_thread、转达行的 source_thread_id 也是 9688，旧版把它登记成 9688 的子会话；
+// 交接后才第一次登记的执行会话也登到 9688 名下。两种情形各测一遍：有 .successor 文件；只有节点 README 的交接行（这一版以前的交接）。
+// 会红的地方：handoff 不写 .successor → "没写接任记录"红；successorOf 去掉 README 退路 → 只有 README 的情形全红；
+// 接任链只走一步 → "5dc1 没登到 00df"红；不判接任者 → "00df 被登记"、"00df 拿到子会话文字"红；
+// 登记时不从别的 children.json 删 → "e1f1 不只登在 00df"红；handoff - 退回时不沿链走 → "e6fd 的收件方"红；
+// reflectFor 的 Codex 一侧不排除接任者 → "00df 拿到子会话文字"红。
+func TestSuccessorChain(t *testing.T) {
+	for _, withFile := range []bool{true, false} {
+		name := "README 行"
+		if withFile {
+			name = ".successor 文件"
+		}
+		t.Run(name, func(t *testing.T) { successorScenario(t, withFile) })
+	}
+}
+
+func successorScenario(t *testing.T, withFile bool) {
+	const (
+		s01a2 = "01a25ad6-0000-7000-8000-000000000001"
+		s9688 = "019b9688-0000-7000-8000-000000000002"
+		s5dc1 = "019b5dc1-0000-7000-8000-000000000003"
+		s00df = "01a200df-0000-7000-8000-000000000004"
+		se1f1 = "01a2e1f1-0000-7000-8000-000000000005"
+		se472 = "01a2e472-0000-7000-8000-000000000006"
+		se6fd = "01a2e6fd-0000-7000-8000-000000000007"
+	)
+	csHome(t)
+	defer func() { now = time.Now }()
+	realPause := codexPause
+	codexPause = func(string, io.Writer) error { return nil }
+	defer func() { codexPause = realPause }()
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	mustRun(t, dir, "new", "-", "接任")
+	mustRun(t, dir, "set", "A", "--status", "进行中")
+	tr := map[string]string{
+		s01a2: csRollout(t, s01a2, false, ""),
+		s9688: csRollout(t, s9688, true, s01a2),
+		s5dc1: csRollout(t, s5dc1, true, s01a2),
+		s00df: csRollout(t, s00df, true, s9688),
+		se1f1: csRollout(t, se1f1, true, s9688),
+		se472: csRollout(t, se472, true, s9688),
+		se6fd: csRollout(t, se6fd, true, s9688),
+	}
+	for sid, p := range tr {
+		csHook(t, "SessionStart", sid, p, dir)
+	}
+	mustRun(t, dir, "handoff", "A", s9688, "--thread", s01a2)
+	mustRun(t, dir, "handoff", "A", s00df, "--thread", s9688)
+	succ := filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", s9688+".successor")
+	if withFile {
+		if b, _ := os.ReadFile(succ); strings.TrimSpace(string(b)) != s00df {
+			t.Fatalf("handoff 没写接任记录：%q", b)
+		}
+	} else { // 这一版以前的交接：只有 README 里的交接行
+		files, _ := filepath.Glob(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "*.successor"))
+		for _, f := range files {
+			os.Remove(f)
+		}
+	}
+	// 旧版已登错的：00df、e1f1 在 9688 名下
+	editList(childrenFile(s9688), func([]childRecord) []childRecord {
+		return []childRecord{{s00df, dir}, {se1f1, dir}}
+	})
+
+	for _, sid := range []string{s00df, se1f1, se472, s5dc1} {
+		csHook(t, "UserPromptSubmit", sid, tr[sid], dir)
+	}
+	if c := coordinatorOf(s00df); c != "" {
+		t.Errorf("接任者 00df 被登记在 %s 名下", c)
+	}
+	if _, err := os.Stat(childrenFile(s9688)); !os.IsNotExist(err) {
+		t.Errorf("9688 的登记没清空：%+v", readChildren(s9688))
+	}
+	got := readChildren(s00df)
+	if !hasChild(got, se472) {
+		t.Errorf("e472 首次登记没登到 00df：%+v", got)
+	}
+	if !hasChild(got, s5dc1) {
+		t.Errorf("两级链上 5dc1 没登到 00df：%+v", got)
+	}
+	files, _ := filepath.Glob(childrenFile("*"))
+	if !hasChild(got, se1f1) || len(files) != 1 {
+		t.Errorf("e1f1 不只登在 00df 名下：%v %+v", files, got)
+	}
+
+	// 判重开文字：接任者拿顶层文字，执行会话拿子会话文字
+	due := func(sid string) {
+		f := filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", sid+".reflect")
+		os.WriteFile(f, []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)), 0o666)
+	}
+	due(s00df)
+	if r := csHook(t, "PostToolUse", s00df, tr[s00df], dir); !strings.Contains(r, "用宿主开会话的工具新开") || strings.Contains(r, restartCodexChild) {
+		t.Errorf("接任者 00df 拿到子会话文字：%s", r)
+	}
+	due(se1f1)
+	if r := csHook(t, "PostToolUse", se1f1, tr[se1f1], dir); !strings.Contains(r, restartCodexChild) {
+		t.Errorf("执行会话 e1f1 没拿到子会话文字：%s", r)
+	}
+
+	// handoff - 的收件方：登记过的 e1f1 按登记；还没登记的 e6fd 沿接任链走到 00df
+	for _, sid := range []string{se1f1, se6fd} {
+		t.Setenv("CODEX_THREAD_ID", sid)
+		if out := mustRun(t, dir, "handoff", "A", "-"); !strings.Contains(out, "已记给协调它的会话 "+s00df) {
+			t.Errorf("%s 的收件方不是 00df：%s", sid, out)
+		}
+	}
+}
