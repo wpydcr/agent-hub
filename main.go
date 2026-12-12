@@ -55,7 +55,7 @@ func main() {
 		cmd = cmd[2:]
 	}
 	if len(cmd) == 0 || cmd[0] != "hook" && cmd[0] != "codex-hooks" {
-		fmt.Print(hooksDown()) // 命令输出开头报钩子没在运行（A20d）；钩子自己的输出是给宿主的 JSON，不加；codex-hooks 正是恢复办法，不加
+		fmt.Print(hooksDown()) // 命令输出开头报钩子没在运行（A20d）；钩子自己的输出是给宿主的 JSON，不加；codex-hooks 正是恢复办法（写钩子并替用户确认信任），不加
 	}
 	if err := run(os.Args[1:], cwd, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "agent-hub:", err)
@@ -104,7 +104,13 @@ func run(args []string, cwd string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return codexHooks(exe, out)
+		if err = codexHooks(exe, out); err != nil {
+			return err
+		}
+		if err = codexTrust(out); err != nil {
+			return fmt.Errorf("钩子已写进 Codex 的用户钩子文件，但没能替用户确认信任：%w。%s", err, codexTrustManual)
+		}
+		return nil
 	}
 	if args[0] == "setup-state" {
 		if len(args) == 1 {

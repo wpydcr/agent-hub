@@ -101,8 +101,8 @@ func main(){b,_:=io.ReadAll(os.Stdin);json.NewEncoder(os.Stdout).Encode(map[stri
 		return file, events
 	}
 
-	if out := install(exe); !strings.Contains(out, "/hooks") || !strings.Contains(out, "只需这一次") {
-		t.Fatalf("没告诉用户信任一次：%s", out)
+	if out := install(exe); !strings.Contains(out, "已把 agent-hub 的 6 个 Codex 钩子写进") {
+		t.Fatalf("输出：%s", out)
 	}
 	file, events := load()
 	if string(file["note"]) != `"用户自己的字段"` {
@@ -202,4 +202,86 @@ func hookConfig(t *testing.T, path string) string {
 		return codexHooksJSON(t)
 	}
 	return readFile(t, path)
+}
+
+// codex-hooks 写完钩子后替用户确认信任（用户 12-11 打字"允许，写进做法"，9b5dd4af 第 3699 行）。
+// 用真实 codex app-server、隔离 CODEX_HOME（路径含中文和空格）；PATH 上没有 codex 时跳过。
+func TestCodexTrust(t *testing.T) {
+	if _, err := exec.LookPath("codex"); err != nil {
+		t.Skip("PATH 上没有 codex")
+	}
+	home := filepath.Join(t.TempDir(), "中文 空格")
+	for _, key := range []string{"HOME", "USERPROFILE", "AGENT_HUB_HOME", "APPDATA", "LOCALAPPDATA"} {
+		t.Setenv(key, filepath.Join(home, key))
+	}
+	codex := filepath.Join(home, "codex")
+	t.Setenv("CODEX_HOME", codex)
+	os.MkdirAll(codex, 0o777)
+	own := func(tag string) string {
+		return `{"hooks":[{"type":"command","command":"echo ` + tag + `","timeout":5}]}`
+	}
+	os.WriteFile(filepath.Join(codex, "hooks.json"), []byte(`{"hooks":{"SessionStart":[`+own("mine-trusted")+`],"Stop":[`+own("mine-untrusted")+`]}}`), 0o666)
+
+	call, stop, err := codexAppServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	list := func() map[string]codexHookInfo {
+		t.Helper()
+		hooks, err := codexHookList(call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]codexHookInfo{}
+		for _, h := range hooks {
+			m[h.Key] = h
+		}
+		return m
+	}
+	// 用户自己信任过 SessionStart 那个，Stop 那个没信任
+	var mine, untrusted codexHookInfo
+	for _, h := range list() {
+		if h.EventName == "sessionStart" {
+			mine = h
+		} else {
+			untrusted = h
+		}
+	}
+	key, _ := json.Marshal(mine.Key)
+	if err := call("config/batchWrite", map[string]any{"edits": []any{map[string]any{"keyPath": "hooks.state." + string(key), "mergeStrategy": "upsert", "value": map[string]string{"trusted_hash": mine.CurrentHash}}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if list()[mine.Key].TrustStatus != "trusted" || untrusted.TrustStatus == "trusted" || untrusted.Key == "" {
+		t.Fatalf("夹具不对：%+v %+v", list()[mine.Key], untrusted)
+	}
+
+	if err := codexHooks(filepath.Join(home, "bin", "agent-hub.exe"), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := codexTrust(&out); err != nil {
+		t.Fatal(err)
+	}
+	after, n := list(), 0
+	for _, h := range after {
+		if ownCodexHook(h) {
+			n++
+			if h.TrustStatus != "trusted" {
+				t.Fatalf("agent-hub 钩子没信任：%+v", h)
+			}
+		}
+	}
+	if n != len(codexEvents) || !strings.Contains(out.String(), "不用") || !strings.Contains(out.String(), "重开") {
+		t.Fatalf("agent-hub 钩子 %d 个；输出：%s", n, out.String())
+	}
+	// 用户别的钩子的信任不动：信任过的仍信任，没信任的仍没信任
+	if after[mine.Key].TrustStatus != "trusted" || after[untrusted.Key].TrustStatus == "trusted" {
+		t.Fatalf("动了用户别的钩子的信任：%+v %+v", after[mine.Key], after[untrusted.Key])
+	}
+	// 再跑一次：都已信任，config.toml 一字不改
+	config := readFile(t, filepath.Join(codex, "config.toml"))
+	if err := codexTrust(io.Discard); err != nil || readFile(t, filepath.Join(codex, "config.toml")) != config {
+		t.Fatalf("已信任还改了 config.toml：%v", err)
+	}
 }

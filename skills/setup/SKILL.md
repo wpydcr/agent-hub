@@ -17,7 +17,7 @@ description: 审计当前已安装工具的全局规则。对照 agent-hub 预�
 
 ## 步骤
 
-0. 只在 Codex 里做：运行本技能目录上两级的 `bin/agent-hub.exe`（Windows）或 `bin/agent-hub`（macOS、Linux），带参数 `codex-hooks`。它把 agent-hub 的钩子写进 Codex 的用户钩子文件（`~/.codex/hooks.json`，设了 `CODEX_HOME` 时在那里），保留用户已有的钩子。按输出请用户在终端 `codex` 输入 `/hooks` 信任一次。以后更新插件不用再信任。输出说"已是最新"时不用再请用户信任。Claude Code 不做这一步。
+0. 只在 Codex 里做：运行本技能目录上两级的 `bin/agent-hub.exe`（Windows）或 `bin/agent-hub`（macOS、Linux），带参数 `codex-hooks`。它把 agent-hub 的钩子写进 Codex 的用户钩子文件（`~/.codex/hooks.json`，设了 `CODEX_HOME` 时在那里），保留用户已有的钩子，再替用户确认这 6 个钩子的信任，不碰用户别的钩子的信任。用户不用在 `/hooks` 里操作。以后更新插件不用再信任。按输出告诉用户：正开着的 Codex 桌面版要完全退出再重开。命令报错说没能替用户确认信任时，按报错请用户在终端 `codex` 输入 `/hooks` 信任一次。Claude Code 不做这一步。
 1. 读当前存在的全局文件和发行预设。运行 `agent-hub setup-state`。当前会话所用的工具就是本次审计对象。它的文件不存在时，按空规则审计。用户点名其他工具时，也审计该工具。不要从另一端已有文件推断当前工具已审计。
    - 用户明确要求复审时，执行复审。否则，只在本次审计对象均已审计时停止。
    - 旧的 `<!-- agent-hub 预设规则 -->` 只是正文，不能证明审计完成。首次迁移时，按内容重新核对。

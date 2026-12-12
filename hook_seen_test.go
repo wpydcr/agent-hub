@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,7 +50,7 @@ func TestHooksDown(t *testing.T) {
 	check := func(name, want string) {
 		t.Helper()
 		got := hooksDown()
-		if want == "" && got != "" || want != "" && (!strings.Contains(got, want) || !strings.Contains(got, "/hooks") || !strings.Contains(got, "桌面版要完全退出再重开")) {
+		if want == "" && got != "" || want != "" && (!strings.Contains(got, want) || !strings.Contains(got, "codex-hooks") || !strings.Contains(got, "替用户确认信任") || !strings.Contains(got, "桌面版要完全退出再重开")) {
 			t.Fatalf("%s：%q", name, got)
 		}
 	}
@@ -60,17 +59,6 @@ func TestHooksDown(t *testing.T) {
 	t.Setenv("AGENT_HUB_HOME", t.TempDir())
 	rollout(turn(0), cmd(1), running(2))
 	check("从没运行过", "没有任何 agent-hub 钩子运行记录")
-	// 钩子还没写进 hooks.json：让执行代理先运行 codex-hooks；写进以后只请用户信任（A23c1g）
-	if got := hooksDown(); !strings.Contains(got, "codex-hooks") {
-		t.Fatalf("没装钩子时没给写入命令：%q", got)
-	}
-	exe, _ := os.Executable()
-	if err := codexHooks(exe, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	if got := hooksDown(); strings.Contains(got, "codex-hooks") || !strings.Contains(got, "多半是还没信任") {
-		t.Fatalf("钩子已写进还让重写：%q", got)
-	}
 
 	// 钩子在运行：每条命令、每轮都有记录；正在运行的这条命令不算
 	t.Setenv("AGENT_HUB_HOME", t.TempDir())

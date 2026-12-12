@@ -64,9 +64,8 @@ The Codex hooks are not registered by the plugin. They go into your user hooks f
 
 Set up the hooks once after installing:
 
-1. In a Codex session, run the `agent-hub:setup` skill (or ask the agent to). On Codex it first runs `agent-hub codex-hooks`, which adds the agent-hub hooks to `~/.codex/hooks.json` and keeps any hooks you already have there. The agent runs it; you don't need to.
-2. Trust the hooks once. This is a Codex requirement, and agent-hub doesn't work around it. In a terminal, run `codex`, type `/hooks` and trust the agent-hub hooks (if PowerShell blocks scripts, run `codex.cmd`). You don't need to add a project. Trust applies machine-wide, so the hooks also run in desktop chats without a project. You do this once per machine; plugin updates don't ask for it again.
-3. If the Codex desktop app was running, quit it completely and reopen it. Threads that were already open don't pick up new hooks.
+1. In a Codex session, run the `agent-hub:setup` skill (or ask the agent to). On Codex it first runs `agent-hub codex-hooks`. The agent runs it; you don't need to. The command adds the agent-hub hooks to `~/.codex/hooks.json` and keeps any hooks you already have there. Then it trusts the six agent-hub hooks for you: it starts a separate `codex app-server`, the same interface that Codex's `/hooks` screen uses, and marks only those six as trusted. It doesn't change the trust of your other hooks. This step confirms Codex's hook trust on your behalf. If you don't want that, you can revoke the trust in `/hooks` (run `codex` in a terminal and type `/hooks`). Trust applies machine-wide, so the hooks also run in desktop chats without a project. It happens once per machine; plugin updates don't need it again. The command needs `codex` on your `PATH`. If it isn't there, the command says so, and you trust the hooks once yourself in `/hooks` (if PowerShell blocks scripts, run `codex.cmd`).
+2. If the Codex desktop app was running, quit it completely and reopen it. Threads that were already open don't pick up new hooks.
 
 ### First run
 
@@ -89,9 +88,9 @@ Before the agent ends a turn, declares something done, pauses, or moves on to no
 
 Updating doesn't touch the Codex hooks or their trust: the hook commands in `~/.codex/hooks.json` stay the same and run the updated program. Reinstalling the plugin doesn't affect them either.
 
-Upgrading from an earlier version whose plugin registered the hooks itself: after the update the old plugin hooks are gone, so set up the hooks once as described under Install (the agent runs `agent-hub codex-hooks`, you trust them once in `/hooks`, then restart the desktop app). Later updates need nothing.
+Upgrading from an earlier version whose plugin registered the hooks itself: after the update the old plugin hooks are gone, so set up the hooks once as described under Install (the agent runs `agent-hub codex-hooks`, which writes and trusts the hooks, then you restart the desktop app). Later updates need nothing.
 
-To confirm that the hooks are running, open a Codex session and have the agent run any agent-hub command, for example `agent-hub tree`. Each hook run records its time and result in `~/.agent-hub/sessions/<session>.hook.<event>.json`. If the session has no hook record, or Codex's own session log shows commands or a new user turn after the last hook run, the command output starts with a line saying the agent-hub hooks are not running and what to do: if the hooks are missing from `~/.codex/hooks.json`, the agent runs `agent-hub codex-hooks`; then you trust them in `/hooks` and restart the desktop app. No such line means the hooks are running.
+To confirm that the hooks are running, open a Codex session and have the agent run any agent-hub command, for example `agent-hub tree`. Each hook run records its time and result in `~/.agent-hub/sessions/<session>.hook.<event>.json`. If the session has no hook record, or Codex's own session log shows commands or a new user turn after the last hook run, the command output starts with a line saying the agent-hub hooks are not running and what to do: the agent runs `agent-hub codex-hooks`, which writes and trusts the hooks, and you restart the desktop app. No such line means the hooks are running.
 
 ## Uninstall
 

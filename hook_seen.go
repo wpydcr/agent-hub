@@ -67,7 +67,7 @@ func lastHook(tid, event string) time.Time {
 // Codex 会话（CODEX_THREAD_ID）里运行的命令调用。钩子在运行时返回空。
 // 两种情形：(a) 本线程从没有钩子记录；(b) 原生 rollout 里有晚于最后记录的已完成命令（PostToolUse 每次工具调用后都跑）
 // 或新一轮的用户消息（UserPromptSubmit 每轮都跑）。正在运行的这条命令还没有 item_completed，不会算进去。
-// 认错的后果：误报让代理请用户信任，用户在 /hooks 看到全是 trusted 就知道报错了，看得见；漏报退回原来的静默。
+// 认错的后果：误报让代理重跑 codex-hooks，它输出钩子都已写入、都已信任，看得见；漏报退回原来的静默。
 // 所以找不到 rollout 时不判 (b)，只数已核实会触发钩子的两类记录：status=completed 的 CommandExecution、一轮里第一条用户亲手输入。
 func hooksDown() string {
 	tid := os.Getenv("CODEX_THREAD_ID")
@@ -94,14 +94,9 @@ func hookTime(t time.Time) string {
 }
 
 func hooksDownText(why string) string {
-	s := "[agent-hub] 钩子没在运行：" + why + "。目标、规则、节点注入和停下复核都送不到本会话。"
 	exe, _ := os.Executable()
-	if _, _, changed, err := codexHooksPlan(exe); err != nil || changed > 0 {
-		s += "agent-hub 的钩子还没写进 Codex 的用户钩子文件（或已过时）：执行代理先运行 `" + shellCall(exe) + " codex-hooks` 写入，不交给用户。"
-	} else {
-		s += "钩子已写进 Codex 的用户钩子文件，多半是还没信任。"
-	}
-	return s + codexTrustAsk + "\n"
+	return "[agent-hub] 钩子没在运行：" + why + "。目标、规则、节点注入和停下复核都送不到本会话。执行代理运行 `" + shellCall(exe) +
+		" codex-hooks`，不交给用户：它把 agent-hub 的钩子写进 Codex 的用户钩子文件，并替用户确认信任。" + codexRestart + "\n"
 }
 
 // 本线程原生 rollout 里晚于给定时刻的已完成命令数、新一轮用户消息数。线程续写的分段文件名是 rollout-<时间>-<线程>_<段>.jsonl。

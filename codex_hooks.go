@@ -1,16 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 )
 
 const codexRoleUsage = `Codex 的 agent-hub 技能由插件提供：使用 agent-hub:setup 审计全局规则，使用 agent-hub:import 接入已开工项目。
@@ -35,7 +38,7 @@ func codexCommand() (string, error) {
 
 // Codex 的钩子写进 CODEX_HOME/hooks.json（用户钩子），插件不注册（A23c1g）。插件钩子的信任含整个插件的内容哈希，
 // 插件一更新就作废、钩子停跑；用户钩子的信任只认钩子定义（隔离实测 npm Codex 0.172：换掉命令指向的程序仍 trusted 并运行）。
-// 命令写程序的完整路径（插件副本里的那份，更新时原地换内容），更新插件只换程序，命令不变，用户只在第一次信任。
+// 命令写程序的完整路径（插件副本里的那份，更新时原地换内容），更新插件只换程序，命令不变，只在第一次信任（codexTrust 替用户写）。
 // 信任按"hooks.json 路径:事件:组序号:处理器序号"记，所以只在末尾追加、原位替换，不挪用户已有的组。
 var codexEvents = []struct{ name, matcher string }{
 	{"SessionStart", ""}, {"SubagentStart", ""}, {"UserPromptSubmit", ""}, {"PostToolUse", ""}, {"Stop", ""},
@@ -114,10 +117,12 @@ func codexHooksPlan(exe string) (path string, b []byte, changed int, err error) 
 	return path, b, changed, err
 }
 
-const codexTrustAsk = "请用户在终端运行 codex（PowerShell 禁止脚本时用 codex.cmd），输入 /hooks，信任 agent-hub 的钩子。只需这一次：以后更新插件只换程序，钩子命令不变，信任不作废。" +
-	"信任后新开的会话生效；正开着的 Codex 桌面版要完全退出再重开，它已开的线程不读新钩子。\n"
+const codexRestart = "信任后新开的会话生效；正开着的 Codex 桌面版要完全退出再重开，它已开的线程不读新钩子。\n"
 
-// agent-hub codex-hooks：把 Codex 钩子写进用户钩子文件。不写信任，信任由用户在 Codex 里确认。
+// 替用户写信任失败时的退路。
+const codexTrustManual = "请用户在终端运行 codex（PowerShell 禁止脚本时用 codex.cmd），输入 /hooks，信任 agent-hub 的钩子。" + codexRestart
+
+// agent-hub codex-hooks：把 Codex 钩子写进用户钩子文件。信任另由 codexTrust 写。
 func codexHooks(exe string, out io.Writer) error {
 	path, b, changed, err := codexHooksPlan(exe)
 	if err != nil {
@@ -131,8 +136,150 @@ func codexHooks(exe string, out io.Writer) error {
 	if err = writeFile(path, b); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "已把 agent-hub 的 %d 个 Codex 钩子写进 %s，命令指向 %s。\n%s", changed, path, exe, codexTrustAsk)
+	_, err = fmt.Fprintf(out, "已把 agent-hub 的 %d 个 Codex 钩子写进 %s，命令指向 %s。\n", changed, path, exe)
 	return err
+}
+
+type codexHookInfo struct{ Key, Source, EventName, StatusMessage, CurrentHash, TrustStatus string }
+
+func ownCodexHook(h codexHookInfo) bool {
+	return h.Source == "user" && slices.ContainsFunc(codexEvents, func(e struct{ name, matcher string }) bool { return h.StatusMessage == "agent-hub: "+e.name })
+}
+
+// 替用户确认 agent-hub 的 Codex 钩子的信任：用户 12-11 对"要不要把由 Agent 替你写信任做成标准做法"打字"允许，写进做法"（A23c1g）。
+// 做法同 Codex 的 /hooks：独立 app-server 的 hooks/list 取 currentHash，config/batchWrite 写 hooks.state.<key>.trusted_hash。
+// 只写 source=user、statusMessage 是 "agent-hub: <事件>" 的钩子，不碰用户别的钩子。
+func codexTrust(out io.Writer) error {
+	call, stop, err := codexAppServer()
+	if err != nil {
+		return err
+	}
+	defer stop()
+	hooks, err := codexHookList(call)
+	if err != nil {
+		return err
+	}
+	var edits []any
+	for _, h := range hooks {
+		if ownCodexHook(h) && h.TrustStatus != "trusted" {
+			key, _ := json.Marshal(h.Key)
+			edits = append(edits, map[string]any{"keyPath": "hooks.state." + string(key), "mergeStrategy": "upsert", "value": map[string]string{"trusted_hash": h.CurrentHash}})
+		}
+	}
+	if len(edits) > 0 {
+		if err = call("config/batchWrite", map[string]any{"edits": edits}, nil); err != nil {
+			return err
+		}
+	}
+	if hooks, err = codexHookList(call); err != nil {
+		return err
+	}
+	n := 0
+	for _, h := range hooks {
+		if ownCodexHook(h) {
+			if h.TrustStatus != "trusted" {
+				return fmt.Errorf("钩子 %s 写信任后仍是 %s", h.Key, h.TrustStatus)
+			}
+			n++
+		}
+	}
+	if n != len(codexEvents) {
+		return fmt.Errorf("Codex 只列出 %d 个 agent-hub 钩子，应为 %d", n, len(codexEvents))
+	}
+	_, err = fmt.Fprintf(out, "已替用户确认 agent-hub 的 %d 个 Codex 钩子的信任（本次新写 %d 个），用户不用在 /hooks 里操作；不想要时可在 /hooks 里取消。"+
+		"只需这一次：以后更新插件只换程序，钩子命令不变，信任不作废。%s", n, len(edits), codexRestart)
+	return err
+}
+
+func codexHookList(call func(string, any, any) error) ([]codexHookInfo, error) {
+	cwd, _ := os.Getwd()
+	var r struct {
+		Data []struct{ Hooks []codexHookInfo }
+	}
+	if err := call("hooks/list", map[string]any{"cwds": []string{cwd}}, &r); err != nil {
+		return nil, err
+	}
+	var hooks []codexHookInfo
+	for _, d := range r.Data {
+		hooks = append(hooks, d.Hooks...)
+	}
+	return hooks, nil
+}
+
+// 起独立的 codex app-server（stdio JSON-RPC，环境变量同本进程，CODEX_HOME 一致），不连运行中的桌面。
+func codexAppServer() (call func(method string, params, result any) error, stop func(), err error) {
+	bin, err := exec.LookPath("codex")
+	if err != nil {
+		return nil, nil, fmt.Errorf("PATH 上找不到 codex：%w", err)
+	}
+	cmd := exec.Command(bin, "app-server")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		return nil, nil, err
+	}
+	lines := make(chan []byte, 64)
+	go func() {
+		sc := bufio.NewScanner(pipe)
+		sc.Buffer(nil, 64<<20)
+		for sc.Scan() {
+			lines <- bytes.Clone(sc.Bytes())
+		}
+		close(lines)
+	}()
+	id := 0
+	call = func(method string, params, result any) error {
+		id++
+		b, _ := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
+		if _, err := in.Write(append(b, '\n')); err != nil {
+			return err
+		}
+		timeout := time.After(30 * time.Second) // 自定，无出处：隔离实测每次调用都在 1 秒内回应
+		for {
+			select {
+			case line, ok := <-lines:
+				if !ok {
+					return fmt.Errorf("codex app-server 在回应 %s 前退出", method)
+				}
+				var m struct {
+					ID     int
+					Method string
+					Result json.RawMessage
+					Error  any
+				}
+				if json.Unmarshal(line, &m) != nil || m.ID != id || m.Method != "" {
+					continue
+				}
+				if m.Error != nil {
+					return fmt.Errorf("codex app-server %s：%v", method, m.Error)
+				}
+				if result == nil {
+					return nil
+				}
+				return json.Unmarshal(m.Result, result)
+			case <-timeout:
+				return fmt.Errorf("codex app-server 30 秒没有回应 %s", method)
+			}
+		}
+	}
+	stop = func() {
+		in.Close()
+		t := time.AfterFunc(5*time.Second, func() { cmd.Process.Kill() })
+		cmd.Wait()
+		t.Stop()
+	}
+	if err = call("initialize", map[string]any{"clientInfo": map[string]string{"name": "agent-hub", "version": "0"}}, nil); err != nil {
+		stop()
+		return nil, nil, err
+	}
+	in.Write([]byte(`{"method":"initialized"}` + "\n"))
+	return call, stop, nil
 }
 
 // Codex 有独立事件和原生回合状态。不要按 session_id 是否存在猜平台。
