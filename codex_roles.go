@@ -78,31 +78,28 @@ func codexCheckName(base string) string {
 	return base + "__" + strings.ToLower(rand.Text())
 }
 
+// 名字以角色名开头就认，后接什么都行（A21a11）：Codex 同一路径只能派一次，执行会话会自己改名。另一台电脑派出
+// agent_hub_mounter__health_probe、agent_hub_checker_float_output_actual 等，原规则只认正名和 26 位随机后缀的核查名，
+// 它们被当成普通子代理，拿到执行用法，mounter 改了节点摘要。中途、停下核查前缀更长，排在 checker 前面先比。
+// 独立实例仍由 codexCheckName 每次生成新后缀；SubagentStart 只在新派时触发，认名不影响是否复用。
+// ponytail: 前缀匹配，agent_hub_checker_stopgap 这类名字会认成停下复核；出现再按词界切。
+var codexRoles = []struct{ prefix, role, mode string }{
+	{"agent_hub_checker_mid", "checker", "中途复查"},
+	{"agent_hub_checker_stop", "checker", "停下复核"},
+	{"agent_hub_mounter", "mounter", ""},
+	{"agent_hub_checker", "checker", ""},
+	{"agent_hub_curator", "curator", ""},
+	{"agent_hub_reviewer", "reviewer", ""},
+}
+
 func codexRole(agentPath string) (role, mode string) {
-	name, token, fresh := strings.Cut(path.Base(agentPath), "__")
-	if fresh {
-		if len(token) < 26 || strings.IndexFunc(token, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '2' && r <= '7') }) >= 0 {
-			return "", ""
+	name := path.Base(agentPath)
+	for _, r := range codexRoles {
+		if strings.HasPrefix(name, r.prefix) {
+			return r.role, r.mode
 		}
-		switch name {
-		case "agent_hub_checker_mid":
-			return "checker", "中途复查"
-		case "agent_hub_checker_stop":
-			return "checker", "停下复核"
-		}
-		return "", ""
 	}
-	switch name {
-	case "agent_hub_mounter":
-		role = "mounter"
-	case "agent_hub_checker":
-		role = "checker"
-	case "agent_hub_curator":
-		role = "curator"
-	case "agent_hub_reviewer":
-		role = "reviewer"
-	}
-	return role, mode
+	return "", ""
 }
 
 func codexChildRoleText(identity codexIdentity, transcript, repo string) (string, error) {

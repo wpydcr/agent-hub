@@ -17,11 +17,11 @@ import (
 )
 
 const codexRoleUsage = `Codex 的 agent-hub 技能由插件提供：使用 agent-hub:setup 审计全局规则，使用 agent-hub:import 接入已开工项目。
-工作角色用 spawn_agent 派独立子代理。挂载、检查、梳理、审核分别用 task_name：agent_hub_mounter、agent_hub_checker、agent_hub_curator、agent_hub_reviewer。中途、停下复核用本次提醒或 review 生成的独立 task_name，fork_turns 为 none，每次新建。SubagentStart 会直接送达同源角色原文；中途、停下复核另附父材料的文件路径。普通任务名不绑定角色。没有子代理工具时，报告该角色未执行。
+工作角色用 spawn_agent 派独立子代理。挂载、检查、梳理、审核分别用 task_name：agent_hub_mounter、agent_hub_checker、agent_hub_curator、agent_hub_reviewer，要区分同名时在后面加 __<后缀>。中途、停下复核用本次提醒或 review 生成的独立 task_name，fork_turns 为 none，每次新建。SubagentStart 会直接送达同源角色原文；中途、停下复核另附父材料的文件路径。普通任务名不绑定角色。没有子代理工具时，报告该角色未执行。
 
 `
 
-const codexGoalUsage = `[agent-hub 原生 Goal] 仅实际执行节点的会话接入。用户或系统/开发者指令已明确要求原生 Goal 时，先按本次委托确定节点，读其输入的目的和完成标准，再调用 get_goal。已有属于本次委托的 unfinished Goal 就沿用，相关子步骤不替换它；其他委托的 unfinished Goal 不覆盖。没有 Goal 或旧 Goal 已 complete 时，调用 create_goal，objective 写当前完整授权委托要得到的结果及节点路径；不得缩小原委托。不要从全项目进行中节点批量创建 Goal。没有明确要求时不擅自创建。仅在用户明确指定时设置 token_budget。
+const codexGoalUsage = `[agent-hub 原生 Goal] 仅实际执行节点的会话接入。用户或系统/开发者指令已明确要求原生 Goal 时，先按本次委托确定节点，读其输入的目的和完成标准，再调用 get_goal。已有属于本次委托的 unfinished Goal 就沿用，相关子步骤不替换它；其他委托的 unfinished Goal 不覆盖。没有 Goal 或旧 Goal 已 complete 时，调用 create_goal。objective 只写用户要的结果，引用户原话，加节点路径；不得缩小原委托。不写代理自定的门槛、时长、做法，完成标准里标"自定"的也不写：它们写进节点 README，标"自定"。原因：Goal 建后代理改不了 objective（create_goal 遇未完成的 Goal 报错，update_goal 只改状态），只有用户能用 /goal edit 改；自定的写进去，就锁住它一轮轮续跑。不要从全项目进行中节点批量创建 Goal。没有明确要求时不擅自创建。仅在用户明确指定时设置 token_budget。
 Goal 维持执行，不证明完成。核心结果已按原条件达到并经独立 checker 核验后，才用 update_goal 标 complete；不能用核验 bug 存在、测试通过或节点状态替代结果。先报告已有子结果，继续未完成核心工作。真实阻塞仍须遵守原生连续三回合且不能自行推进的规则。用户主动暂停遵守原生规则。没有这些工具的会话保持现有工作方式，不声称 Goal 已开启。本程序不代调 Goal 工具。
 
 `
@@ -331,21 +331,34 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 	switch event {
 	case "SessionStart", "SubagentStart":
 		var text strings.Builder
-		if event == "SessionStart" {
-			if role, _ := codexRole(identity.AgentPath); role == "" {
-				if identity.ID == "" {
-					text.WriteString(reviewReminder("codex", currentID, input.Transcript))
-				}
-				text.WriteString(codexGoalStart)
+		role, _ := codexRole(identity.AgentPath)
+		if event == "SessionStart" && role == "" {
+			if identity.ID == "" {
+				text.WriteString(reviewReminder("codex", currentID, input.Transcript))
 			}
+			text.WriteString(codexGoalStart)
 		}
 		if event == "SubagentStart" {
-			role, err := codexChildRole(identity, input.Transcript)
+			s, err := codexChildRole(identity, input.Transcript)
 			if err != nil {
 				codexHookError(event, input.SessionID, input.AgentID, input.Transcript, err)
 				return err
 			}
-			text.WriteString(role)
+			text.WriteString(s)
+		}
+		if role != "" {
+			// 专职角色只拿判断要用的项目内容；执行用法（new/set 步骤）、角色派法、原生 Goal 和 setup 提示是给执行代理的，
+			// 另一台电脑的 mounter 拿到后改了主会话在用节点的摘要（A21a11）。
+			// 未关联时照旧只给状态和入口，角色据此知道没有项目记录。
+			if rootErr != nil {
+				err = unassociated(raw, &text, true)
+			} else {
+				err = roleInject(root, root != dir, &text)
+			}
+			if err != nil {
+				return err
+			}
+			return context(text.String())
 		}
 		text.WriteString(codexRoleUsage)
 		if rootErr != nil {

@@ -106,3 +106,16 @@ func TestNativeGoalStartupAndRoleBoundaries(t *testing.T) {
 		t.Fatal("Claude启动被当成Codex原生Goal接入")
 	}
 }
+
+// A21b2f1：原生 Goal 建后代理改不了 objective（create_goal 遇未完成 Goal 报错，update_goal 只改状态），
+// 所以建时只写用户原话要的结果，代理自定的门槛、时长、做法留在节点 README。开工输出和启动注入用同一段用法。
+func TestNativeGoalObjectiveKeepsOnlyUserResult(t *testing.T) {
+	for _, want := range []string{"引用户原话", "不写代理自定的门槛、时长、做法", "标\"自定\"", "update_goal 只改状态"} {
+		if !strings.Contains(codexGoalUsage, want) {
+			t.Errorf("Goal 用法缺 %q：%s", want, codexGoalUsage)
+		}
+	}
+	if strings.Contains(codexGoalUsage, "objective 写当前完整授权委托要得到的结果") {
+		t.Error("仍按旧写法让代理把委托结果（含自定门槛）整段写进 objective")
+	}
+}

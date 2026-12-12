@@ -52,7 +52,7 @@ func TestCodexReflectionUsesFreshNativeInstances(t *testing.T) {
 	os.WriteFile(tr, []byte(codexCorrection+"\n"), 0600)
 	seen := map[string]bool{}
 	for range 2 {
-		os.WriteFile(filepath.Join(dir, "fresh-mid.reflect"), []byte(now().Add(-reflectEvery - time.Minute).Format(time.RFC3339)), 0600)
+		os.WriteFile(filepath.Join(dir, "fresh-mid.reflect"), []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)), 0600)
 		name := reviewTask(t, codexReflection("fresh-mid", tr))
 		if seen[name] || !strings.HasPrefix(name, "agent_hub_checker_mid__") {
 			t.Fatal("中途核查复用了旧路径：", name)
@@ -74,10 +74,8 @@ func TestCodexFreshCheckNamesHaveExactGrammar(t *testing.T) {
 			t.Fatal(name)
 		}
 	}
-	for _, name := range []string{
-		"agent_hub_checker_stop__short", "agent_hub_checker_mid__" + strings.Repeat("0", 26),
-		"agent_hub_checker_stop_report", "ordinary__" + token, "agent_hub_mounter__" + token,
-	} {
+	// 以角色名开头的名字都认出（A21a11），见 TestCodexSuffixedRoleNames。
+	for _, name := range []string{"ordinary__" + token} {
 		if role, _ := codexRole("/root/" + name); role != "" {
 			t.Fatal("普通或格式错误的任务被绑定角色：", name)
 		}

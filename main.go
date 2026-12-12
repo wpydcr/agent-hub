@@ -859,6 +859,21 @@ func inject(root string, rules, claude bool, out io.Writer) error {
 		usage = strings.Replace(usage, "Bash 与 PowerShell 的 PATH", "Bash 的 PATH", 1)
 	}
 	io.WriteString(out, usage)
+	return projectSections(root, rules, out)
+}
+
+// Codex 专职角色的项目内容（A21a11）：项目根、命令入口（curator 要 tree、new、set，reviewer 要 setup-state）、目标、树，子目录时加项目规则。
+func roleInject(root string, rules bool, out io.Writer) error {
+	command, err := codexCommand()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "\n# agent-hub 项目\n项目根：%s。项目记录在 .agent/ 里。%s\n", root, command)
+	return projectSections(root, rules, out)
+}
+
+// 注入里的目标、树，rules 为真时加项目规则。
+func projectSections(root string, rules bool, out io.Writer) error {
 	section := func(name string) {
 		b, _ := os.ReadFile(filepath.Join(root, name))
 		fmt.Fprintf(out, "\n%s\n", strings.TrimSpace(string(b)))

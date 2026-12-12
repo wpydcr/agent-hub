@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -98,7 +101,7 @@ func TestCodexChildReservedRoles(t *testing.T) {
 }
 
 func TestCodexChildOrdinaryNamesDoNotBindRole(t *testing.T) {
-	for _, name := range []string{"runtime_child", "checker", "curator", "checker_mid", "agent_hub_checker_copy", "agent_hub_checker_mid", "agent_hub_checker_stop"} {
+	for _, name := range []string{"runtime_child", "checker", "curator", "checker_mid", "my_agent_hub_checker"} {
 		got, err := codexChildRoleAt(codexRoleTranscript(t, name), codexChildID, codexParentID, t.TempDir())
 		if err != nil || got != codexGoalStart {
 			t.Fatalf("普通名称 %s 不绑定角色，也不另给复核入口：%q，%v", name, got, err)
@@ -142,5 +145,83 @@ func TestCodexChildWithoutTranscript(t *testing.T) {
 	got, err := codexChildRoleAt("", codexChildID, codexParentID, t.TempDir())
 	if err == nil || got != "" {
 		t.Fatalf("未提供原生记录时应显式报错，不能猜测子代理身份：%q，%v", got, err)
+	}
+}
+
+// A21a11：执行会话给专职子代理改名（Codex 同一路径只能派一次，再派报 already exists）。另一台电脑小米会话 41 个开工检查里，
+// 25 个带 "__" 非 base32 后缀，15 个直接在名字后接词，只有 1 个用正名。名字以四个角色名开头就认；
+// 中途、停下核查先比（前缀更长），不论后缀是否合规都认成各自模式，不落进 checker 变成没有模式。名字取自那台电脑的 agent_path。
+func TestCodexSuffixedRoleNames(t *testing.T) {
+	for name, want := range map[string][2]string{
+		"agent_hub_mounter__health_probe":                    {"mounter", ""},
+		"agent_hub_checker__a2e1_input":                      {"checker", ""},
+		"agent_hub_checker__recovery_20261212":               {"checker", ""},
+		"agent_hub_curator__A2e1":                            {"curator", ""},
+		"agent_hub_reviewer__candidates_2":                   {"reviewer", ""},
+		"agent_hub_checker_float_output_actual":              {"checker", ""},
+		"agent_hub_checker_owner_api_input_v1":               {"checker", ""},
+		"agent_hub_mounter_probe":                            {"mounter", ""},
+		"agent_hub_checker_mid__7k5gdn7fv6mcg2nboeqc4rtfu4":  {"checker", "中途复查"},
+		"agent_hub_checker_stop__m6zytqouhwwp2job3idbqslkd5": {"checker", "停下复核"},
+		"agent_hub_checker_mid__probe":                       {"checker", "中途复查"},
+		"agent_hub_checker_stop__short":                      {"checker", "停下复核"},
+		"agent_hub_checker_mid":                              {"checker", "中途复查"},
+		"agent_hub_checker_stop_report":                      {"checker", "停下复核"},
+		"ordinary__health_probe":                             {"", ""},
+		"runtime_child":                                      {"", ""},
+		"my_agent_hub_checker":                               {"", ""},
+	} {
+		if role, mode := codexRole("/root/" + name); role != want[0] || mode != want[1] {
+			t.Errorf("%s：得到 %q %q，想要 %q %q", name, role, mode, want[0], want[1])
+		}
+	}
+}
+
+// A21a11：专职角色的 SubagentStart 只给角色原文和项目内容（目标、树、命令入口），
+// 不给执行用法（new/set 步骤）、角色派法和原生 Goal；普通子代理照旧。走真实进程，角色原文按 exe 所在仓库读。
+func TestCodexRoleStartHasNoExecutorUsage(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	t.Setenv("AGENT_HUB_HOME", filepath.Join(home, "hub"))
+	mustRun(t, root, "init")
+	os.WriteFile(filepath.Join(root, ".agent", "goal.md"), []byte("# 目标\n\nGOAL-A21a11\n"), 0o666)
+	mustRun(t, root, "new", "-", "保存结果")
+	mustRun(t, root, "set", "A", "--status", "进行中")
+	repo, _ := os.Getwd()
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "bin", filepath.Base(os.Args[0]))
+	os.MkdirAll(filepath.Dir(exe), 0o777)
+	b, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(exe, b, 0o777)
+	os.CopyFS(filepath.Join(dir, "agents"), os.DirFS(filepath.Join(repo, "agents")))
+	roles := map[string]string{"agent_hub_mounter__health_probe": "mounter", "agent_hub_checker_float_output_actual": "checker", "runtime_child": ""}
+	usage := []string{"agent-hub new <上级编号>", "agent-hub set <编号>", "[agent-hub 原生 Goal]", "工作角色用 spawn_agent"}
+	for name, role := range roles {
+		raw, _ := json.Marshal(map[string]any{"cwd": root, "session_id": codexParentID, "agent_id": codexChildID, "turn_id": "t", "hook_event_name": "SubagentStart", "transcript_path": codexRoleTranscript(t, name)})
+		cmd := exec.Command(exe, "hook", "codex", "SubagentStart")
+		cmd.Env = append(os.Environ(), "AGENT_HUB_AS_MAIN=1")
+		cmd.Stdin = bytes.NewReader(raw)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v: %s", name, err, out)
+		}
+		var result map[string]any
+		json.Unmarshal(out, &result)
+		got := nativeContext(result)
+		if !strings.Contains(got, "GOAL-A21a11") || !strings.Contains(got, "A [进行中]") || !strings.Contains(got, exe) {
+			t.Errorf("%s 缺目标、树或命令入口：%s", name, got)
+		}
+		for _, u := range usage {
+			if strings.Contains(got, u) != (name == "runtime_child") {
+				t.Errorf("%s：含 %q 为 %t", name, u, strings.Contains(got, u))
+			}
+		}
+		if role != "" && !strings.Contains(got, readFile(t, filepath.Join(repo, "agents", role+".md"))) {
+			t.Errorf("%s：没送达 %s.md 原文", name, role)
+		}
 	}
 }
