@@ -578,7 +578,7 @@ func codexSuccessor(root, sid string) bool {
 
 // Codex 子会话的 UserPromptSubmit、PostToolUse、Stop（A20e）：登记到现在协调它的会话（开它的会话沿接任链走到底）。
 // 每次都算目标：在目标名下就不动；不在就从别的登记里删掉再加进目标（交接后才登记的、旧版登错的都自己搬过去）。
-// 接任者是主会话，不登记，并从所有登记里删掉。
+// 接任者是主会话，不登记，并从现登记处删掉（一个会话只登记在一处）。
 // 子会话启动时开它的会话还没写进 rollout，所以不在 SessionStart 登记。取不到开它的会话就不登记、不报错，下一次钩子再试。
 func codexRegisterChild(raw []byte, cwd string) {
 	var in struct {
