@@ -115,6 +115,10 @@ func TestNativeGoalObjectiveKeepsOnlyUserResult(t *testing.T) {
 			t.Errorf("Goal 用法缺 %q：%s", want, codexGoalUsage)
 		}
 	}
+	// 小米会话：代理从自己写的完成标准出发，把"自定先取30分钟"抄进了 objective。
+	if strings.Contains(codexGoalUsage, "目的和完成标准") || !strings.Contains(codexGoalUsage, "对不上的不写") {
+		t.Error("Goal 用法仍让代理从完成标准出发，或没要求每句对得上用户原话")
+	}
 	if strings.Contains(codexGoalUsage, "objective 写当前完整授权委托要得到的结果") {
 		t.Error("仍按旧写法让代理把委托结果（含自定门槛）整段写进 objective")
 	}
