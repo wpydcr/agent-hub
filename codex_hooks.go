@@ -615,7 +615,7 @@ func codexRegisterChild(raw []byte, cwd string) {
 	}
 }
 
-// Codex 主会话每条消息提醒（A20e）：它登记着的、没归档的子会话，和最近活动时间（rollout 文件修改时间，不读 Codex 的数据库）。
+// Codex 主会话每条消息提醒（A20e）：它登记着的、没归档的子会话，和最近活动时间（本程序钩子记录里最晚的时间，不读 Codex 的数据库）。
 func childrenText(sid string) string {
 	if !sessRE.MatchString(sid) {
 		return ""
@@ -625,15 +625,17 @@ func childrenText(sid string) string {
 		if codexArchived(r.Session) {
 			continue
 		}
+		// 取本程序钩子记录里的时间，不取 rollout 修改时间：Windows 上 Codex 一直开着 rollout 追加写，
+		// 修改时间停在创建时（那台电脑 12-12：4 个在跑的子会话都显示两个多小时前）。
 		var last time.Time
-		for _, f := range codexRollouts(r.Session) {
-			if st, err := os.Stat(f); err == nil && st.ModTime().After(last) {
-				last = st.ModTime()
+		for _, e := range codexEvents {
+			if t := lastHook(r.Session, e.name); t.After(last) {
+				last = t
 			}
 		}
-		when := "找不到 rollout"
+		when := "钩子没运行过"
 		if !last.IsZero() {
-			when = last.Local().Format(timeFmt)
+			when = last.UTC().Format(timeFmt) + "Z"
 		}
 		fmt.Fprintf(&b, "- %s，最近活动 %s", r.Session, when)
 		if r.Root != "" {
