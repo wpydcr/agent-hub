@@ -394,3 +394,119 @@ func TestHandoff(t *testing.T) {
 		t.Error("出错时仍改了 README")
 	}
 }
+
+// A21a5c1：执行会话判了重开、没有开新会话的授权时，跑 handoff <节点> -；开它的主线程下一次调工具就收到替它重开的提醒。
+// Goal 暂停用替身（真实 app-server 上 goal/set 在 TestHandoff 测）。去掉送达、去掉清除、去掉送后删、去掉项目根，相应断言变红。
+func TestHandoffPendingNotifiesParent(t *testing.T) {
+	base := time.Date(2026, 12, 12, 19, 0, 0, 0, time.Local)
+	at := func(d time.Duration) { now = func() time.Time { return base.Add(d) } }
+	at(0)
+	defer func() { now = time.Now }()
+	home := t.TempDir()
+	for _, key := range []string{"HOME", "USERPROFILE", "AGENT_HUB_HOME", "CODEX_HOME"} {
+		t.Setenv(key, filepath.Join(home, key))
+		os.MkdirAll(filepath.Join(home, key), 0o777)
+	}
+	var paused []string
+	realPause := codexPause
+	codexPause = func(thread string, out io.Writer) error { paused = append(paused, thread); return nil }
+	defer func() { codexPause = realPause }()
+
+	const parent, child, child2, top = "019b0000-0000-7000-8000-0000000000aa", "019b0000-0000-7000-8000-0000000000c1", "019b0000-0000-7000-8000-0000000000c2", "019b0000-0000-7000-8000-0000000000d1"
+	day := filepath.Join(home, "CODEX_HOME", "sessions", "2026", "12", "12")
+	os.MkdirAll(day, 0o777)
+	rollout := func(tid string, delegated bool) {
+		lines := []string{jsonBody(map[string]any{"type": "session_meta", "payload": map[string]any{"id": tid}})}
+		if delegated {
+			lines = append(lines, jsonBody(map[string]any{"type": "response_item", "payload": map[string]any{"type": "function_call_output", "name": "create_thread", "namespace": "codex_app",
+				"output": "<codex_delegation> <source_thread_id>" + parent + "</source_thread_id> <input>做 A</input> </codex_delegation>"}}))
+		}
+		lines = append(lines, codexCLIUser)
+		os.WriteFile(filepath.Join(day, "rollout-2026-12-12T18-00-00-"+tid+".jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+	}
+	rollout(child, true)
+	rollout(child2, true)
+	rollout(top, false)
+
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	mustRun(t, dir, "new", "-", "交接测试")
+	readme := filepath.Join(nodesDir(dir), "A-交接测试", "README.md")
+	state := filepath.Join(home, "AGENT_HUB_HOME", "sessions", parent+".restart.json")
+	tr := filepath.Join(home, "main.jsonl")
+	os.WriteFile(tr, []byte(codexCLIUser+"\n"), 0o600)
+	elsewhere := t.TempDir() // 父会话的工作目录不是项目
+	hook := func(event, sid, cwd string) string {
+		var out bytes.Buffer
+		if err := codexHook(event, strings.NewReader(jsonBody(map[string]string{"cwd": cwd, "session_id": sid, "transcript_path": tr})), cwd, &out); err != nil {
+			t.Fatal(err)
+		}
+		var result map[string]any
+		json.Unmarshal(out.Bytes(), &result)
+		return nativeContext(result)
+	}
+	reminder := "[agent-hub 重开待接手] 你开的会话 " + child + "（节点 A）"
+
+	t.Setenv("CODEX_THREAD_ID", child)
+	mustRun(t, dir, "handoff", "A", "-")
+	out := mustRun(t, dir, "handoff", "A", "-") // 同一会话跑两次只留一条
+	if !strings.Contains(out, "已记给开它的会话 "+parent) || len(paused) != 2 || paused[1] != child {
+		t.Fatalf("没暂停本会话或没记给开它的会话：%v\n%s", paused, out)
+	}
+	if !strings.Contains(readFile(t, readme), "- 2026-12-12T19:00 重开待接手：会话 "+child+" 前提已错\n") {
+		t.Errorf("README 没记待接手：%s", readFile(t, readme))
+	}
+	if n := strings.Count(readFile(t, state), child); n != 1 {
+		t.Fatalf("开它的会话的重开记录应有 1 条，有 %d 条", n)
+	}
+
+	// 项目里没有进行中节点、主线程的工作目录也不是项目：照样送到，只送给开它的会话，-C 指子会话的项目根
+	if got := hook("PostToolUse", "019b0000-0000-7000-8000-0000000000ee", elsewhere); strings.Contains(got, child) {
+		t.Errorf("别的会话收到了提醒：%s", got)
+	}
+	got := hook("PostToolUse", parent, elsewhere)
+	if !strings.Contains(got, reminder) || !strings.Contains(got, "handoff A <新会话id> --thread "+child) || !strings.Contains(got, "不给它发纠正") {
+		t.Fatalf("主线程下一次调工具没收到重开提醒：%s", got)
+	}
+	if !strings.Contains(got, `agent-hub -C "`+dir+`" handoff`) {
+		t.Errorf("提醒里的项目根不是子会话的项目 %s：%s", dir, got)
+	}
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Errorf("送出后没删记录：%v", err)
+	}
+	if got := hook("PostToolUse", parent, elsewhere); strings.Contains(got, child) {
+		t.Errorf("送过一次后仍提醒：%s", got)
+	}
+
+	// 另一份记录：新会话接手、handoff <新> --thread <旧> 后清掉，主线程不再收到
+	t.Setenv("CODEX_THREAD_ID", child2)
+	mustRun(t, dir, "handoff", "A", "-")
+	t.Setenv("CODEX_THREAD_ID", "")
+	mustRun(t, dir, "handoff", "A", "new-thread-9", "--thread", child2)
+	if got := hook("PostToolUse", parent, elsewhere); strings.Contains(got, child2) {
+		t.Errorf("接手后仍提醒：%s", got)
+	}
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Errorf("接手后记录没清：%v", err)
+	}
+
+	// 送一次后记录已删，定期反思也不再提醒
+	hook("SessionStart", parent, dir)
+	mustRun(t, dir, "set", "A", "--status", "进行中")
+	at(time.Minute)
+	hook("PostToolUse", parent, dir) // 反思从这里起算
+	at(2*time.Minute + reflectEvery)
+	if got := hook("PostToolUse", parent, dir); !strings.Contains(got, "定期反思") || strings.Contains(got, child) {
+		t.Errorf("定期反思又送了重开提醒，或反思没到：%s", got)
+	}
+
+	// 顶层会话（rollout 没有 create_thread 委派行）：照样暂停 Goal，退出码 0，不写记录，叫它向用户报告
+	t.Setenv("CODEX_THREAD_ID", top)
+	out = mustRun(t, dir, "handoff", "A", "-")
+	if paused[len(paused)-1] != top || !strings.Contains(out, "没有开它的会话：向用户报告前提已错") {
+		t.Errorf("顶层会话：%v\n%s", paused, out)
+	}
+	if files, _ := filepath.Glob(filepath.Join(home, "AGENT_HUB_HOME", "sessions", "*.restart.json")); len(files) != 0 {
+		t.Errorf("顶层会话写了记录：%v", files)
+	}
+}

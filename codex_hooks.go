@@ -21,7 +21,7 @@ const codexRoleUsage = `Codex 的 agent-hub 技能由插件提供：使用 agent
 
 `
 
-const codexGoalUsage = `[agent-hub 原生 Goal] 仅实际执行节点的会话接入。用户或系统/开发者指令已明确要求原生 Goal 时，先按本次委托确定节点，读其输入里的目的和用户原话（不从完成标准出发：完成标准是代理写的），再调用 get_goal。已有属于本次委托的 unfinished Goal 就沿用，相关子步骤不替换它；其他委托的 unfinished Goal 不覆盖。没有 Goal 或旧 Goal 已 complete 时，调用 create_goal。objective 只写用户要的结果，引用户原话，加节点路径；不得缩小原委托。每一句都要对得上用户原话，对不上的不写。不写代理自定的门槛、时长、做法，完成标准里标"自定"的也不写：它们写进节点 README，标"自定"。原因：Goal 建后代理改不了 objective（create_goal 遇未完成的 Goal 报错，update_goal 只改状态），自定的写进去，就锁住它一轮轮续跑。Goal 或委托的前提已错时，不改 Goal，不发纠正让它续跑：按定期反思"判为重开时"的做法换新会话。你开出的会话报告前提已错，或你发现它的 Goal、委托与用户后来的原话冲突时，同样不给它发纠正：有授权时，新开会话接手，运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id>，然后归档旧会话。不要从全项目进行中节点批量创建 Goal。没有明确要求时不擅自创建。仅在用户明确指定时设置 token_budget。
+const codexGoalUsage = `[agent-hub 原生 Goal] 仅实际执行节点的会话接入。用户或系统/开发者指令已明确要求原生 Goal 时，先按本次委托确定节点，读其输入里的目的和用户原话（不从完成标准出发：完成标准是代理写的），再调用 get_goal。已有属于本次委托的 unfinished Goal 就沿用，相关子步骤不替换它；其他委托的 unfinished Goal 不覆盖。没有 Goal 或旧 Goal 已 complete 时，调用 create_goal。objective 只写用户要的结果，引用户原话，加节点路径；不得缩小原委托。每一句都要对得上用户原话，对不上的不写。不写代理自定的门槛、时长、做法，完成标准里标"自定"的也不写：它们写进节点 README，标"自定"。原因：Goal 建后代理改不了 objective（create_goal 遇未完成的 Goal 报错，update_goal 只改状态），自定的写进去，就锁住它一轮轮续跑。Goal 或委托的前提已错时，不改 Goal，不发纠正让它续跑：按定期反思"判为重开时"的做法换新会话。你开出的会话报告前提已错，或你发现它的 Goal、委托与用户后来的原话冲突时，同样不给它发纠正：有授权时，新开会话接手，运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id>，然后归档旧会话；没有授权时向用户报告。它没有授权、运行了 agent-hub handoff <节点> - 时，你下一次调工具会收到替它重开的提醒。不要从全项目进行中节点批量创建 Goal。没有明确要求时不擅自创建。仅在用户明确指定时设置 token_budget。
 Goal 维持执行，不证明完成。核心结果已按原条件达到并经独立 checker 核验后，才用 update_goal 标 complete；不能用核验 bug 存在、测试通过或节点状态替代结果。先报告已有子结果，继续未完成核心工作。真实阻塞仍须遵守原生连续三回合且不能自行推进的规则。用户主动暂停遵守原生规则。没有这些工具的会话保持现有工作方式，不声称 Goal 已开启。本程序不代调 Goal 工具。
 
 `
@@ -307,6 +307,8 @@ var codexGoal = func(thread string) string {
 // 旧会话里的模型停不了自己的 Goal（续跑指令不让它自己暂停），所以由程序从会话外设 paused。
 // 子代理 shell 里 CODEX_THREAD_ID 是子线程：代跑时用 --thread 指定旧会话。
 // ponytail: 不拦角色子代理误跑（没有文字让它跑，隔离环境也测不了）；先打出 objective，停错看得出。真出现误停再加 thread/read 判 agent_path。
+// next 为 "-"（A21a5c1）：本会话判了重开、没有开新会话的授权。照旧暂停 Goal，节点记"重开待接手"，再给开它的会话记一条，
+// 那边下一次调工具时收到替它重开的提醒（restartNotice）。顶层会话没有开它的会话，只叫它向用户报告。
 func handoff(root, id, next, thread string, out io.Writer) error {
 	if !sessRE.MatchString(thread) {
 		return errors.New("不知道要暂停哪个会话：用 --thread <旧会话id> 指定，或在 Codex 会话里运行（取 CODEX_THREAD_ID）")
@@ -320,27 +322,13 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 	if name == "" {
 		return fmt.Errorf("节点 %s 不存在", id)
 	}
-	call, stop, err := codexAppServer(30 * time.Second) // 自定，无出处：同 codexTrust
-	if err != nil {
+	if err := codexPause(thread, out); err != nil {
 		return err
-	}
-	defer stop()
-	var g struct {
-		Goal *struct{ Objective, Status string }
-	}
-	if err := call("thread/goal/get", map[string]string{"threadId": thread}, &g); err != nil {
-		return err
-	}
-	if g.Goal == nil {
-		fmt.Fprintf(out, "会话 %s 没有原生 Goal，不用暂停。\n", thread)
-	} else {
-		fmt.Fprintf(out, "要暂停的 Goal（会话 %s）：\n状态：%s\n%s\n", thread, g.Goal.Status, g.Goal.Objective)
-		if err := call("thread/goal/set", map[string]any{"threadId": thread, "status": "paused", "origin": "user"}, nil); err != nil {
-			return err
-		}
-		fmt.Fprintln(out, "已暂停。")
 	}
 	line := fmt.Sprintf("- %s 重开：会话 %s 前提已错，交给 %s\n", now().Format(timeFmt), thread, next)
+	if next == "-" {
+		line = fmt.Sprintf("- %s 重开待接手：会话 %s 前提已错\n", now().Format(timeFmt), thread)
+	}
 	err = withLock(root, func() error {
 		p := filepath.Join(nodesDir(root), name, "README.md")
 		b, err := os.ReadFile(p)
@@ -359,10 +347,129 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 		s = s[:start] + strings.TrimRight(s[start:j], "\n") + "\n" + line + s[j:]
 		return os.WriteFile(p, []byte(s), 0o666)
 	})
-	if err == nil {
-		fmt.Fprintf(out, "已在 %s 记下交接。\n", filepath.Join(nodesDir(root), name, "README.md"))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "已在 %s 记下交接。\n", filepath.Join(nodesDir(root), name, "README.md"))
+	parent := codexParentThread(thread)
+	if parent == "" {
+		if next == "-" {
+			fmt.Fprintln(out, "没有开它的会话：向用户报告前提已错，给出新会话第一条消息的原文。")
+		}
+		return nil
+	}
+	// 先删同一会话的旧记录（新会话已接手，或同一会话又跑了一次 handoff -），待接手时再记一条
+	err = editRestart(parent, func(rs []restartRecord) []restartRecord {
+		rs = slices.DeleteFunc(rs, func(r restartRecord) bool { return r.Session == thread })
+		if next == "-" {
+			rs = append(rs, restartRecord{Session: thread, Node: idOf(name), Root: root})
+		}
+		return rs
+	})
+	if err == nil && next == "-" {
+		fmt.Fprintf(out, "已记给开它的会话 %s：它下一次调工具时收到提醒，替本会话开新会话接手。向用户报告前提已错，给出新会话第一条消息的原文。\n", parent)
 	}
 	return err
+}
+
+// 暂停 thread 的原生 Goal：起独立 app-server，先打出 objective 再设 paused（origin=user）。测试替身换掉它。
+var codexPause = func(thread string, out io.Writer) error {
+	call, stop, err := codexAppServer(30 * time.Second) // 自定，无出处：同 codexTrust
+	if err != nil {
+		return err
+	}
+	defer stop()
+	var g struct {
+		Goal *struct{ Objective, Status string }
+	}
+	if err := call("thread/goal/get", map[string]string{"threadId": thread}, &g); err != nil {
+		return err
+	}
+	if g.Goal == nil {
+		fmt.Fprintf(out, "会话 %s 没有原生 Goal，不用暂停。\n", thread)
+		return nil
+	}
+	fmt.Fprintf(out, "要暂停的 Goal（会话 %s）：\n状态：%s\n%s\n", thread, g.Goal.Status, g.Goal.Objective)
+	if err := call("thread/goal/set", map[string]any{"threadId": thread, "status": "paused", "origin": "user"}, nil); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "已暂停。")
+	return nil
+}
+
+// 开本线程的会话：rollout 里第一条 create_thread 委派行（function_call_output）的 <source_thread_id>。
+// 顶层会话没有，返回空。行结构只在另一台电脑的真实 rollout 上核过（A21a5c1 已知上限）。
+func codexParentThread(tid string) string {
+	for _, f := range codexRollouts(tid) {
+		fh, err := os.Open(f)
+		if err != nil {
+			continue
+		}
+		r := bufio.NewReaderSize(fh, 1<<20)
+		for {
+			line, err := r.ReadBytes('\n')
+			if bytes.Contains(line, []byte("source_thread_id")) { // 不带尖括号：Go 写的 JSON 把 < 转成 \u003c
+				var e codexRecord
+				var output string
+				if json.Unmarshal(line, &e) == nil && e.Type == "response_item" && e.Payload.Type == "function_call_output" &&
+					e.Payload.Name == "create_thread" && json.Unmarshal(e.Payload.Output, &output) == nil {
+					_, rest, _ := strings.Cut(output, "<source_thread_id>")
+					id, _, _ := strings.Cut(rest, "</source_thread_id>")
+					if id = strings.TrimSpace(id); id != tid && sessRE.MatchString(id) {
+						fh.Close()
+						return id
+					}
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		fh.Close()
+	}
+	return ""
+}
+
+// 程序自己的状态（~/.agent-hub/sessions/<开它的会话>.restart.json），不写进人读的文件。
+type restartRecord struct{ Session, Node, Root string }
+
+// 改 sid 的重开记录，改完为空就删文件。
+// ponytail: 不加锁，父会话的钩子和子会话的 handoff 同一刻读写时可能丢一条；真出现再加文件锁
+func editRestart(sid string, f func([]restartRecord) []restartRecord) error {
+	p := filepath.Join(hubHome(), "sessions", sid+".restart.json")
+	var rs []restartRecord
+	if b, err := os.ReadFile(p); err == nil {
+		json.Unmarshal(b, &rs) // 坏了当没有：最多少送一次提醒
+	}
+	if rs = f(rs); len(rs) == 0 {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o777); err != nil {
+		return err
+	}
+	b, _ := json.Marshal(rs)
+	return writeFile(p, b)
+}
+
+const restartText = "[agent-hub 重开待接手] 你开的会话 %s（节点 %s）判了重开：前提已错，它的 Goal 已暂停。不给它发纠正。有开新会话的授权时：用 create_thread 开新会话，第一条消息用它最后报告里给的原文（用 read_thread 读）；运行 agent-hub -C \"%s\" handoff %s <新会话id> --thread %s；再用 set_thread_archived 归档 %s。没有授权时，向用户报告。\n"
+
+// 主线程 PostToolUse（A21a5c1）：它开的会话跑了 handoff <节点> - 时，送替它重开的提醒。判据是状态文件，不从 read_thread 的文字里匹配词。
+// 每条只送一次，送出即删（审查：重复送防的是假设情形）。
+func restartNotice(sid string) string {
+	if !sessRE.MatchString(sid) {
+		return ""
+	}
+	var b strings.Builder
+	editRestart(sid, func(rs []restartRecord) []restartRecord {
+		for _, r := range rs {
+			fmt.Fprintf(&b, restartText, r.Session, r.Node, r.Root, r.Node, r.Session, r.Session)
+		}
+		return nil
+	})
+	return b.String()
 }
 
 // Codex 有独立事件和原生回合状态。不要按 session_id 是否存在猜平台。
@@ -471,28 +578,29 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		}
 		return context(text.String())
 	case "PostToolUse":
-		if rootErr != nil {
-			return nil
-		}
-		names, err := listNodes(root)
-		if err != nil {
-			return err
-		}
-		for _, name := range names {
-			m, _ := readMeta(filepath.Join(nodesDir(root), name, "README.md"))
-			if m["status"] == "进行中" {
-				s := codexReflection(input.SessionID, input.Transcript)
-				if s != "" { // 只调工具不发消息时，别的会话的新节点也随反思送到（A20b2a）
-					list, _, err := nodeList(root, input.SessionID)
-					if err != nil {
-						return err
+		s := ""
+		if rootErr == nil {
+			names, err := listNodes(root)
+			if err != nil {
+				return err
+			}
+			for _, name := range names {
+				m, _ := readMeta(filepath.Join(nodesDir(root), name, "README.md"))
+				if m["status"] == "进行中" {
+					s = codexReflection(input.SessionID, input.Transcript)
+					if s != "" { // 只调工具不发消息时，别的会话的新节点也随反思送到（A20b2a）
+						list, _, err := nodeList(root, input.SessionID)
+						if err != nil {
+							return err
+						}
+						s += list
 					}
-					s += list
+					break
 				}
-				return context(s)
 			}
 		}
-		return nil
+		// 重开提醒不看本会话关联的项目和进行中节点：记录里带着节点所在的项目根（A21a5c1）
+		return context(restartNotice(input.SessionID) + s)
 	default:
 		return fmt.Errorf("不支持的 Codex 钩子事件：%s", event)
 	}

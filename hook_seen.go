@@ -99,12 +99,17 @@ func hooksDownText(why string) string {
 		" codex-hooks`，不交给用户：它把 agent-hub 的钩子写进 Codex 的用户钩子文件，并替用户确认信任。" + codexRestart + "\n"
 }
 
-// 本线程原生 rollout 里晚于给定时刻的已完成命令数、新一轮用户消息数。线程续写的分段文件名是 rollout-<时间>-<线程>_<段>.jsonl。
-func codexActivity(tid string, afterTool, afterPrompt time.Time) (cmds, turns int) {
+// 本线程的原生 rollout 文件。线程续写的分段文件名是 rollout-<时间>-<线程>_<段>.jsonl。
+func codexRollouts(tid string) []string {
 	dir := filepath.Join(codexHome(), "sessions", "*", "*", "*")
 	files, _ := filepath.Glob(filepath.Join(dir, "rollout-*-"+tid+".jsonl"))
 	more, _ := filepath.Glob(filepath.Join(dir, "rollout-*-"+tid+"_*.jsonl"))
-	for _, f := range append(files, more...) {
+	return append(files, more...)
+}
+
+// 本线程原生 rollout 里晚于给定时刻的已完成命令数、新一轮用户消息数。
+func codexActivity(tid string, afterTool, afterPrompt time.Time) (cmds, turns int) {
+	for _, f := range codexRollouts(tid) {
 		fh, err := os.Open(f)
 		if err != nil {
 			continue
