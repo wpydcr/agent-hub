@@ -308,8 +308,9 @@ var codexGoal = func(thread string) string {
 // 要它先用原生 update_goal 暂停（codexPause）；没有用户消息时它照不照做没样本，不照做时这里报错、看得见。
 // 子代理 shell 里 CODEX_THREAD_ID 是子线程：代跑时用 --thread 指定旧会话。
 // ponytail: 不拦角色子代理误跑（没有文字让它跑，隔离环境也测不了）；先打出 objective，停错看得出。真出现误停再加 thread/read 判 agent_path。
-// next 为 "-"（A21a5c1）：本会话判了重开、没有开新会话的授权。Goal 要已暂停（同上），节点记"重开待接手"，再给开它的会话记一条，
-// 那边下一次调工具时收到替它重开的提醒（restartNotice）。顶层会话没有开它的会话，只叫它向用户报告。
+// next 为 "-"（A21a5c1）：本会话判了重开、没有开新会话的授权。Goal 要已暂停（同上），节点记"重开待接手"，再给协调它的会话记一条，
+// 那边下一次调工具时收到替它重开的提醒（restartNotice）。顶层会话没有协调它的会话，只叫它向用户报告。
+// 协调它的会话：children.json 里登记着它的那个（A20e），没登记退回开它的会话（codexParentThread）。
 func handoff(root, id, next, thread string, out io.Writer) error {
 	if !sessRE.MatchString(thread) {
 		return errors.New("不知道要暂停哪个会话：用 --thread <旧会话id> 指定，或在 Codex 会话里运行（取 CODEX_THREAD_ID）")
@@ -352,7 +353,26 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "已在 %s 记下交接。\n", filepath.Join(nodesDir(root), name, "README.md"))
-	parent := codexParentThread(thread)
+	// 旧会话协调的子会话随交接转给新会话（A20e）
+	if moved := readChildren(thread); sessRE.MatchString(next) && len(moved) > 0 {
+		err := editList(childrenFile(next), func(rs []childRecord) []childRecord {
+			for _, m := range moved {
+				if !hasChild(rs, m.Session) {
+					rs = append(rs, m)
+				}
+			}
+			return rs
+		})
+		if err != nil {
+			return err
+		}
+		os.Remove(childrenFile(thread))
+	}
+	// 收件方是现在协调它的会话（主会话重开过就是接手的新会话），没登记再退回开它的会话
+	parent := coordinatorOf(thread)
+	if parent == "" {
+		parent = codexParentThread(thread)
+	}
 	if parent == "" {
 		if next == "-" {
 			fmt.Fprintln(out, "没有开它的会话：向用户报告前提已错，给出新会话第一条消息的原文。")
@@ -368,7 +388,7 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 		return rs
 	})
 	if err == nil && next == "-" {
-		fmt.Fprintf(out, "已记给开它的会话 %s：它下一次调工具时收到提醒，替本会话开新会话接手。向用户报告前提已错，给出新会话第一条消息的原文。\n", parent)
+		fmt.Fprintf(out, "已记给协调它的会话 %s：它下一次调工具时收到提醒，替本会话开新会话接手。向用户报告前提已错，给出新会话第一条消息的原文。\n", parent)
 	}
 	return err
 }
@@ -439,16 +459,133 @@ func codexParentThread(tid string) string {
 	return ""
 }
 
-// 程序自己的状态（~/.agent-hub/sessions/<开它的会话>.restart.json），不写进人读的文件。
+// 主会话用宿主工具开出的子会话（A20e），看会话记录第 1 行。Claude 是 derived-from 记录；
+// Codex 是 session_meta.thread_source=agent_created_thread，开它的会话这时还没写进 rollout（转达行晚 0.6 秒），另用 codexParentThread 取。
+// 认不出就当顶层会话，行为同改动前。
+func childSession(transcript string) bool {
+	f, err := os.Open(transcript)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	line, _ := bufio.NewReaderSize(f, 1<<20).ReadBytes('\n')
+	var r struct {
+		Type     string
+		Sessions []struct{ Type, Via string }
+		Payload  struct {
+			ThreadSource string `json:"thread_source"`
+		}
+	}
+	if json.Unmarshal(line, &r) != nil {
+		return false
+	}
+	if r.Type == "derived-from" {
+		for _, s := range r.Sessions {
+			if s.Type == "claude_code_session" && s.Via == "launch" {
+				return true
+			}
+		}
+		return false
+	}
+	return r.Type == "session_meta" && r.Payload.ThreadSource == "agent_created_thread"
+}
+
+// 协调会话登记的子会话（A20e）：~/.agent-hub/sessions/<协调会话>.children.json，只归程序管。
+type childRecord struct{ Session, Root string }
+
+func childrenFile(sid string) string { return filepath.Join(hubHome(), "sessions", sid+".children.json") }
+
+func readChildren(sid string) (rs []childRecord) {
+	b, _ := os.ReadFile(childrenFile(sid))
+	json.Unmarshal(b, &rs) // 坏了当没有：最多重登一次
+	return rs
+}
+
+func hasChild(rs []childRecord, sid string) bool {
+	return slices.ContainsFunc(rs, func(r childRecord) bool { return r.Session == sid })
+}
+
+// 现在登记着 child 的协调会话（重开后随 handoff 转到新会话）；没有返回空。
+func coordinatorOf(child string) string {
+	files, _ := filepath.Glob(childrenFile("*"))
+	for _, f := range files {
+		sid := strings.TrimSuffix(filepath.Base(f), ".children.json")
+		if hasChild(readChildren(sid), child) {
+			return sid
+		}
+	}
+	return ""
+}
+
+// Codex 子会话的 UserPromptSubmit、PostToolUse、Stop（A20e）：还没登记，就登记到开它的会话。
+// 子会话启动时开它的会话还没写进 rollout，所以不在 SessionStart 登记。取不到开它的会话就不登记、不报错，下一次钩子再试。
+func codexRegisterChild(raw []byte, cwd string) {
+	var in struct {
+		SessionID  string `json:"session_id"`
+		AgentID    string `json:"agent_id"`
+		Transcript string `json:"transcript_path"`
+	}
+	if json.Unmarshal(raw, &in) != nil || in.AgentID != "" || !sessRE.MatchString(in.SessionID) {
+		return
+	}
+	if !childSession(in.Transcript) || coordinatorOf(in.SessionID) != "" {
+		return
+	}
+	parent := codexParentThread(in.SessionID)
+	if parent == "" {
+		return
+	}
+	root, _, _ := hookRoot(bytes.NewReader(raw), cwd, false) // 未关联时记空
+	editList(childrenFile(parent), func(rs []childRecord) []childRecord {
+		return append(rs, childRecord{in.SessionID, root})
+	})
+}
+
+// Codex 主会话每条消息提醒（A20e）：它登记着的、没归档的子会话，和最近活动时间（rollout 文件修改时间，不读 Codex 的数据库）。
+func childrenText(sid string) string {
+	if !sessRE.MatchString(sid) {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range readChildren(sid) {
+		if codexArchived(r.Session) {
+			continue
+		}
+		var last time.Time
+		for _, f := range codexRollouts(r.Session) {
+			if st, err := os.Stat(f); err == nil && st.ModTime().After(last) {
+				last = st.ModTime()
+			}
+		}
+		when := "找不到 rollout"
+		if !last.IsZero() {
+			when = last.Local().Format(timeFmt)
+		}
+		fmt.Fprintf(&b, "- %s，最近活动 %s", r.Session, when)
+		if r.Root != "" {
+			fmt.Fprintf(&b, "，项目 %s", r.Root)
+		}
+		b.WriteString("\n")
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "你开的子会话（没归档的；进展用 read_thread 读）：\n" + b.String()
+}
+
+// 程序自己的状态（~/.agent-hub/sessions/<协调它的会话>.restart.json），不写进人读的文件。
 type restartRecord struct{ Session, Node, Root string }
 
-// 改 sid 的重开记录，改完为空就删文件。
-// ponytail: 不加锁，父会话的钩子和子会话的 handoff 同一刻读写时可能丢一条；真出现再加文件锁
 func editRestart(sid string, f func([]restartRecord) []restartRecord) error {
-	p := filepath.Join(hubHome(), "sessions", sid+".restart.json")
-	var rs []restartRecord
+	return editList(filepath.Join(hubHome(), "sessions", sid+".restart.json"), f)
+}
+
+// 改程序自己的列表状态文件，改完为空就删文件。
+// ponytail: 不加锁，两个钩子或 handoff 同一刻读写同一文件时可能丢一条；真出现再加文件锁
+func editList[T any](p string, f func([]T) []T) error {
+	var rs []T
 	if b, err := os.ReadFile(p); err == nil {
-		json.Unmarshal(b, &rs) // 坏了当没有：最多少送一次提醒
+		json.Unmarshal(b, &rs) // 坏了当没有：最多少送一次提醒、重登一次
 	}
 	if rs = f(rs); len(rs) == 0 {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -490,6 +627,9 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 	raw, err := io.ReadAll(in)
 	if err != nil {
 		return err
+	}
+	if event == "Stop" || event == "UserPromptSubmit" || event == "PostToolUse" {
+		codexRegisterChild(raw, cwd)
 	}
 	if event == "Stop" {
 		return stopHook("codex", raw, cwd, out)
@@ -646,5 +786,5 @@ func codexReflection(sid, transcript string) string {
 		return fmt.Sprintf("[agent-hub 定期反思] 已过 %d 分钟，但摘要写入失败：%v。先按项目目标复查本轮工作。\n", reflectMins, err)
 	}
 	dispatch := "用 spawn_agent 新建 task_name 为 " + codexCheckName("agent_hub_checker_mid") + "、fork_turns 为 none 的独立子代理做中途复查，不用 followup_task 复用旧核查"
-	return fmt.Sprintf(reflectText, reflectMins, dispatch, codexCheckerPrompt("中途复查", file))
+	return fmt.Sprintf(reflectFor(transcript, false), reflectMins, dispatch, codexCheckerPrompt("中途复查", file))
 }

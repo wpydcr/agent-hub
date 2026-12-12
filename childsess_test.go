@@ -1,0 +1,257 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A20e 子会话测试的公用：隔离的 HOME、AGENT_HUB_HOME、CODEX_HOME，和写 Codex rollout 的办法。
+const (
+	csParent = "019b0000-0000-7000-8000-0000000000a0"
+	csChild  = "019b0000-0000-7000-8000-0000000000c0"
+	csChild2 = "019b0000-0000-7000-8000-0000000000c2"
+	csLate   = "019b0000-0000-7000-8000-0000000000c3" // 子会话，转达行还没写进 rollout
+	csTop    = "019b0000-0000-7000-8000-0000000000d0"
+	csNewTop = "019b0000-0000-7000-8000-0000000000e0"
+)
+
+func csHome(t *testing.T) string {
+	home := t.TempDir()
+	for _, key := range []string{"HOME", "USERPROFILE", "AGENT_HUB_HOME", "CODEX_HOME"} {
+		t.Setenv(key, filepath.Join(home, key))
+		os.MkdirAll(filepath.Join(home, key), 0o777)
+	}
+	t.Setenv("CODEX_THREAD_ID", "")
+	return home
+}
+
+// 结构取自真实记录（A20e 处理流程）：子会话 session_meta.thread_source=agent_created_thread；父会话在第一条 create_thread 转达行。
+func csRollout(t *testing.T, tid string, child bool, parent string) string {
+	day := filepath.Join(os.Getenv("CODEX_HOME"), "sessions", "2026", "12", "12")
+	os.MkdirAll(day, 0o777)
+	meta := map[string]any{"id": tid}
+	if child {
+		meta["thread_source"] = "agent_created_thread"
+	}
+	lines := []string{jsonBody(map[string]any{"type": "session_meta", "payload": meta})}
+	if parent != "" {
+		lines = append(lines, jsonBody(map[string]any{"type": "response_item", "payload": map[string]any{"type": "function_call_output", "name": "create_thread", "namespace": "codex_app",
+			"output": "<codex_delegation> <source_thread_id>" + parent + "</source_thread_id> <input>做 A</input> </codex_delegation>"}}))
+	}
+	lines = append(lines, codexCLIUser)
+	p := filepath.Join(day, "rollout-2026-12-12T18-00-00-"+tid+".jsonl")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func csHook(t *testing.T, event, sid, transcript, cwd string) string {
+	t.Helper()
+	var out bytes.Buffer
+	if err := codexHook(event, strings.NewReader(jsonBody(map[string]string{"cwd": cwd, "session_id": sid, "transcript_path": transcript})), cwd, &out); err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	json.Unmarshal(out.Bytes(), &result)
+	return nativeContext(result)
+}
+
+// 第 2 项：认子会话。去掉 derived-from 分支，Claude 两条断言红；去掉 thread_source 判断（一律 false），Codex 子会话断言红。
+func TestChildSession(t *testing.T) {
+	csHome(t)
+	dir := t.TempDir()
+	write := func(name, first string) string {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, []byte(first+"\n"+codexCLIUser+"\n"), 0o600)
+		return p
+	}
+	// 形状取自本机真实子会话记录第 1 行（46b09218 等，指向 208a6348）
+	claudeChild := write("c.jsonl", `{"type":"derived-from","v":1,"sessionId":"46b09218-aaaa","sessions":[{"type":"claude_code_session","id":"208a6348-bbbb","via":"launch","started":"46b09218-aaaa"}]}`)
+	if !childSession(claudeChild) {
+		t.Error("Claude 子会话没认出")
+	}
+	if childSession(write("u.jsonl", `{"type":"user","message":{"content":"你好"}}`)) {
+		t.Error("Claude 顶层会话认成了子会话")
+	}
+	if !childSession(csRollout(t, csChild, true, "")) {
+		t.Error("Codex 子会话没认出")
+	}
+	if childSession(csRollout(t, csTop, false, "")) {
+		t.Error("Codex 顶层会话认成了子会话")
+	}
+	if childSession(filepath.Join(dir, "没有.jsonl")) {
+		t.Error("读不了的记录认成了子会话")
+	}
+}
+
+// 第 1 项：归档判定。codexArchived 一律返回 false 时，第一条断言红。
+func TestCodexArchived(t *testing.T) {
+	home := csHome(t)
+	csRollout(t, csChild, true, csParent)
+	arch := filepath.Join(home, "CODEX_HOME", "archived_sessions")
+	os.MkdirAll(arch, 0o777)
+	os.WriteFile(filepath.Join(arch, "rollout-2026-12-12T18-00-00-"+csChild2+".jsonl.zst"), []byte{0x28, 0xb5, 0x2f, 0xfd}, 0o600)
+	if !codexArchived(csChild2) {
+		t.Error("archived_sessions 下的 .jsonl.zst 没认成已归档")
+	}
+	if codexArchived(csChild) || codexArchived(csTop) {
+		t.Error("没归档的线程认成了已归档")
+	}
+}
+
+// 第 3、4、5 项：Codex 子会话登记到开它的会话；主会话每条消息提醒列没归档的子会话；handoff 把登记转给新会话，
+// handoff - 的收件方改成现在登记着它的会话。会红的地方：
+// 去掉 codexHook 里的 codexRegisterChild 调用 → "没登记"红；去掉 coordinatorOf 的已登记判断 → "登记了 2 次"红；
+// 去掉 childrenText 的归档过滤 → "归档的子会话仍列出"红；去掉 promptSubmitFor 里的 kids → "主会话提醒没列子会话"红；
+// 去掉 handoff 的转移 → "没转给新会话"红；handoff 收件方不先找 coordinatorOf → "重开记录没给现在协调它的会话"红。
+func TestCodexChildrenRegistry(t *testing.T) {
+	home := csHome(t)
+	realPause := codexPause
+	codexPause = func(string, io.Writer) error { return nil }
+	defer func() { codexPause = realPause }()
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	mustRun(t, dir, "new", "-", "分支")
+	trP := csRollout(t, csParent, false, "")
+	trC := csRollout(t, csChild, true, csParent)
+	trC2 := csRollout(t, csChild2, true, csParent)
+	trLate := csRollout(t, csLate, true, "")
+	trT := csRollout(t, csTop, false, "")
+	for sid, tr := range map[string]string{csParent: trP, csChild: trC, csChild2: trC2, csLate: trLate, csTop: trT} {
+		csHook(t, "SessionStart", sid, tr, dir)
+	}
+
+	// 子会话的三个钩子都触发登记，只记一次；转达行还没写、顶层会话都不登记，也不报错
+	csHook(t, "UserPromptSubmit", csChild, trC, dir)
+	csHook(t, "PostToolUse", csChild, trC, dir)
+	csHook(t, "Stop", csChild, trC, dir)
+	csHook(t, "Stop", csChild2, trC2, dir)
+	csHook(t, "UserPromptSubmit", csLate, trLate, dir)
+	csHook(t, "UserPromptSubmit", csTop, trT, dir)
+	got := readChildren(csParent)
+	n := 0
+	for _, r := range got {
+		if r.Session == csChild {
+			n++
+			if r.Root != dir {
+				t.Errorf("项目根记成了 %q，应是 %q", r.Root, dir)
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatalf("子会话没登记到开它的会话：%+v", got)
+	}
+	if n != 1 {
+		t.Errorf("同一子会话登记了 %d 次", n)
+	}
+	if files, _ := filepath.Glob(childrenFile("*")); len(files) != 1 {
+		t.Errorf("顶层会话或取不到父会话的子会话也写了登记：%v", files)
+	}
+
+	// 主会话每条消息提醒：列没归档的子会话和 rollout 修改时间；归档的不列；没有子会话的会话不加这段
+	when := time.Date(2026, 12, 12, 20, 15, 0, 0, time.Local)
+	os.Chtimes(trC, when, when)
+	arch := filepath.Join(home, "CODEX_HOME", "archived_sessions")
+	os.MkdirAll(arch, 0o777)
+	os.Rename(trC2, filepath.Join(arch, filepath.Base(trC2)+".zst"))
+	p := csHook(t, "UserPromptSubmit", csParent, trP, dir)
+	if !strings.Contains(p, "你开的子会话") || !strings.Contains(p, "- "+csChild+"，最近活动 2026-12-12T20:15，项目 "+dir) {
+		t.Errorf("主会话提醒没列子会话和最近活动时间：%s", p)
+	}
+	if strings.Contains(p, csChild2) {
+		t.Errorf("归档的子会话仍列出：%s", p)
+	}
+	if p := csHook(t, "UserPromptSubmit", csTop, trT, dir); strings.Contains(p, "你开的子会话") {
+		t.Errorf("没有子会话的会话也加了这段：%s", p)
+	}
+
+	// 主会话重开：handoff 把登记转给新会话，删旧文件；子会话的钩子不再登记回旧主会话
+	mustRun(t, dir, "handoff", "A", csNewTop, "--thread", csParent)
+	if _, err := os.Stat(childrenFile(csParent)); !os.IsNotExist(err) {
+		t.Errorf("旧主会话的登记没删：%v", err)
+	}
+	if !hasChild(readChildren(csNewTop), csChild) || !hasChild(readChildren(csNewTop), csChild2) {
+		t.Fatalf("登记没转给新会话：%+v", readChildren(csNewTop))
+	}
+	csHook(t, "PostToolUse", csChild, trC, dir)
+	if _, err := os.Stat(childrenFile(csParent)); !os.IsNotExist(err) {
+		t.Error("转走后子会话又登记回了开它的旧会话")
+	}
+
+	// 子会话判了重开、跑 handoff -：重开记录给现在协调它的新会话，不给已交出去的旧会话
+	t.Setenv("CODEX_THREAD_ID", csChild)
+	out := mustRun(t, dir, "handoff", "A", "-")
+	if !strings.Contains(out, "已记给协调它的会话 "+csNewTop) {
+		t.Errorf("重开记录没给现在协调它的会话：%s", out)
+	}
+	if got := csHook(t, "PostToolUse", csNewTop, trT, dir); !strings.Contains(got, "[agent-hub 重开待接手] 你开的会话 "+csChild) {
+		t.Errorf("新主会话没收到重开提醒：%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(home, "AGENT_HUB_HOME", "sessions", csParent+".restart.json")); !os.IsNotExist(err) {
+		t.Errorf("重开记录写给了旧主会话：%v", err)
+	}
+}
+
+// 第 6 项：判重开的提醒文字按会话层级选。顶层不变；Codex 子会话交给协调它的会话；Claude 子会话在答复里写。
+// 去掉 reflectFor 里的子会话分支（一律返回 reflectText），两个子会话断言红。
+func TestChildReflectText(t *testing.T) {
+	csHome(t)
+	defer func() { now = time.Now }()
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	mustRun(t, dir, "new", "-", "分支")
+	mustRun(t, dir, "set", "A", "--status", "进行中")
+	due := func(sid string) {
+		f := filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", sid+".reflect")
+		os.MkdirAll(filepath.Dir(f), 0o777)
+		os.WriteFile(f, []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)), 0o666)
+	}
+	top := "用宿主开会话的工具新开"
+
+	// Codex
+	for sid, tr := range map[string]string{csChild: csRollout(t, csChild, true, csParent), csTop: csRollout(t, csTop, false, "")} {
+		csHook(t, "SessionStart", sid, tr, dir)
+		due(sid)
+		got := csHook(t, "PostToolUse", sid, tr, dir)
+		if !strings.Contains(got, "定期反思") {
+			t.Fatalf("%s 反思没到：%s", sid, got)
+		}
+		if sid == csTop && !strings.Contains(got, top) {
+			t.Errorf("Codex 顶层会话的重开文字变了：%s", got)
+		}
+		if sid == csChild && (strings.Contains(got, top) || !strings.Contains(got, restartCodexChild)) {
+			t.Errorf("Codex 子会话仍叫它自己开会话：%s", got)
+		}
+	}
+
+	// Claude
+	for sid, first := range map[string]string{
+		"cl-child": `{"type":"derived-from","v":1,"sessionId":"cl-child","sessions":[{"type":"claude_code_session","id":"cl-parent","via":"launch","started":"cl-child"}]}`,
+		"cl-top":   `{"type":"user","timestamp":"2026-12-01T13:00:00Z","message":{"content":"把 A 做完"}}`,
+	} {
+		tr := filepath.Join(dir, sid+".jsonl")
+		os.WriteFile(tr, []byte(first+"\n"+`{"type":"user","timestamp":"2026-12-01T13:00:00Z","message":{"content":"把 A 做完"}}`+"\n"), 0o666)
+		claudeSession(t, dir, sid)
+		due(sid)
+		var out bytes.Buffer
+		toolBatch(strings.NewReader(fmt.Sprintf(`{"session_id":%q,"transcript_path":%q,"cwd":%q}`, sid, tr, dir)), "", &out)
+		got := out.String()
+		if !strings.Contains(got, "定期反思") {
+			t.Fatalf("%s 反思没到：%s", sid, got)
+		}
+		if sid == "cl-top" && !strings.Contains(got, top) {
+			t.Errorf("Claude 顶层会话的重开文字变了：%s", got)
+		}
+		if sid == "cl-child" && (strings.Contains(got, top) || !strings.Contains(got, restartClaudeChild)) {
+			t.Errorf("Claude 子会话仍叫它自己开会话：%s", got)
+		}
+	}
+}

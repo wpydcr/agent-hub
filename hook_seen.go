@@ -107,6 +107,12 @@ func codexRollouts(tid string) []string {
 	return append(files, more...)
 }
 
+// 线程已归档（A20e）：rollout 移到 archived_sessions/（扁平目录，zstd 压缩成 .jsonl.zst）。只看文件名，不读内容：标准库没有 zstd。
+func codexArchived(tid string) bool {
+	files, _ := filepath.Glob(filepath.Join(codexHome(), "archived_sessions", "rollout-*-"+tid+".jsonl*"))
+	return len(files) > 0
+}
+
 // 本线程原生 rollout 里晚于给定时刻的已完成命令数、新一轮用户消息数。
 func codexActivity(tid string, afterTool, afterPrompt time.Time) (cmds, turns int) {
 	for _, f := range codexRollouts(tid) {

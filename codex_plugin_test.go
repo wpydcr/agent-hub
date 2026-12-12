@@ -486,7 +486,7 @@ func TestHandoffPendingNotifiesParent(t *testing.T) {
 	t.Setenv("CODEX_THREAD_ID", child)
 	mustRun(t, dir, "handoff", "A", "-")
 	out := mustRun(t, dir, "handoff", "A", "-") // 同一会话跑两次只留一条
-	if !strings.Contains(out, "已记给开它的会话 "+parent) || len(paused) != 2 || paused[1] != child {
+	if !strings.Contains(out, "已记给协调它的会话 "+parent) || len(paused) != 2 || paused[1] != child {
 		t.Fatalf("没暂停本会话或没记给开它的会话：%v\n%s", paused, out)
 	}
 	if !strings.Contains(readFile(t, readme), "- 2026-12-12T19:00 重开待接手：会话 "+child+" 前提已错\n") {
