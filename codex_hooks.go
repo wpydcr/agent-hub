@@ -150,7 +150,7 @@ func ownCodexHook(h codexHookInfo) bool {
 // 做法同 Codex 的 /hooks：独立 app-server 的 hooks/list 取 currentHash，config/batchWrite 写 hooks.state.<key>.trusted_hash。
 // 只写 source=user、statusMessage 是 "agent-hub: <事件>" 的钩子，不碰用户别的钩子。
 func codexTrust(out io.Writer) error {
-	call, stop, err := codexAppServer()
+	call, stop, err := codexAppServer(30 * time.Second) // 自定，无出处：隔离实测每次调用都在 1 秒内回应
 	if err != nil {
 		return err
 	}
@@ -207,7 +207,8 @@ func codexHookList(call func(string, any, any) error) ([]codexHookInfo, error) {
 }
 
 // 起独立的 codex app-server（stdio JSON-RPC，环境变量同本进程，CODEX_HOME 一致），不连运行中的桌面。
-func codexAppServer() (call func(method string, params, result any) error, stop func(), err error) {
+// wait 是每次调用等回应的上限。
+func codexAppServer(wait time.Duration) (call func(method string, params, result any) error, stop func(), err error) {
 	bin, err := exec.LookPath("codex")
 	if err != nil {
 		return nil, nil, fmt.Errorf("PATH 上找不到 codex：%w", err)
@@ -240,7 +241,7 @@ func codexAppServer() (call func(method string, params, result any) error, stop 
 		if _, err := in.Write(append(b, '\n')); err != nil {
 			return err
 		}
-		timeout := time.After(30 * time.Second) // 自定，无出处：隔离实测每次调用都在 1 秒内回应
+		timeout := time.After(wait)
 		for {
 			select {
 			case line, ok := <-lines:
@@ -264,7 +265,7 @@ func codexAppServer() (call func(method string, params, result any) error, stop 
 				}
 				return json.Unmarshal(m.Result, result)
 			case <-timeout:
-				return fmt.Errorf("codex app-server 30 秒没有回应 %s", method)
+				return fmt.Errorf("codex app-server %v 没有回应 %s", wait, method)
 			}
 		}
 	}
@@ -274,12 +275,32 @@ func codexAppServer() (call func(method string, params, result any) error, stop 
 		cmd.Wait()
 		t.Stop()
 	}
-	if err = call("initialize", map[string]any{"clientInfo": map[string]string{"name": "agent-hub", "version": "0"}}, nil); err != nil {
+	if err = call("initialize", map[string]any{"clientInfo": map[string]string{"name": "agent-hub", "version": "0"}, "capabilities": map[string]bool{"experimentalApi": true}}, nil); err != nil {
 		stop()
 		return nil, nil, err
 	}
 	in.Write([]byte(`{"method":"initialized"}` + "\n"))
 	return call, stop, nil
+}
+
+// codexGoal 取本线程原生 Goal 的原文，放进中途复查摘要。用户改了范围，Goal 不会跟着改，会话里的模型也改不了它（A21b2f1a）。
+// 起独立 app-server 读：rollout 里 create_goal 的写法不一，/goal edit 和 thread/goal/set 改过的未必留在 rollout。取不到时写明原因，不静默省掉。
+var codexGoal = func(thread string) string {
+	call, stop, err := codexAppServer(2 * time.Second) // 自定，无出处：钩子超时 10 秒，initialize、get 各等 2 秒，加 stop 最多等 5 秒，共 9 秒
+	if err != nil {
+		return "取不到：" + err.Error()
+	}
+	defer stop()
+	var r struct {
+		Goal *struct{ Objective, Status string }
+	}
+	if err := call("thread/goal/get", map[string]string{"threadId": thread}, &r); err != nil {
+		return "取不到：" + err.Error()
+	}
+	if r.Goal == nil {
+		return "本会话没有原生 Goal。"
+	}
+	return "状态：" + r.Goal.Status + "\n\n" + r.Goal.Objective
 }
 
 // Codex 有独立事件和原生回合状态。不要按 session_id 是否存在猜平台。
@@ -440,6 +461,7 @@ func codexReflection(sid, transcript string) string {
 	if summary == "" {
 		return fmt.Sprintf("[agent-hub 定期反思] 已过 %d 分钟，但会话记录不可读。先按项目目标复查本轮工作，并报告缺少摘要。\n", reflectMins)
 	}
+	summary += "\n## 原生 Goal\n\n" + codexGoal(sid) + "\n"
 	file := filepath.Join(hubHome(), "sessions", sid+".digest.md")
 	if err := os.WriteFile(file, []byte(summary), 0o666); err != nil {
 		return fmt.Sprintf("[agent-hub 定期反思] 已过 %d 分钟，但摘要写入失败：%v。先按项目目标复查本轮工作。\n", reflectMins, err)

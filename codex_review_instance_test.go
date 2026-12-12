@@ -58,6 +58,9 @@ func TestCodexReflectionUsesFreshNativeInstances(t *testing.T) {
 			t.Fatal("中途核查复用了旧路径：", name)
 		}
 		seen[name] = true
+		if b, _ := os.ReadFile(filepath.Join(dir, "fresh-mid.digest.md")); !strings.Contains(string(b), "## 原生 Goal\n\n测试替身 Goal") {
+			t.Fatalf("中途复查摘要没带本线程 Goal 原文（A21b2f1a）：%s", b)
+		}
 		if role, mode := codexRole("/root/" + name); role != "checker" || mode != "中途复查" {
 			t.Fatalf("%s %s", role, mode)
 		}

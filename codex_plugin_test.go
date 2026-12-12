@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 规则审计读当前 CODEX_HOME 的 AGENTS.md，去掉旧版写进去的接入段；默认目录的同名文件不影响。
@@ -222,7 +223,7 @@ func TestCodexTrust(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(codex, "hooks.json"), []byte(`{"hooks":{"SessionStart":[`+own("mine-trusted")+`],"Stop":[`+own("mine-untrusted")+`]}}`), 0o666)
 
-	call, stop, err := codexAppServer()
+	call, stop, err := codexAppServer(30 * time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,5 +284,50 @@ func TestCodexTrust(t *testing.T) {
 	config := readFile(t, filepath.Join(codex, "config.toml"))
 	if err := codexTrust(io.Discard); err != nil || readFile(t, filepath.Join(codex, "config.toml")) != config {
 		t.Fatalf("已信任还改了 config.toml：%v", err)
+	}
+}
+
+// A21b2f1a：中途复查摘要带本线程 Goal 原文。真实 app-server、隔离 CODEX_HOME：有 Goal、没 Goal、取不到三种。
+func TestCodexGoalForDigest(t *testing.T) {
+	if _, err := exec.LookPath("codex"); err != nil {
+		t.Skip("PATH 上没有 codex")
+	}
+	home := t.TempDir()
+	for _, key := range []string{"HOME", "USERPROFILE", "AGENT_HUB_HOME", "APPDATA", "LOCALAPPDATA", "CODEX_HOME"} {
+		t.Setenv(key, filepath.Join(home, key))
+		os.MkdirAll(filepath.Join(home, key), 0o777)
+	}
+	codexGoal := realCodexGoal
+	call, stop, err := codexAppServer(30 * time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func() string {
+		var r struct{ Thread struct{ ID string } }
+		if err := call("thread/start", map[string]any{"cwd": home}, &r); err != nil {
+			t.Fatal(err)
+		}
+		return r.Thread.ID
+	}
+	with, without := start(), start()
+	// 没 Goal 的线程也要落盘：真实会话都有 rollout；没设过 Goal 的线程 app-server 报 thread not found，所以设了再清。
+	for _, th := range []string{with, without} {
+		if err := call("thread/goal/set", map[string]any{"threadId": th, "objective": "只做 tts 推理（用户原话）", "origin": "user"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := call("thread/goal/clear", map[string]any{"threadId": without}, nil); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if got := codexGoal(with); !strings.Contains(got, "只做 tts 推理（用户原话）") || !strings.Contains(got, "状态：") {
+		t.Errorf("有 Goal：%q", got)
+	}
+	if got := codexGoal(without); !strings.Contains(got, "没有原生 Goal") {
+		t.Errorf("没 Goal：%q", got)
+	}
+	t.Setenv("PATH", home)
+	if got := codexGoal(with); !strings.HasPrefix(got, "取不到：") {
+		t.Errorf("取不到：%q", got)
 	}
 }

@@ -442,6 +442,8 @@ func TestNoRoot(t *testing.T) {
 }
 
 // 设了 AGENT_HUB_AS_MAIN 时，测试程序本身充当 agent-hub，供并发测试起多个真实进程。
+var realCodexGoal func(string) string
+
 func TestMain(m *testing.M) {
 	if os.Getenv("AGENT_HUB_AS_MAIN") == "1" {
 		os.Args = append([]string{"agent-hub"}, os.Args[1:]...)
@@ -450,6 +452,9 @@ func TestMain(m *testing.M) {
 	}
 	home, _ := os.MkdirTemp("", "agent-hub-home") // 钩子会写 projects.json：所有测试（含子进程）都不碰真实 ~/.agent-hub
 	os.Setenv("AGENT_HUB_HOME", home)
+	os.Setenv("CODEX_HOME", filepath.Join(home, "codex")) // 中途复查会起 app-server 读 Goal：不碰真实 ~/.codex
+	realCodexGoal = codexGoal
+	codexGoal = func(string) string { return "测试替身 Goal" }
 	code := m.Run()
 	os.RemoveAll(home)
 	os.Exit(code)
