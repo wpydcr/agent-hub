@@ -164,7 +164,7 @@ func TestReviewClaudeUsesLastDeliveredUserBoundary(t *testing.T) {
 			t.Fatalf("同文真实消息必须重置边界；仅排队消息不得重置：%s", got)
 		}
 		// 清单只列本轮输入：更早一轮的第 1 行不列（A21b12）
-		if !strings.Contains(got, "第 3 行（原文见来源索引）") {
+		if !strings.Contains(got, "第 3 行（原文见来源索引）") || !strings.Contains(got, "- 第 N 行：已做｜证据") {
 			t.Fatalf("清单应只列本轮第 3 行：%s", got)
 		}
 	}
