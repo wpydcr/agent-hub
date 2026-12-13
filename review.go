@@ -393,9 +393,10 @@ func reviewExitCode(line []byte) string {
 	return "未知（没有可用的原生结构化退出码；核对原记录，不据文字猜成功）"
 }
 
+// 判继续后的动作说明：旧句"先完成缺项，重新复核"让 Codex 会话每出一个阶段结论就重跑复核，那台电脑 96c3 同一轮 47 分钟跑 7 次（A21b2c1e）。
 func reviewDispatch(tool, file, transcript string) string {
 	if tool == "codex" {
-		return codexStopDispatch + codexCheckName("agent_hub_checker_stop") + "，fork_turns 为 none。用本次生成的名字，不用 followup_task 复用旧核查。派活说明写：" + codexCheckerPrompt("停下复核", file) + "。本命令没有派发。等该检查者最终交回。判为继续时先完成缺项，重新复核。仅判为交付且结果核实后才结束委托和完成 Goal。正常回复用户，不以一行核对代替答复。"
+		return codexStopDispatch + codexCheckName("agent_hub_checker_stop") + "，fork_turns 为 none。用本次生成的名字，不用 followup_task 复用旧核查。派活说明写：" + codexCheckerPrompt("停下复核", file) + "。本命令没有派发。等该检查者最终交回。判为继续时接着做清单里标未做的事，中途不重跑复核：写节点、报阶段结论都不算做完。那件事做成了，或者要结束这一轮时，再运行本命令复核。仅判为交付且结果核实后才结束委托和完成 Goal。正常回复用户，不以一行核对代替答复。"
 	}
 	return "下一步必须派独立的 agent-hub:checker，派活说明写：停下复核，摘要文件 " + file + "。本命令没有派发。" + claudeWaitText(transcript) + "父代理收到具体结论后实际执行，并正常回复用户；不以一行核对代替答复。"
 }
