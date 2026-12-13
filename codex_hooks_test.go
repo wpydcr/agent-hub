@@ -84,10 +84,11 @@ func TestCodexMidwayUsesCurrentGoalNode(t *testing.T) {
 				if err := codexHook(event, bytes.NewReader(raw), root, &out); err != nil {
 					t.Fatal(err)
 				}
-				if strings.Contains(out.String(), "agent_hub_checker_mid__") != tc.want {
-					t.Errorf("%s: 中途复查派发与预期不符，want=%v", event, tc.want)
+				want := tc.want && event == "PostToolUse" // 用户消息到达时不反思（A21b5g1）
+				if strings.Contains(out.String(), "agent_hub_checker_mid__") != want {
+					t.Errorf("%s: 中途复查派发与预期不符，want=%v", event, want)
 				}
-				if !tc.want && readFile(t, clock) != due {
+				if !want && readFile(t, clock) != due {
 					t.Error("跳过收尾不能消耗下一次复查")
 				}
 				if event == "UserPromptSubmit" && !strings.Contains(out.String(), "review --tool") {
@@ -209,5 +210,38 @@ func TestCodexHistoryDoesNotRestoreProjectGuess(t *testing.T) {
 	got = nativeContext(nativeHook(t, outside, "SessionStart", map[string]any{"transcript_path": transcript}))
 	if strings.Contains(got, "A [进行中]") {
 		t.Fatal("把规则注入误当用户请求：", got)
+	}
+}
+
+// 用户消息到达时正好到点：钩子比消息写进 rollout 早（那台电脑 12-13 c527），在那一刻生成的摘要漏掉它，复查看不到用户的纠正。
+// 反思改到 PostToolUse，那时消息已写进 rollout。会红的地方：UserPromptSubmit 恢复反思 → 摘要漏"解决抖动啊"（A21b5g1）。
+func TestCodexReflectionIncludesTriggeringPrompt(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	t.Setenv("AGENT_HUB_HOME", filepath.Join(home, "hub"))
+	mustRun(t, root, "init")
+	mustRun(t, root, "new", "-", "整理工作结果")
+	mustRun(t, root, "set", "A", "--status", "进行中")
+	transcript := filepath.Join(home, "rollout.jsonl")
+	user := func(at time.Time, text string) string {
+		return `{"type":"response_item","timestamp":"` + at.UTC().Format(time.RFC3339) + `","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"` + text + `"}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}]}}}` + "\n"
+	}
+	os.WriteFile(transcript, []byte(user(time.Now().Add(-13*time.Hour), "实时fps是这样算的吗")), 0o666)
+	nativeHook(t, root, "UserPromptSubmit", map[string]any{"transcript_path": transcript})
+	os.WriteFile(filepath.Join(home, "hub", "sessions", "codex-lifecycle.reflect"), []byte(time.Now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)), 0o666)
+	// 新消息到达：钩子先跑，这时 rollout 里还没有它。
+	if r := nativeContext(nativeHook(t, root, "UserPromptSubmit", map[string]any{"transcript_path": transcript})); strings.Contains(r, "[agent-hub 定期反思]") {
+		t.Fatal("用户消息到达那一刻就反思了，摘要会漏这条消息")
+	}
+	f, _ := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o666)
+	f.WriteString(user(time.Now(), "？？？ 解决抖动啊！"))
+	f.Close()
+	if r := nativeContext(nativeHook(t, root, "PostToolUse", map[string]any{"transcript_path": transcript})); !strings.Contains(r, "[agent-hub 定期反思]") {
+		t.Fatal("消息写进 rollout 后第一次调工具没反思：" + r)
+	}
+	summary := readFile(t, filepath.Join(home, "hub", "sessions", "codex-lifecycle.digest.md"))
+	if !strings.Contains(summary, "解决抖动啊") || !strings.Contains(summary, "距用户上一条消息：0 分钟") {
+		t.Fatal("摘要漏了触发复查的用户消息：\n" + summary)
 	}
 }

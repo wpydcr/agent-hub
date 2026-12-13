@@ -1140,13 +1140,10 @@ func promptSubmitFor(in io.Reader, cwd string, out io.Writer, claude bool) error
 	if err != nil {
 		return err
 	}
-	if doing > 0 {
-		if claude {
-			fmt.Fprint(out, reflection(input.SessionID, input.TranscriptPath))
-		} else {
-			fmt.Fprint(out, codexReflection(root, input.SessionID, input.TranscriptPath))
-		} // 普通提醒仍跟在后面：那句“当场记纠正”不能丢（A22e5）
-	}
+	// Codex 不在这里反思：钩子比这条消息写进 rollout 早，摘要会漏掉它（那台电脑 12-13 c527，A21b5g1）；由 PostToolUse 反思。
+	if doing > 0 && claude {
+		fmt.Fprint(out, reflection(input.SessionID, input.TranscriptPath))
+	} // 普通提醒仍跟在后面：那句“当场记纠正”不能丢（A22e5）
 	// 来源状态放最前：待核时也要看得到节点。
 	text := "[agent-hub 提醒] " + goalReminder(root) + "目标：" + goalLine(root) + "\n" + list
 	if doing == 0 {
