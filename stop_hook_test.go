@@ -379,6 +379,10 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 				if !strings.Contains(reason, "本次独立检查要求继续") {
 					t.Error("新复核的决定被旧复核覆盖")
 				}
+				// 只因判继续而拦时不叫立刻复核（A21b2c1e）
+				if strings.Contains(reason, "现在在") || !strings.Contains(reason, "中途不重跑复核") {
+					t.Errorf("判继续后叫会话立刻重派复核：%q", reason)
+				}
 				check("", active, false)
 			}
 			// 真实顺序也会先处理复核意见，直到命令失败才尝试结束。

@@ -33,7 +33,9 @@ var claudeActs = map[string]bool{"Bash": true, "PowerShell": true, "Edit": true,
 const (
 	stopAskText = "这一轮你在结尾向用户提了问题。先不等用户回答。"
 	stopActText = "这一轮你改了文件或跑了命令，之后没有跑交付前复核。"
-	stopDoText  = "现在在 %s 运行 `%s`，按输出派停下复核（材料里有本轮记录和你的问句）。按复核结论做：自己能定的就接着做，复核判该问才问，并附上依据。最后照常给用户完整答复，不以一行核对代替。"
+	// 只剩"继续做"的理由（复核判继续、清单有未做）时不叫立刻复核：96c3 被拦 3 秒后没做事就重派了一次（A21b2c1e）
+	stopLaterText = "中途不重跑复核：写节点、报阶段结论都不算做完。那件事做成了，或者要结束这一轮时，再在 %s 运行 `%s` 复核。"
+	stopDoText    = "现在在 %s 运行 `%s`，按输出派停下复核（材料里有本轮记录和你的问句）。按复核结论做：自己能定的就接着做，复核判该问才问，并附上依据。最后照常给用户完整答复，不以一行核对代替。"
 )
 
 type stopTurn struct {
@@ -103,7 +105,7 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 		}
 		return "[agent-hub 等交回] 本轮派出的 agent-hub 子代理还没交回：" + strings.Join(t.hub, "、") + "。不要结束本轮。现在在 " + shellName + " 运行 `" + waitCommand(exe, transcript, t.hub...) + "`（工具超时设 600000，默认 120 秒会把它转到后台），交回内容随命令结果送到；按结论做完，再给用户完整答复。"
 	}
-	text := ""
+	text, now := "", false // now：有要立刻复核的理由
 	// 等待回信不能用掉随后“继续”的提醒。
 	if reason != "" {
 		seen := &s.Invalid
@@ -113,24 +115,24 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 			seen = &s.Continue
 		}
 		if !*seen {
-			*seen, text = true, reason
+			*seen, text, now = true, reason, seen != &s.Continue
 		}
 	}
 	if t.work != "" && !s.Work {
-		s.Work, text = true, text+t.work
+		s.Work, text, now = true, text+t.work, true
 	}
 	if restart != "" && !s.Restart {
-		s.Restart, text = true, text+restart
+		s.Restart, text, now = true, text+restart, true
 	}
 	// 清单每轮只拦一次：旧角色的复核不交清单，不限次会一直拦（A21b12）
 	if t.list != "" && !s.List {
 		s.List, text = true, text+t.list
 	}
 	if t.ask && !s.Ask {
-		s.Ask, text = true, text+stopAskText
+		s.Ask, text, now = true, text+stopAskText, true
 	}
 	if t.acted && !s.Act {
-		s.Act, text = true, text+stopActText
+		s.Act, text, now = true, text+stopActText, true
 	}
 	if text == "" {
 		return ""
@@ -142,6 +144,9 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	b, _ := json.Marshal(s)
 	if os.MkdirAll(filepath.Dir(f), 0o777) != nil || writeFile(f, b) != nil {
 		return ""
+	}
+	if !now {
+		return "[agent-hub 停下复核] " + text + fmt.Sprintf(stopLaterText, shellName, command)
 	}
 	return "[agent-hub 停下复核] " + text + fmt.Sprintf(stopDoText, shellName, command)
 }
