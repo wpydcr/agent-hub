@@ -380,7 +380,7 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 					t.Error("新复核的决定被旧复核覆盖")
 				}
 				// 只因判继续而拦时不叫立刻复核（A21b2c1e）
-				if strings.Contains(reason, "现在在") || !strings.Contains(reason, "中途不重跑复核") {
+				if strings.Contains(reason, "现在在") || strings.Contains(reason, "要结束这一轮时") || !strings.Contains(reason, "现在不要重派复核") {
 					t.Errorf("判继续后叫会话立刻重派复核：%q", reason)
 				}
 				check("", active, false)
@@ -633,14 +633,21 @@ func TestStopClaudeList(t *testing.T) {
 	}
 	os.WriteFile(tr, []byte(full), 0o666)
 	turn := claudeStopTurn(tr, sid, "")
-	if r := stopReason("claude", sid, tr, turn); !strings.Contains(r, "第 1 行未做") {
-		t.Fatalf("Stop 应拦：%q", r)
+	if r := stopReason("claude", sid, tr, turn); !strings.Contains(r, "第 1 行未做") || strings.Contains(r, "现在在") {
+		t.Fatalf("Stop 应拦，只有未做时不叫立刻复核（A21b2c1e）：%q", r)
 	}
 	if r := stopReason("claude", sid, tr, turn); r != "" {
 		t.Fatalf("清单一轮只拦一次：%q", r)
 	}
 	if got := run(sU + sReview(sid) + sRes + sDone); !strings.Contains(got, "没有派停下复核") {
 		t.Fatalf("跑了 review 没派复核应拦：%q", got)
+	}
+	// 没派复核、清单漏列都是复核本身无效，照旧叫立刻复核（A21b2c1e）
+	for _, list := range []string{"这一轮跑了 review，之后没有派停下复核。", listGap("交付", []int{1}, map[int]bool{1: true})} {
+		os.RemoveAll(filepath.Join(hubHome(), "sessions"))
+		if r := stopReason("claude", sid, tr, stopTurn{round: 1, list: list}); !strings.Contains(r, "现在在") {
+			t.Fatalf("复核无效应叫立刻复核：%q", r)
+		}
 	}
 	if got := run(sU + sReview(sid) + sRes + launch + hand + sReview(sid) + sRes + sDone); !strings.Contains(got, "没有派停下复核") {
 		t.Fatalf("复核派在最后一次 review 之前，不算：%q", got)

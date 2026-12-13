@@ -34,7 +34,8 @@ const (
 	stopAskText = "这一轮你在结尾向用户提了问题。先不等用户回答。"
 	stopActText = "这一轮你改了文件或跑了命令，之后没有跑交付前复核。"
 	// 只剩"继续做"的理由（复核判继续、清单有未做）时不叫立刻复核：96c3 被拦 3 秒后没做事就重派了一次（A21b2c1e）
-	stopLaterText = "中途不重跑复核：写节点、报阶段结论都不算做完。那件事做成了，或者要结束这一轮时，再在 %s 运行 `%s` 复核。"
+	stopLaterText = "现在不要重派复核，按缺项接着做：写节点、报阶段结论都不算做成。那件事做成了，再在 %s 运行 `%s` 复核；确实做不下去，写明卡点和缺什么再结束。"
+	listTodo      = "停下复核的清单标了未做：" // 只有未做时用它开头；漏列、引错行、待用户判交付是复核本身无效，要立刻重做
 	stopDoText    = "现在在 %s 运行 `%s`，按输出派停下复核（材料里有本轮记录和你的问句）。按复核结论做：自己能定的就接着做，复核判该问才问，并附上依据。最后照常给用户完整答复，不以一行核对代替。"
 )
 
@@ -126,7 +127,7 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	}
 	// 清单每轮只拦一次：旧角色的复核不交清单，不限次会一直拦（A21b12）
 	if t.list != "" && !s.List {
-		s.List, text = true, text+t.list
+		s.List, text, now = true, text+t.list, now || !strings.HasPrefix(t.list, listTodo)
 	}
 	if t.ask && !s.Ask {
 		s.Ask, text, now = true, text+stopAskText, true
@@ -504,13 +505,14 @@ func listGap(reply string, must []int, all map[int]bool) string {
 		want[n] = true
 	}
 	var gaps []string
+	todo := 0
 	for _, m := range listRE.FindAllStringSubmatch(reply, -1) {
 		n, _ := strconv.Atoi(m[1])
 		got[n] = true
 		switch m[2] {
 		case "未做": // 只认清单列的本轮输入；更早的输入本轮材料里没有它的交付证据
 			if want[n] {
-				gaps = append(gaps, "第 "+m[1]+" 行未做")
+				gaps, todo = append(gaps, "第 "+m[1]+" 行未做"), todo+1
 			}
 		case "待用户":
 			if verdict == "交付" {
@@ -537,6 +539,9 @@ func listGap(reply string, must []int, all map[int]bool) string {
 	}
 	if len(gaps) == 0 {
 		return ""
+	}
+	if todo == len(gaps) {
+		return listTodo + strings.Join(gaps, "；") + "。"
 	}
 	return "停下复核的清单显示用户要的还没做完：" + strings.Join(gaps, "；") + "。按清单把未做的做完，漏列的补上，再复核。"
 }
