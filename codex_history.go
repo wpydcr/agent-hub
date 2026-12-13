@@ -152,6 +152,27 @@ func readCodex(transcript string, visit func(codexRecord)) bool {
 	}
 }
 
+// 最后一条定期反思注入之后，模型第一次发出条目（developer、user 消息和 *_output 以外的 response_item）的时间；
+// pending 表示还没发出。exec 内部的调用只记成 event_msg，不算（那台电脑 87d0 rollout，A21a5d）。
+// 读不出记录、找不到注入时都是零值，照常注入；未知的新条目类型也算发出，不会让反思静默停掉。
+func codexReflectSeen(transcript string) (seen time.Time, pending bool) {
+	readCodex(transcript, func(e codexRecord) {
+		switch {
+		case e.Type != "response_item" || strings.HasSuffix(e.Payload.Type, "_output") || e.Payload.Role == "user":
+		case e.Payload.Role == "developer":
+			for _, c := range e.Payload.Content { // 重开提醒等可能排在前面，不只看开头
+				if strings.Contains(c.Text, "[agent-hub 定期反思]") {
+					seen, pending = time.Time{}, true
+				}
+			}
+		case pending:
+			seen, _ = time.Parse(time.RFC3339, e.Timestamp)
+			pending = false
+		}
+	})
+	return
+}
+
 func codexDigest(transcript string) string {
 	var users, delegated, says, relayed []string
 	var commands, files []string

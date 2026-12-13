@@ -1083,6 +1083,13 @@ func codexReflection(root, sid, transcript string) string {
 	if !reflectDue(sid) {
 		return ""
 	}
+	// exec 长等时内部调用仍触发钩子，模型不采样，注入会叠起来，返回后一次派多个复查（那台电脑 12-13，A21a5d）。
+	// 间隔从模型看到上一条注入时起算；还没看到时只刷新摘要，不再注入。
+	seen, pending := codexReflectSeen(transcript)
+	if now().Sub(seen) < reflectEvery {
+		writeFile(filepath.Join(hubHome(), "sessions", sid+".reflect"), []byte(seen.Format(time.RFC3339)))
+		return ""
+	}
 	goal := codexGoal(sid)
 	if codexGoalNodeDone(root, goal) {
 		return ""
@@ -1101,7 +1108,7 @@ func codexReflection(root, sid, transcript string) string {
 	if err != nil {
 		return fmt.Sprintf("[agent-hub 定期反思] 已过 %d 分钟，但摘要写入失败：%v。先按项目目标复查本轮工作。\n", reflectMins, err)
 	}
-	if file == "" {
+	if file == "" || pending {
 		return ""
 	}
 	dispatch := "用 spawn_agent 新建 task_name 为 " + codexCheckName("agent_hub_checker_mid") + "、fork_turns 为 none 的独立子代理做中途复查，不用 followup_task 复用旧核查"

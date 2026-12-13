@@ -98,3 +98,53 @@ func TestCodexFreshStopGetsDirectParentAndNoRecursion(t *testing.T) {
 		t.Fatalf("%v %s", err, got)
 	}
 }
+
+// 那台电脑 87d0（12-13）：exec 长等时注入叠加，返回后一次派多个复查（A21a5d）。
+// 去掉 pending 判断 → 第 52 分钟又注入，红；去掉"从模型看到时起算" → 第 83 分钟又注入，红。
+func TestCodexReflectionNoStackDuringExec(t *testing.T) {
+	isolateReview(t)
+	dir := filepath.Join(hubHome(), "sessions")
+	os.MkdirAll(dir, 0700)
+	base := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	before := now
+	t.Cleanup(func() { now = before })
+	at := func(m int) { now = func() time.Time { return base.Add(time.Duration(m) * time.Minute) } }
+	ts := func(m int) string { return base.Add(time.Duration(m) * time.Minute).Format(time.RFC3339) }
+	tr := filepath.Join(t.TempDir(), "native.jsonl")
+	rows := []string{codexCorrection}
+	add := func(rs ...string) {
+		rows = append(rows, rs...)
+		os.WriteFile(tr, []byte(strings.Join(rows, "\n")+"\n"), 0600)
+	}
+	digest := filepath.Join(dir, "stack.digest.md")
+	add()
+	at(20)
+	os.WriteFile(filepath.Join(dir, "stack.reflect"), []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)), 0600)
+	if codexReflection("", "stack", tr) == "" {
+		t.Fatal("没有上一条注入时应照常注入")
+	}
+	// 真实形态：注入是 developer 消息；exec 内部调用只有 event_msg。
+	add(`{"type":"response_item","timestamp":"`+ts(20)+`","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"[agent-hub 定期反思] 距上次反思已过 30 分钟。"}]}}`,
+		`{"type":"event_msg","timestamp":"`+ts(50)+`","payload":{"type":"item_completed","item":{"type":"McpToolCall","id":"exec-1"}}}`)
+	os.Remove(digest)
+	at(52)
+	if r := codexReflection("", "stack", tr); r != "" {
+		t.Fatal("模型还没看到上一条，又注入了：", r)
+	}
+	if _, err := os.Stat(digest); err != nil {
+		t.Fatal("跳过时没刷新中途复查摘要：", err)
+	}
+	// exec 返回（*_output 不算模型条目），模型第 81 分钟采样派复查。
+	add(`{"type":"response_item","timestamp":"`+ts(80)+`","payload":{"type":"custom_tool_call_output","call_id":"c1"}}`,
+		`{"type":"response_item","timestamp":"`+ts(81)+`","payload":{"type":"function_call","name":"spawn_agent","call_id":"c2"}}`)
+	for _, m := range []int{83, 110} {
+		at(m)
+		if r := codexReflection("", "stack", tr); r != "" {
+			t.Fatalf("第 %d 分钟：模型看到上一条不满 30 分钟又注入了：%s", m, r)
+		}
+	}
+	at(112)
+	if codexReflection("", "stack", tr) == "" {
+		t.Fatal("模型看到上一条满 30 分钟后反思停了")
+	}
+}
