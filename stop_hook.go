@@ -570,11 +570,12 @@ func stopHook(tool string, raw []byte, _ string, out io.Writer) error {
 }
 
 var (
-	codeOrURL = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`|https?://\\S+")
+	// markdown 链接整条去掉：Codex 子会话答复末段的 [打开主会话](thread://…?hostId=local) 不是提问（A21b2c1d）。
+	codeOrURL = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`|\\[[^\\]\n]*\\]\\([^)\\s]*\\)|https?://\\S+")
 	blankLine = regexp.MustCompile(`\n\s*\n`)
 )
 
-// 最后一段：去掉代码和网址后，最后一个空行之后的非空文字。前面段落里引用的问句不算提问。
+// 最后一段：去掉代码、网址和 markdown 链接后，最后一个空行之后的非空文字。前面段落里引用的问句不算提问。
 // 不按短语猜（A21b2a 删短语表）：不以问号结尾的问句判不出，是已知上限。
 func lastPara(s string) string {
 	ps := blankLine.Split(codeOrURL.ReplaceAllString(s, ""), -1)

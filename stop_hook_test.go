@@ -91,6 +91,10 @@ func TestStopTurnAsk(t *testing.T) {
 		{sU, "改好了：\n\n```go\nx := a ? b : c\n```", false},
 		{sU, "改成 `a ? b : c` 了。", false},
 		{sU, "文档在 https://example.com/p?x=1 。", false},
+		// 子会话答复末段带插件加的主会话链接，链接里的 ? 不是提问（那台电脑 96c3 12-13～14 三次误拦）。整条链接去掉：只去目标会剩"[打开主会话"，挡住上一段真问句。
+		{sU, "改好了，测试全过。\n\n" + mainLink("019a0000-0000-7000-8000-000000000000"), false},
+		{sU, "改好了，测试全过。" + mainLink("019a0000-0000-7000-8000-000000000000"), false},
+		{sU, "要我接着改吗？\n\n" + mainLink("019a0000-0000-7000-8000-000000000000"), true},
 	} {
 		os.WriteFile(tr, []byte(c.lines), 0o666)
 		if got := claudeStopTurn(tr, "s", c.last).ask; got != c.want {
@@ -494,6 +498,10 @@ func TestCodexStop(t *testing.T) {
 	relay := codexRelay("response_item", "create_thread", "主会话写的委托", "user: 做 X")
 	if r := hook([]string{change, change, change, change, change, relay, cmd("go test ./...")}, nil); !strings.Contains(r, stopActText) {
 		t.Fatalf("只收转话的会话跑了命令没复核应拦：%s", r)
+	}
+	os.WriteFile(tr, []byte(codexCorrection+"\n"), 0o600)
+	if s, _ := codexStopTurn(tr, sid, "做完了。\n\n"+mainLink(sid)); s.ask {
+		t.Fatal("Codex 末段只有主会话链接不算提问")
 	}
 	child := `{"type":"session_meta","payload":{"id":"c","parent_thread_id":"` + sid + `"}}`
 	if r := hook([]string{child, codexCorrection, codexCorrection, codexCorrection, change}, nil); r != "" {
