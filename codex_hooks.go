@@ -676,6 +676,18 @@ func coordinatorContext(sid string) string {
 	return "[agent-hub 子会话] 在给用户的答复中原样附上 " + link + "。把结果和阻塞写回节点，由主会话跟进，不让用户传话。\n"
 }
 
+func sameProjectRoot(left, right string) bool {
+	if left == "" || right == "" {
+		return false
+	}
+	if left == right {
+		return true
+	}
+	a, _ := os.Stat(left)
+	b, _ := os.Stat(right)
+	return os.SameFile(a, b)
+}
+
 // 同一项目可能有多组独立的会话。只列有登记依据的入口。
 func projectCoordinators(root string) []string {
 	var ids []string
@@ -689,10 +701,10 @@ func projectCoordinators(root string) []string {
 		if b.Root == "" && b.Workspace != "" {
 			b.Root, _ = findRoot(b.Workspace)
 		}
-		if b.Root != "" && b.Root != root {
+		if b.Root != "" && !sameProjectRoot(b.Root, root) {
 			continue
 		}
-		if b.Root == "" && !slices.ContainsFunc(readChildren(id), func(r childRecord) bool { return r.Root == root }) {
+		if b.Root == "" && !slices.ContainsFunc(readChildren(id), func(r childRecord) bool { return sameProjectRoot(r.Root, root) }) {
 			continue
 		}
 		if mainThread(id) == id {
@@ -857,12 +869,8 @@ type restartRecord struct {
 }
 
 func (r restartRecord) matches(root, id string) bool {
-	if root != r.Root {
-		a, _ := os.Stat(root)
-		b, _ := os.Stat(r.Root)
-		if !os.SameFile(a, b) {
-			return false
-		}
+	if !sameProjectRoot(root, r.Root) {
+		return false
 	}
 	if strings.EqualFold(r.Node, idOf(id)) {
 		return true

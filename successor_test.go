@@ -206,6 +206,12 @@ func TestMainContactAfterHandoff(t *testing.T) {
 	if ids := projectView(dir).Coordinators; len(ids) != 1 || ids[0] != csNewTop {
 		t.Errorf("项目网页入口错误 %v", ids)
 	}
+	upper := strings.ToUpper(dir)
+	if _, err := os.Stat(upper); err == nil && upper != dir {
+		if got := mustRun(t, upper, "coordinator"); !strings.Contains(got, link) {
+			t.Error("同一项目换大小写后丢失现任入口")
+		}
+	}
 	if ids := projectView(t.TempDir()).Coordinators; len(ids) != 0 {
 		t.Errorf("串到其他项目 %v", ids)
 	}
