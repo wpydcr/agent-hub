@@ -95,6 +95,9 @@ func TestStopTurnAsk(t *testing.T) {
 		{sU, "改好了，测试全过。\n\n" + mainLink("019a0000-0000-7000-8000-000000000000"), false},
 		{sU, "改好了，测试全过。" + mainLink("019a0000-0000-7000-8000-000000000000"), false},
 		{sU, "要我接着改吗？\n\n" + mainLink("019a0000-0000-7000-8000-000000000000"), true},
+		// 那台电脑 96c3 4 次中 2 次末段是几个链接用 · 连起来：去掉链接只剩分隔符，要退回上一段，否则上一段的真问句判不出。
+		{sU, "要我接着改吗？\n\n[测试记录](out/README.md) · " + mainLink("019a0000-0000-7000-8000-000000000000"), true},
+		{sU, "以上已完成本地验证。\n\n[SDK](out/a.mjs) · [APK](out/a.apk)\n\n" + mainLink("019a0000-0000-7000-8000-000000000000"), false},
 	} {
 		os.WriteFile(tr, []byte(c.lines), 0o666)
 		if got := claudeStopTurn(tr, "s", c.last).ask; got != c.want {

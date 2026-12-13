@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // 结束拦截（A21b2c1）：按轮去重。Codex 的复核决定和后续操作按本次检查者去重。
@@ -580,7 +581,8 @@ var (
 func lastPara(s string) string {
 	ps := blankLine.Split(codeOrURL.ReplaceAllString(s, ""), -1)
 	for i := len(ps) - 1; i >= 0; i-- {
-		if p := strings.TrimSpace(ps[i]); p != "" {
+		// 没有字母、数字的段不算：几个链接用 · 连成的一行去掉链接后只剩分隔符，要退回上一段（A21b2c1d，那台电脑 96c3 4 次中 2 次）。
+		if p := strings.TrimSpace(ps[i]); strings.IndexFunc(p, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) >= 0 {
 			return p
 		}
 	}
