@@ -37,6 +37,15 @@ func review(args []string, cwd string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// 同一轮（之后没有新输入）上次停下复核判继续、不到 reviewReuse 时，不再派复核（A21b2c1e）：
+	// 96c3 的会话把"写节点"和 review 连在一次调用里，改动作说明压不住，判继续后 1–11 分钟就重派一次。
+	// ponytail: 期限内想结束这一轮，也拿不到新复核；靠 Stop 先拦一次"继续"兜住
+	if *tool == "codex" {
+		if t, _ := codexStopTurn(p, *sid, ""); t.check.completed && t.check.verdict == "继续" && !t.check.at.IsZero() && now().Sub(t.check.at) < reviewReuse {
+			fmt.Fprintf(out, reviewReuseText, t.check.path, t.check.at.Local().Format("15:04"), int(reviewReuse.Minutes()))
+			return nil
+		}
+	}
 	evidence, sources, err := reviewEvidence(*tool, p)
 	if err != nil {
 		return err
@@ -394,6 +403,10 @@ func reviewExitCode(line []byte) string {
 }
 
 // 判继续后的动作说明：旧句"先完成缺项，重新复核"让 Codex 会话每出一个阶段结论就重跑复核，那台电脑 96c3 同一轮 47 分钟跑 7 次（A21b2c1e）。
+// 自定：96c3 判继续后重跑间隔 1–11 分钟（监控转述那台电脑原生记录），取过这个范围的整数
+const reviewReuse = 15 * time.Minute
+const reviewReuseText = "本轮 %s 在 %s 判了继续，之后没有新输入。本次不生成材料，也不派复核：按它交回的缺项接着做，写节点、报阶段结论都不算做成。那次判继续 %d 分钟以后，再运行本命令才会派新复核。\n"
+
 func reviewDispatch(tool, file, transcript string) string {
 	if tool == "codex" {
 		return codexStopDispatch + codexCheckName("agent_hub_checker_stop") + "，fork_turns 为 none。用本次生成的名字，不用 followup_task 复用旧核查。派活说明写：" + codexCheckerPrompt("停下复核", file) + "。本命令没有派发。等该检查者最终交回。判为继续时接着做清单里标未做的事，中途不重跑复核：写节点、报阶段结论都不算做完。那件事做成了，或者要结束这一轮时，再运行本命令复核。仅判为交付且结果核实后才结束委托和完成 Goal。正常回复用户，不以一行核对代替答复。"

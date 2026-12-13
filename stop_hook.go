@@ -314,6 +314,7 @@ func (item codexStopItem) reviewResult(sid string) (bool, string) {
 type stopCheck struct {
 	path, thread, verdict, reply string
 	completed                    bool
+	at                           time.Time // 检查者完成的时间（原生记录 timestamp）
 }
 
 func (c *stopCheck) receive(e codexRecord) {
@@ -378,8 +379,8 @@ func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
 	for n := 1; ; n++ {
 		line, err := r.ReadBytes('\n')
 		var e struct {
-			Type    string
-			Payload struct {
+			Type, Timestamp string
+			Payload         struct {
 				Type     string
 				ParentID string `json:"parent_thread_id"`
 				Item     codexStopItem
@@ -427,6 +428,7 @@ func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
 						check = stopCheck{path: check.path, thread: item.AgentThread}
 					case "completed":
 						check.completed = check.thread == item.AgentThread
+						check.at, _ = time.Parse(time.RFC3339, e.Timestamp)
 					}
 				case "FileChange":
 					t.acted = true

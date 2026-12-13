@@ -707,3 +707,43 @@ func TestStopCodexList(t *testing.T) {
 		t.Fatalf("材料应列出要交代的输入：%v", err)
 	}
 }
+
+// 同一轮上次停下复核判继续、不到期限时，review 不再派复核；过了期限或有新输入照派（A21b2c1e）
+func TestReviewReusesRecentContinue(t *testing.T) {
+	isolateReview(t)
+	defer func() { now = time.Now }()
+	sid := codexParentID
+	tr := codexTranscript(t, codexCorrection)
+	var out bytes.Buffer
+	if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+		t.Fatal(err)
+	}
+	name := "/root/" + reviewTask(t, out.String())
+	event := func(item map[string]any) string {
+		b, _ := json.Marshal(map[string]any{"timestamp": "2026-12-14T22:57:23Z", "type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}})
+		return string(b)
+	}
+	msg := "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n继续\n- 第 1 行：未做｜还差"
+	b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": name, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
+	rows := codexCorrection + "\n" + event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": out.String()}) + "\n" +
+		event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "started", "agent_thread_id": "c1"}) + "\n" +
+		event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "completed", "agent_thread_id": "c1"}) + "\n" + string(b) + "\n"
+	run := func(rows string, at string) string {
+		os.WriteFile(tr, []byte(rows), 0o600)
+		now = func() time.Time { v, _ := time.Parse(time.RFC3339, at); return v }
+		var o bytes.Buffer
+		if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &o); err != nil {
+			t.Fatal(err)
+		}
+		return o.String()
+	}
+	if got := run(rows, "2026-12-14T22:58:33Z"); strings.Contains(got, "task_name") || !strings.Contains(got, "不派复核") {
+		t.Fatalf("判继续 70 秒后重跑应沿用：%s", got)
+	}
+	if got := run(rows, "2026-12-14T23:20:00Z"); !strings.Contains(got, "task_name") {
+		t.Fatalf("过了期限应派新复核：%s", got)
+	}
+	if got := run(rows+codexCorrection+"\n", "2026-12-14T22:58:33Z"); !strings.Contains(got, "task_name") {
+		t.Fatalf("有新输入应派新复核：%s", got)
+	}
+}
