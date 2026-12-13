@@ -66,14 +66,23 @@ func review(args []string, cwd string, out io.Writer) error {
 
 // 沿用原生用户来源和 Claude opener。工具字段不裁字数，保留参数、关联 ID、结果和产物路径。
 func reviewEvidence(tool, transcript string) (string, string, error) {
+	evidence, sources, _, _, err := reviewScan(tool, transcript)
+	return evidence, sources, err
+}
+
+// must：停下复核清单要逐条交代的输入行（A21b12），只列本轮起点以后的输入。更早的输入在它那一轮的停下复核里查过；
+// 列进来时本轮材料里没有它的交付证据，复核就判"未做"误拦（监控会话 12-14 回放：5623、6707 等）。跨轮没做完的，靠本轮的追问那一行查。
+// 起点总是一条输入：本轮没有新输入（Goal、插件续跑）时停在最近一条输入上，清单不会空。all：全部输入行，核"用户说不做"引的行。
+func reviewScan(tool, transcript string) (string, string, []int, map[int]bool, error) {
+	fail := func(err error) (string, string, []int, map[int]bool, error) { return "", "", nil, nil, err }
 	f, err := os.Open(transcript)
 	if err != nil {
-		return "", "", err
+		return fail(err)
 	}
 	defer f.Close()
 	stat, err := f.Stat()
 	if err != nil {
-		return "", "", err
+		return fail(err)
 	}
 	// 固定本次字节边界。复核期间的追加不属于这次快照。
 	r := bufio.NewReaderSize(io.NewSectionReader(f, 0, stat.Size()), 1<<20)
@@ -86,6 +95,7 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 	lastInput, lastKind := "", ""
 	previousAnswer, replyTo := 0, 0
 	human := false
+	var inputs []int
 	relaySeen := map[string]bool{} // 同一句每次投递都被抓，只在首次列（A21b5g2）
 	writeSource := func(lastLine int) {
 		if src == 0 {
@@ -110,7 +120,7 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 		if len(bytes.TrimSpace(line)) > 0 {
 			var e record
 			if err := json.Unmarshal(line, &e); err != nil {
-				return "", "", fmt.Errorf("原生会话第 %d 行无效：%w", n, err)
+				return fail(fmt.Errorf("原生会话第 %d 行无效：%w", n, err))
 			}
 			if !e.IsSidechain {
 				open := ""
@@ -118,7 +128,7 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 				if tool == "codex" && e.Type == "response_item" {
 					var c codexRecord
 					if err := json.Unmarshal(line, &c); err != nil {
-						return "", "", err
+						return fail(err)
 					}
 					c.Line = n
 					// 单独给出检查者的回信和出处，不当作用户输入或本次放行决定。
@@ -174,6 +184,7 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 				}
 				if open != "" {
 					human = human || !strings.Contains(kind, "委派")
+					inputs = append(inputs, n)
 					writeSource(n - 1)
 					replyTo = previousAnswer
 					src = n
@@ -203,13 +214,21 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 		}
 		if readErr != nil {
 			if readErr != io.EOF {
-				return "", "", readErr
+				return fail(readErr)
 			}
 			break
 		}
 	}
 	if start == 0 {
-		return "", "", errors.New("未找到真实用户或已有 opener 确定的输入起点；未生成即时材料")
+		return fail(errors.New("未找到真实用户或已有 opener 确定的输入起点；未生成即时材料"))
+	}
+	var must []int
+	all := map[int]bool{}
+	for _, in := range inputs {
+		all[in] = true
+		if in >= start {
+			must = append(must, in)
+		}
 	}
 	writeSource(end)
 	boundary := fmt.Sprintf("快照末行：第 %d 行。原生会话后续追加不属于本次材料。\n", end)
@@ -226,7 +245,8 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 	if strings.HasPrefix(lastKind, "父代理委派来源") {
 		latest = "\n## 原生委派来源\n\n" + lastInput + "\n"
 	}
-	return boundary + checkIndex + fmt.Sprintf("最近输入之后的原生范围：第 %d–%d 行。以下保留助手可见原文、工具参数、结果及源行。完整原要求见来源索引。成败不按输出关键词推断；退出码只代表该命令，不能证明用户结果。\n\n## 最近输入之后的原生记录\n\n%s", start, end, &records) + latest, sourceIndex, nil
+	list := "## 停下复核清单要逐条交代的输入\n\n第 " + strings.ReplaceAll(strings.Trim(fmt.Sprint(must), "[]"), " ", "、") + " 行（原文见来源索引）。\n\n"
+	return boundary + list + checkIndex + fmt.Sprintf("最近输入之后的原生范围：第 %d–%d 行。以下保留助手可见原文、工具参数、结果及源行。完整原要求见来源索引。成败不按输出关键词推断；退出码只代表该命令，不能证明用户结果。\n\n## 最近输入之后的原生记录\n\n%s", start, end, &records) + latest, sourceIndex, must, all, nil
 }
 
 // Claude SubagentStart，只注册给 agent-hub:checker（hooks.json 的 matcher）。

@@ -320,7 +320,8 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 		return event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": kind, "agent_thread_id": "check-1"})
 	}
 	result := func(author, kind, verdict string) string {
-		msg := "Message Type: " + kind + "\nTask name: /root\nSender: " + author + "\nPayload:\n" + verdict + "\n证据来自现场"
+		// 清单（A21b12）：第 1 行是 codexCorrection，唯一要交代的输入
+		msg := "Message Type: " + kind + "\nTask name: /root\nSender: " + author + "\nPayload:\n" + verdict + "\n证据来自现场\n- 第 1 行：已做｜现场"
 		b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": author, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
 		return string(b)
 	}
@@ -560,5 +561,127 @@ func TestWaitAgents(t *testing.T) {
 	b.Reset()
 	if err := waitAgents([]string{"--transcript", tr, "a1", "a2"}, &b); err != nil || !strings.Contains(b.String(), "a2") || strings.Contains(b.String(), "已交回") {
 		t.Fatalf("没结束要报超时：%v %q", err, b.String())
+	}
+}
+
+// A21b12：停下复核清单按程序列的输入行机械核，判词写"交付"也不算数。
+func TestListGap(t *testing.T) {
+	must, all := []int{3, 9}, map[int]bool{3: true, 7: true, 9: true}
+	for _, tc := range []struct {
+		name, reply string
+		block       bool
+	}{
+		{"都做了", "交付\n- 第 3 行：已做｜a.go\n- 第 9 行：已做｜测试", false},
+		{"粗体判词", "**交付**\n- 第 3 行：已做｜a\n- 第 9 行：用户说不做｜第 7 行", false},
+		{"未做", "交付\n- 第 3 行：已做｜a\n- 第 9 行：未做｜没复测", true},
+		{"漏列", "交付\n- 第 3 行：已做｜a", true},
+		{"没有清单", "交付\n都做完了", true},
+		{"不做引的不是输入", "交付\n- 第 3 行：已做｜a\n- 第 9 行：用户说不做｜第 8 行", true},
+		{"取代没引行", "交付\n- 第 3 行：已被取代｜后来改了\n- 第 9 行：已做｜a", true},
+		{"交付却待用户", "交付\n- 第 3 行：已做｜a\n- 第 9 行：待用户｜要用户的账号", true},
+		{"提问且待用户", "提问\n- 第 3 行：已做｜a\n- 第 9 行：待用户｜要用户的账号", false},
+		{"清单外的更早输入标未做", "交付\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- 第 7 行：未做｜本轮材料里没证据", false},
+	} {
+		if got := listGap(tc.reply, must, all); (got != "") != tc.block {
+			t.Errorf("%s: want block %v, got %q", tc.name, tc.block, got)
+		}
+	}
+}
+
+// Claude：读本轮 review 之后交回的停下复核的最后回复；没派复核也拦一次。
+func TestStopClaudeList(t *testing.T) {
+	t.Setenv("AGENT_HUB_HOME", t.TempDir())
+	sid := "a14b3501-sid"
+	tr := filepath.Join(t.TempDir(), "s.jsonl")
+	sub := filepath.Join(strings.TrimSuffix(tr, ".jsonl"), "subagents")
+	os.MkdirAll(sub, 0o777)
+	os.WriteFile(filepath.Join(sub, "agent-a1.meta.json"), []byte(`{"agentType":"agent-hub:checker","finished":true}`), 0o666)
+	launch := `{"type":"user","message":{"content":[{"type":"tool_result","content":"x"}]},"toolUseResult":{"isAsync":true,"agentId":"a1","prompt":"停下复核，摘要文件 x"}}` + "\n"
+	hand := `{"type":"user","isMeta":true,"message":{"content":"<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>"}}` + "\n"
+	reply := func(msg string) {
+		b, _ := json.Marshal(map[string]any{"type": "assistant", "message": map[string]any{"content": []any{map[string]any{"type": "tool_use", "name": "SubagentHandback", "input": map[string]string{"message": msg}}}}})
+		os.WriteFile(filepath.Join(sub, "agent-a1.jsonl"), append(b, '\n'), 0o666)
+	}
+	run := func(lines string) string {
+		os.WriteFile(tr, []byte(lines), 0o666)
+		os.RemoveAll(filepath.Join(hubHome(), "sessions"))
+		return claudeStopTurn(tr, sid, "").list
+	}
+	full := sU + sReview(sid) + sRes + sAgent + launch + hand + sDone
+	reply("交付\n- 第 1 行：已做｜a.go")
+	if got := run(full); got != "" {
+		t.Fatalf("清单合格应放行：%q", got)
+	}
+	reply("交付\n- 第 1 行：未做｜没复测")
+	if got := run(full); !strings.Contains(got, "第 1 行未做") {
+		t.Fatalf("未做应拦：%q", got)
+	}
+	os.WriteFile(tr, []byte(full), 0o666)
+	turn := claudeStopTurn(tr, sid, "")
+	if r := stopReason("claude", sid, tr, turn); !strings.Contains(r, "第 1 行未做") {
+		t.Fatalf("Stop 应拦：%q", r)
+	}
+	if r := stopReason("claude", sid, tr, turn); r != "" {
+		t.Fatalf("清单一轮只拦一次：%q", r)
+	}
+	if got := run(sU + sReview(sid) + sRes + sDone); !strings.Contains(got, "没有派停下复核") {
+		t.Fatalf("跑了 review 没派复核应拦：%q", got)
+	}
+	if got := run(sU + sReview(sid) + sRes + launch + hand + sReview(sid) + sRes + sDone); !strings.Contains(got, "没有派停下复核") {
+		t.Fatalf("复核派在最后一次 review 之前，不算：%q", got)
+	}
+	if got := run(sU + sBash + sRes + sDone); got != "" {
+		t.Fatalf("没跑 review 不查清单：%q", got)
+	}
+}
+
+// Codex：判词"交付"但清单有未做，或没有清单，Stop 拦一次。
+func TestStopCodexList(t *testing.T) {
+	isolateReview(t)
+	sid := codexParentID
+	tr := codexTranscript(t, codexCorrection)
+	var out bytes.Buffer
+	if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+		t.Fatal(err)
+	}
+	name := "/root/" + reviewTask(t, out.String())
+	event := func(item map[string]any) string {
+		b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}})
+		return string(b)
+	}
+	activity := func(kind string) string {
+		return event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": kind, "agent_thread_id": "check-1"})
+	}
+	result := func(payload string) string {
+		msg := "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n" + payload
+		b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": name, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
+		return string(b)
+	}
+	prepare := event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": out.String()})
+	for _, tc := range []struct {
+		payload string
+		block   bool
+	}{
+		{"交付\n- 第 1 行：已做｜现场", false},
+		{"交付\n- 第 1 行：未做｜没复测", true},
+		{"交付\n证据来自现场", true},
+	} {
+		t.Setenv("AGENT_HUB_HOME", t.TempDir())
+		rows := codexCorrection + "\n" + prepare + "\n" + activity("started") + "\n" + activity("completed") + "\n" + result(tc.payload) + "\n"
+		os.WriteFile(tr, []byte(rows), 0600)
+		turn, _ := codexStopTurn(tr, sid, "done")
+		r := stopReason("codex", sid, tr, turn)
+		if (r != "") != tc.block || (tc.block && !strings.Contains(r, "清单")) {
+			t.Errorf("%q: want block %v, got %q", tc.payload, tc.block, r)
+		}
+		if tc.block {
+			if r := stopReason("codex", sid, tr, turn); r != "" {
+				t.Errorf("一轮只拦一次：%q", r)
+			}
+		}
+	}
+	main, _, err := reviewEvidence("codex", tr)
+	if err != nil || !strings.Contains(main, "停下复核清单要逐条交代的输入\n\n第 1 行") {
+		t.Fatalf("材料应列出要交代的输入：%v", err)
 	}
 }
