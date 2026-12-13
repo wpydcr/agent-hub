@@ -50,6 +50,11 @@ func isReview(cmd, sid string) bool {
 	return sid != "" && strings.Contains(cmd, "review --tool") && strings.Contains(cmd, sid)
 }
 
+// 本会话的 wait：命令带 wait --transcript 和本会话 ID（原生记录文件名就是会话 ID）。
+func isWait(cmd, sid string) bool {
+	return sid != "" && strings.Contains(cmd, " wait --transcript ") && strings.Contains(cmd, sid)
+}
+
 // 返回拦截理由；空表示放行。没记下次数就不拦，免得每次停都拦。
 func stopReason(tool, sid, transcript string, t stopTurn) string {
 	if t.round == 0 || (t.waiting && len(t.hub) == 0) || !sessRE.MatchString(sid) {
@@ -209,7 +214,8 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 						if p.Name == "TaskStop" {
 							delete(tasks, p.Input.TaskID)
 						}
-						if claudeActs[p.Name] {
+						// 等本会话复核交回的 wait 不算动手，否则每轮"review、派复核、wait"后都多拦一次（A21a12）
+						if claudeActs[p.Name] && !isWait(p.Input.Command, sid) {
 							t.acted = !isReview(p.Input.Command, sid)
 						}
 					}

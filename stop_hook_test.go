@@ -61,6 +61,10 @@ func sReview(sid string) string {
 	return `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"PowerShell","input":{"command":"& 'agent-hub.exe' review --tool claude --transcript 'x.jsonl' --session '` + sid + `'"}}]}}` + "\n"
 }
 
+func sWait(sid string) string {
+	return `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"PowerShell","input":{"command":"& 'agent-hub.exe' wait --transcript 'C:\\p\\` + sid + `.jsonl' a1"}}]}}` + "\n"
+}
+
 // 提问判据沿用旧 asked()（A17b、A21b2a）：本轮结尾、收尾工具的 ask 为准，没有收尾工具时正文最后一段的问号；不按短语猜。
 func TestStopTurnAsk(t *testing.T) {
 	// 真实原文：A17b 对照 B1，冒烟 S-ask1 的结尾。无问号的交回判不出，是已知上限。
@@ -107,6 +111,8 @@ func TestStopTurnActed(t *testing.T) {
 		{"只读", sU + sRead + sRes + sDone, false},
 		{"改完跑了复核再派核查", sU + sEdit + sRes + sReview("a14b3501-sid") + sRes + sAgent + sRes + sDone, false},
 		{"复核之后又改", sU + sReview("a14b3501-sid") + sRes + sEdit + sRes + sDone, true},
+		{"复核后 wait 等交回", sU + sReview("a14b3501-sid") + sRes + sAgent + sRes + sWait("a14b3501-sid") + sRes + sDone, false},
+		{"改了文件再 wait", sU + sEdit + sRes + sWait("a14b3501-sid") + sRes + sDone, true},
 		{"别的会话的 review", sU + sEdit + sRes + sReviewOther + sRes + sDone, true},
 		{"上一轮动的手", sU + sEdit + sRes + sDone + sU + sRead + sRes + sDone, false},
 		{"子代理交回不开新一轮", openTask + sEdit + sRes + handA + sDone, true},
