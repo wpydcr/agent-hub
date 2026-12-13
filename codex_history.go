@@ -129,6 +129,17 @@ func (e codexRecord) relayed() (input string, users []string) {
 	return input, users
 }
 
+// 投递来源线程，平台写在 output 的 <source_thread_id> 里。子会话的汇报发进协调会话也是这个形式（那台电脑 87d0 第 4119 行是 c804 发进来的，A21b5g2）。
+func (e codexRecord) relaySource() string {
+	var out string
+	json.Unmarshal(e.Payload.Output, &out)
+	_, rest, _ := strings.Cut(out, "<source_thread_id>")
+	if id, _, _ := strings.Cut(rest, "</source_thread_id>"); strings.TrimSpace(id) != "" {
+		return strings.TrimSpace(id)
+	}
+	return "来源不明"
+}
+
 // item_completed 只收操作事件，跳过重复的助手文字。
 func readCodex(transcript string, visit func(codexRecord)) bool {
 	f, err := os.Open(transcript)
@@ -209,12 +220,12 @@ func codexDigest(transcript string) string {
 		}
 		input, us := e.relayed()
 		if input != "" {
-			delegated = append(delegated, fmt.Sprintf("第 %d 行 %s %s\n主会话转述，不是用户原话：\n%s", e.Line, e.Timestamp, e.Payload.Name, input))
+			delegated = append(delegated, fmt.Sprintf("第 %d 行 %s %s\n会话 %s 发来，转述，不是用户原话：\n%s", e.Line, e.Timestamp, e.Payload.Name, e.relaySource(), input))
 		}
 		for _, u := range us { // 每次转达都抓近期消息，同一句会反复出现：按正文去重
 			if u = strings.TrimSpace(u); u != "" && !seen[u] {
 				seen[u] = true
-				relayed = append(relayed, cut(u, 500)) // 截 500 字：同"用户最近的原话"，自定，无出处（A22g 盘点-A A004）
+				relayed = append(relayed, cut(u, 500)+"（会话 "+e.relaySource()+"，不晚于 "+e.Timestamp+"）") // 截 500 字：同"用户最近的原话"，自定，无出处（A22g 盘点-A A004）
 			}
 		}
 		if e.Payload.Type == "message" && e.Payload.Role == "assistant" {
@@ -237,7 +248,8 @@ func codexDigest(transcript string) string {
 	}
 	section := ""
 	if len(relayed) > 0 { // 这些是用户原话，但不是本线程里人打的字，不算进"距用户上一条消息"
-		section = "\n\n## 主会话的用户原话（桌面版转达时从发送方线程抓取）\n\n- " + strings.Join(firstLast(relayed, digestUsers), "\n- ")
+		// 平台每次投递都抓发送方最近的用户原话、不带时间；发送方用户不再说话时，同一句每次都在（87d0 收 c804 13 次，A21b5g2）。只留首次，标来源和首次投递时刻。
+		section = "\n\n## 别的会话转来的用户原话（平台投递时从发送方会话抓取；括号里是来源会话和首次投递时刻，话不晚于这时说的；投递之后的指令和变更可能缺失）\n\n- " + strings.Join(firstLast(relayed, digestUsers), "\n- ")
 	}
 	if len(delegated) > 0 { // 第 1 条加最后 5 条：自定，无出处（A22g 盘点-A A006）
 		section += "\n\n## 原生委派来源\n\n" + strings.Join(firstLast(delegated, 5), "\n\n")

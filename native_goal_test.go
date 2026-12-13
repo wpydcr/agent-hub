@@ -134,7 +134,7 @@ func TestNativeGoalObjectiveKeepsOnlyUserResult(t *testing.T) {
 func TestRestartWhenPremiseWrong(t *testing.T) {
 	checker := readFile(t, filepath.Join("agents", "checker.md"))
 	mid := checker[strings.Index(checker, "## 中途复查"):strings.Index(checker, "## 停下复核")]
-	for _, want := range []string{"5. 摘要的\"原生 Goal\"一节或本会话的委托里", "\"重开\"、\"停下报告\"或\"继续\"", "第 4 项或第 5 项成立，写\"重开\"", "写\"重开\"时，列出新会话第一条消息要带的内容", "主会话的用户原话"} {
+	for _, want := range []string{"5. 摘要的\"原生 Goal\"一节或本会话的委托里", "\"重开\"、\"停下报告\"或\"继续\"", "第 4 项或第 5 项成立，写\"重开\"", "写\"重开\"时，列出新会话第一条消息要带的内容", "别的会话转来的用户原话"} {
 		if !strings.Contains(mid, want) {
 			t.Errorf("checker 中途复查缺 %q", want)
 		}

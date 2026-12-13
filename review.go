@@ -81,6 +81,7 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 	lastInput, lastKind := "", ""
 	previousAnswer, replyTo := 0, 0
 	human := false
+	relaySeen := map[string]bool{} // 同一句每次投递都被抓，只在首次列（A21b5g2）
 	writeSource := func(lastLine int) {
 		if src == 0 {
 			return
@@ -134,11 +135,22 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 						// 主会话用 create_thread、send_message_to_thread 转来的消息（A20e）：只收这类转话的子会话原先找不到起点。
 						// 带抓取的用户原话时 kind 不含"委派"，human 为真，不出"本会话没有人类原话出处"。
 						if input, users := c.relayed(); input != "" || len(users) > 0 {
-							open = fmt.Sprintf("第 %d 行 %s %s\n主会话转述，不是用户原话：\n%s", n, c.Timestamp, c.Payload.Name, input)
-							kind = "主会话转话（委派来源）"
+							from := c.relaySource()
+							open = fmt.Sprintf("第 %d 行 %s %s\n会话 %s 发来，转述，不是用户原话：\n%s", n, c.Timestamp, c.Payload.Name, from, input)
+							kind = "别的会话转话（委派来源）"
+							var fresh []string
+							for _, u := range users {
+								if !relaySeen[u] {
+									relaySeen[u], fresh = true, append(fresh, u)
+								}
+							}
 							if len(users) > 0 {
-								open += "\n\n转达时从主会话线程抓取的用户原话（不是本线程里人打的字）：\n- " + strings.Join(users, "\n- ")
-								kind = "主会话转话，含转达时抓取的用户原话"
+								kind = "别的会话转话，含投递时抓取的用户原话"
+								list := "：\n- " + strings.Join(fresh, "\n- ")
+								if len(fresh) == 0 {
+									list = "：与前面投递已列的相同，不再列。"
+								}
+								open += fmt.Sprintf("\n\n平台投递时从发送方会话 %s 抓取的用户原话，不晚于 %s 说的（不是本线程里人打的字；投递之后的指令和变更可能缺失）", from, c.Timestamp) + list
 							}
 						}
 					}

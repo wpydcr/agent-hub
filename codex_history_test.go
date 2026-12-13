@@ -131,15 +131,19 @@ func TestCodexDigestRelayedUserMessages(t *testing.T) {
 		codexRelay("event_msg", "send_message_to_thread", "事件里的副本", "user: 事件副本里的话"),
 		codexRelay("response_item", "send_message_to_thread", "主会话写的纠正", second))
 	got := codexDigest(f)
-	sec := "## 主会话的用户原话（桌面版转达时从发送方线程抓取）"
+	sec := "## 别的会话转来的用户原话"
 	if !strings.Contains(got, sec) || strings.Count(got, "只做网页筛选，先别管导出") != 1 || !strings.Contains(got, "范围改了：只要下拉框\n第二行也是用户的话") {
 		t.Errorf("没收齐转来的用户原话，或没去重：%s", got)
 	}
 	if strings.Contains(got, "事件副本") || strings.Contains(got, "我去开子会话") || strings.Contains(got, "已开出") {
 		t.Errorf("收了 event_msg 副本或助手的话：%s", got)
 	}
-	if i := strings.Index(got, "## 原生委派来源"); i < strings.Index(got, sec) || !strings.Contains(got[i:], "主会话转述，不是用户原话：\n主会话写的纠正") || !strings.Contains(got[i:], "主会话写的第一条委托") {
+	if i := strings.Index(got, "## 原生委派来源"); i < strings.Index(got, sec) || !strings.Contains(got[i:], "会话 01a2-main 发来，转述，不是用户原话：\n主会话写的纠正") || !strings.Contains(got[i:], "主会话写的第一条委托") {
 		t.Errorf("主会话转述没进原生委派来源：%s", got)
+	}
+	// 带来源会话和首次投递时刻（A21b5g2）：去掉 → 红。
+	if !strings.Contains(got, "只做网页筛选，先别管导出（会话 01a2-main，不晚于 2026-12-11T11:52:00.000Z）") {
+		t.Errorf("转来的原话没标来源会话和首次投递时刻：%s", got)
 	}
 	if !strings.Contains(got, "距用户上一条消息：-1 分钟") {
 		t.Errorf("转来的原话不是本线程人打的字，不该算进距用户上一条消息：%s", got)

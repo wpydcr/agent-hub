@@ -461,12 +461,36 @@ func TestReviewCodexRelayedOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := string(data)
-	for _, want := range []string{"主会话转话，含转达时抓取的用户原话", "create_thread", "主会话转述，不是用户原话：\n主会话写的委托", "不是本线程里人打的字）：\n- 只做网页筛选"} {
+	for _, want := range []string{"别的会话转话，含投递时抓取的用户原话", "create_thread", "会话 01a2-main 发来，转述，不是用户原话：\n主会话写的委托", "从发送方会话 01a2-main 抓取的用户原话，不晚于 2026-12-11T11:52:00.000Z 说的", "不是本线程里人打的字；投递之后的指令和变更可能缺失）：\n- 只做网页筛选"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("材料缺 %q：%s", want, got)
 		}
 	}
 	if main, _ := os.ReadFile(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "relayed.review.md")); strings.Contains(string(main), "本会话没有人类原话出处") {
 		t.Errorf("转话里带了用户原话，不该说没有人类原话出处：%s", main)
+	}
+}
+
+// A21b5g2：那台电脑 87d0 收 c804 的 13 次投递，每次都抓到 c804 用户 12-12 19:03 那句，材料列了 10 多次、标成"从主会话抓取"。
+// 同一句只在首次投递处列，后面写"不再列"；标来源会话。去掉去重 → "同一句列了"红；去掉来源 → "没标来源"红。
+func TestReviewCodexRelayedDedup(t *testing.T) {
+	home := isolateReview(t)
+	sender := ">>> SENDER USER MESSAGES START\nassistant: 子会话汇报\nuser: 继续优化到稳定25fps。\n>>> SENDER USER MESSAGES END"
+	tr := goalTranscript(t, codexRules, codexRelay("response_item", "send_message_to_thread", "13 汇报一", sender),
+		codexRelay("response_item", "send_message_to_thread", "13 汇报二", sender), codexCodeTool, reviewCommandResult)
+	var out bytes.Buffer
+	if err := run([]string{"review", "--tool", "codex", "--session", "dedup", "--transcript", tr}, home, &out); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "dedup.review.sources.md"))
+	got := string(data)
+	if n := strings.Count(got, "继续优化到稳定25fps"); n != 1 {
+		t.Errorf("同一句列了 %d 次：%s", n, got)
+	}
+	if !strings.Contains(got, "13 汇报二") || !strings.Contains(got, "与前面投递已列的相同，不再列。") {
+		t.Errorf("第二次投递应列出转述、注明原话不再列：%s", got)
+	}
+	if strings.Contains(got, "主会话") || !strings.Contains(got, "会话 01a2-main 发来") {
+		t.Errorf("没标来源会话，或仍写主会话：%s", got)
 	}
 }
