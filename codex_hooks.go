@@ -633,6 +633,34 @@ func successorChain(root, id string) []string {
 	}
 }
 
+// 接任提醒（A20e1）：某个 <旧>.successor 写着本会话时，下一次调工具送一次，已送记在 <本会话>.succeeded（只归程序管）。
+// 不走 restart.json：接任者自己 set 进行中时 acknowledgeWork 会删掉那条，那台电脑 87d0 一次都没收到。
+func successionNotice(sid string) string {
+	done := filepath.Join(hubHome(), "sessions", sid+".succeeded")
+	if _, err := os.Stat(done); !sessRE.MatchString(sid) || err == nil {
+		return ""
+	}
+	prev := map[string]string{} // 新 → 旧
+	files, _ := filepath.Glob(successorFile("*"))
+	for _, p := range files {
+		old := strings.TrimSuffix(filepath.Base(p), ".successor")
+		if next := successorOf("", old); next != "" {
+			prev[next] = old
+		}
+	}
+	chain := []string{}
+	for id := prev[sid]; id != "" && id != sid && !slices.Contains(chain, id); id = prev[id] {
+		chain = append([]string{id}, chain...)
+	}
+	if len(chain) == 0 || len(readChildren(sid)) == 0 { // 没转来子会话（执行会话重开）就没有协调分工可转
+		return ""
+	}
+	writeFile(done, []byte(now().Format(time.RFC3339))) // 写不下就每次都送，看得见
+	return "[agent-hub 接任] 你接任了前任会话。前任会话链（最早一任到上一任）：" + strings.Join(chain, " → ") +
+		"。前任协调的子会话已转给你。用户交给协调者的、协调这些子会话的分工随接任交给你，不为它问用户。" +
+		"用户本人的原话在链上最早的那几任里；要核，就用 read_thread 读整条链。题干里代理写的\"限定在这个会话\"之类，不是用户的限定。\n"
+}
+
 // 本会话是开它的会话的接任者（新主会话）：开它的会话沿接任链能走到本会话。
 // 旧主会话用 create_thread 开新主会话，新主会话的 thread_source、转达行和执行会话一样，只有交接记录分得开。
 func codexSuccessor(root, sid string) bool {
@@ -1031,7 +1059,7 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 			}
 		}
 		// 重开提醒不看本会话关联的项目和进行中节点：记录里带着节点所在的项目根（A21a5c1）
-		return context(restartNotice(input.SessionID) + s)
+		return context(restartNotice(input.SessionID) + successionNotice(input.SessionID) + s)
 	default:
 		return fmt.Errorf("不支持的 Codex 钩子事件：%s", event)
 	}
