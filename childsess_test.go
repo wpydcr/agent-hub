@@ -219,6 +219,16 @@ func TestCodexChildrenRegistry(t *testing.T) {
 	if strings.Contains(p, csChild2) {
 		t.Errorf("归档的子会话仍列出：%s", p)
 	}
+	// 用户直接对子会话打字（UserPromptSubmit 记录）：协调会话那一行带时间，标题带 read_thread 动作（A20e2）。去掉这一项 → 红。
+	if strings.Contains(p, "，用户最近直接打字 ") {
+		t.Errorf("子会话没有用户打字记录，也列了打字时间：%s", p)
+	}
+	b, _ := json.Marshal(hookSeen{Time: time.Date(2026, 12, 12, 12, 6, 0, 0, time.UTC)})
+	writeFile(hookSeenFile(csChild, "UserPromptSubmit"), b)
+	if p := childrenText(csParent); !strings.Contains(p, "- "+csChild+"，最近活动 2026-12-12T12:15Z，用户最近直接打字 2026-12-12T12:06Z，项目 ") || !strings.Contains(p, "先用 read_thread 读它") {
+		t.Errorf("协调会话看不到用户直接对子会话打字：%s", p)
+	}
+	os.Remove(hookSeenFile(csChild, "UserPromptSubmit"))
 	// 定期反思也带清单，并写进中途复查摘要：重开开出的主会话不收用户消息（那台电脑 12-13）。去掉 codexReflection 里的 kids → 红。
 	os.WriteFile(filepath.Join(home, "AGENT_HUB_HOME", "sessions", csParent+".reflect"), []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)), 0o600)
 	if r := codexReflection(dir, csParent, trP); !strings.Contains(r, "你开的子会话") || !strings.Contains(r, csChild) {

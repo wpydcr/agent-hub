@@ -730,6 +730,11 @@ func childrenText(sid string) string {
 			when = last.UTC().Format(timeFmt) + "Z"
 		}
 		fmt.Fprintf(&b, "- %s，最近活动 %s", r.Session, when)
+		// UserPromptSubmit 只在人打字时跑，create_thread、send_message_to_thread 转来的不跑（那台电脑 87d0 没有这份记录）。
+		// 用户直接对子会话说的话协调会话看不到：87d0 12-13 不知道用户已对 c527 说"解决抖动啊！"，下了相反的限制（A20e2）。
+		if t := lastHook(r.Session, "UserPromptSubmit"); !t.IsZero() {
+			fmt.Fprintf(&b, "，用户最近直接打字 %sZ", t.UTC().Format(timeFmt))
+		}
 		if r.Root != "" {
 			fmt.Fprintf(&b, "，项目 %s", r.Root)
 		}
@@ -738,7 +743,7 @@ func childrenText(sid string) string {
 	if b.Len() == 0 {
 		return ""
 	}
-	return "你开的子会话（没归档的；进展用 read_thread 读）：\n" + b.String()
+	return "你开的子会话（没归档的；进展用 read_thread 读。用户在子会话里直接打的字你看不到：给有\"用户最近直接打字\"的子会话分工、下限制以前，先用 read_thread 读它）：\n" + b.String()
 }
 
 // 程序自己的状态（~/.agent-hub/sessions/<协调它的会话>.restart.json），不写进人读的文件。
