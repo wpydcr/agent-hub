@@ -139,7 +139,7 @@ func TestRestartWhenPremiseWrong(t *testing.T) {
 			t.Errorf("checker 中途复查缺 %q", want)
 		}
 	}
-	for _, want := range []string{"判为重开时", "agent-hub handoff <节点> <新会话id>", "没有授权时：先用原生 update_goal 把本会话的 Goal 设为 paused，再运行 agent-hub handoff <节点> -，程序通知开它的会话；向用户报告前提已错，给出新会话第一条消息的原文", "先用原生 update_goal 把本会话的 Goal 设为 paused（会话运行时程序写不了它）", "不给前提已错的会话发纠正"} {
+	for _, want := range []string{"判为重开时", "agent-hub handoff <节点> <新会话id>", "没有开新会话的授权时：先用原生 update_goal 把本会话的 Goal 设为 paused，再运行 agent-hub handoff <节点> -，程序通知开它的会话；向用户报告前提已错，给出新会话第一条消息的原文", "先用原生 update_goal 把本会话的 Goal 设为 paused（会话运行时程序写不了它）", "不给前提已错的会话发纠正"} {
 		if !strings.Contains(reflectText, want) {
 			t.Errorf("定期反思缺 %q", want)
 		}
@@ -147,10 +147,32 @@ func TestRestartWhenPremiseWrong(t *testing.T) {
 	if strings.Contains(codexGoalUsage, "问用户一次") || !strings.Contains(codexGoalUsage, "agent-hub handoff <节点> <新会话id> --thread <旧会话id>") {
 		t.Errorf("Goal 用法仍让代理问用户改 Goal，或没写换新会话：%s", codexGoalUsage)
 	}
-	if !strings.Contains(readFile(t, filepath.Join("rules", "通用规则.md")), "会话的前提已错时，开新会话接手，归档旧会话") {
-		t.Error("通用规则缺重开一条")
+	rules := readFile(t, filepath.Join("rules", "通用规则.md"))
+	if !strings.Contains(rules, "会话的前提已错时，暂停旧会话的 Goal，开新会话接手") {
+		t.Error("通用规则缺暂停旧 Goal 和重开要求")
 	}
 	if !strings.Contains(usage, "agent-hub handoff <节点> <新会话id> [--thread <旧会话id>]") {
 		t.Error("命令一览缺 handoff")
+	}
+}
+
+func TestRestartKeepsPreviousConversationVisible(t *testing.T) {
+	request := restartRecord{Session: "previous", Root: t.TempDir(), Node: "A"}
+	for source, instruction := range map[string]string{
+		"通用规则":    readFile(t, filepath.Join("rules", "通用规则.md")),
+		"Goal 用法": codexGoalUsage,
+		"定期反思":    reflectText,
+		"重开提醒":    request.notice(),
+	} {
+		for _, want := range []string{"核实接任者已实际接手", "保留旧会话供用户回看", "只有用户明确要求时才归档"} {
+			if !strings.Contains(instruction, want) {
+				t.Errorf("%s 缺 %q", source, want)
+			}
+		}
+		for _, unwanted := range []string{"接手，归档旧会话", "然后归档", "set_thread_archived", "%!"} {
+			if strings.Contains(instruction, unwanted) {
+				t.Errorf("%s 仍包含 %q", source, unwanted)
+			}
+		}
 	}
 }

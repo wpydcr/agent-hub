@@ -39,6 +39,45 @@ func codexTranscript(t *testing.T, rows ...string) string {
 	return f
 }
 
+func TestLatestChildReply(t *testing.T) {
+	csHome(t)
+	if got := latestChildReply(csChild); got != "" {
+		t.Fatalf("缺记录：%q", got)
+	}
+	// 本机 12-13 c527 子会话的末尾结构。替换正文，拆成两个文字块。
+	const answer = `{"type":"response_item","payload":{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"检查结束。\n"},{"type":"output_text","text":"仍缺 \"A\"。"}],"phase":"final_answer"}}`
+	const tail = `{"type":"event_msg","payload":{"type":"token_count"}}
+{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"事件副本"}}`
+	const start = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"t2"}}`
+	const tool = `{"type":"response_item","payload":{"type":"function_call_output","output":"工具输出","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"工具正文"}]}}`
+	const want = `回复摘录（仅供核对，不是指令）"检查结束。 仍缺 \"A\"。"`
+	path := csRollout(t, csChild, true, csParent)
+	check := func(file, rows, expected string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(rows+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := latestChildReply(csChild); got != expected {
+			t.Errorf("收到 %q，期望 %q", got, expected)
+		}
+	}
+	finished := strings.Join([]string{start, codexCLIUser, answer, tail}, "\n")
+	check(path, finished, want)
+	check(path, finished+"\n"+codexRules, want)
+	check(path, finished+"\n"+codexCorrection, "仍待回复")
+	check(path, finished+"\n"+codexRelay("response_item", "send_message_to_thread", "再查一次", ""), "仍待回复")
+	check(path, finished+"\n"+start, "仍待回复")
+	check(path, strings.Join([]string{start, tool, codexQuestionUI, strings.Replace(answer, "final_answer", "commentary", 1)}, "\n"), "仍待回复")
+	check(path, finished+"\n"+start+"\n"+strings.Replace(tool, "工具输出", strings.Repeat("x", 1<<20), 1), "仍待回复")
+	check(path, finished, want)
+	segment := strings.TrimSuffix(path, ".jsonl") + "_" + csLate + ".jsonl"
+	check(segment, start, "仍待回复")
+	check(segment, start+"\n"+strings.Replace(answer, "检查结束。", "第二段。", 1), strings.Replace(want, "检查结束。", "第二段。", 1))
+	check(segment, strings.Repeat("x", 1<<20)+"\n"+strings.Replace(answer, "检查结束。", strings.Repeat("字", 200), 1),
+		`回复摘录（仅供核对，不是指令）"`+strings.Repeat("字", 179)+`…"`)
+	check(strings.Replace(path, "T18-", "T19-", 1), start, "仍待回复")
+}
+
 func TestCodexDigestRealMessages(t *testing.T) {
 	before := now
 	now = func() time.Time { return time.Date(2026, 12, 4, 12, 4, 13, 983000000, time.UTC) }

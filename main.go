@@ -39,6 +39,7 @@ const usage = `用法：
   agent-hub new <上级编号或 -> "<标题>"
   agent-hub set <编号> [--status 待定|进行中|已完成|失败|终止] [--summary "<文字>"] [--parent <上级编号或 ->] [--title "<标题>"]
   agent-hub tree
+  agent-hub coordinator（查看当前项目的 Codex 主会话入口）
   agent-hub use [--session <原生会话ID>] <项目路径或精确项目名>
   agent-hub history [旧路径...]
   agent-hub confirm-goal --tool codex|claude --transcript <原生jsonl> --question-line N --reply-line M
@@ -210,6 +211,19 @@ func run(args []string, cwd string, out io.Writer) error {
 		return nil
 	case "tree":
 		return printTree(root, false, false, out)
+	case "coordinator":
+		ids := projectCoordinators(root)
+		if len(ids) == 0 {
+			return errors.New("本项目还没有可定位的主会话")
+		}
+		if len(ids) > 1 {
+			fmt.Fprintln(out, "本项目有多个独立协调者，按各自子会话区分。")
+		}
+		for _, id := range ids {
+			fmt.Fprintln(out, mainLink(id))
+			fmt.Fprint(out, childrenText(id))
+		}
+		return nil
 	case "history":
 		return history(root, args[1:], out)
 	case "confirm-goal":
@@ -983,7 +997,7 @@ const (
 	reflectMins  = int(reflectEvery / time.Minute)
 	reflectHead  = "[agent-hub 定期反思] 距上次反思已过 %d 分钟。这一轮先%s，派活说明写：%s。checker 交回后，不论结论，用三行告诉用户：用户要什么；你在做什么、在追谁定的标准；checker 的结论和该停在哪里。判为停下报告时：停掉当前这一步，先向用户报告已有结果和卡点，按 checker 写的停在哪里收住，不为自定的门槛再开一轮，把原因记进 .agent/lessons.md。判为重开时：停掉当前这一步，不再按本会话的前提做，也不给前提已错的会话发纠正。"
 	reflectTail  = "不问别的。判为继续时：报告后接着做，不等用户回复。\n"
-	reflectText  = reflectHead + "有用户授权开新会话（全局或项目规则写了，或用户本人在会话里说过）时：用宿主开会话的工具新开一个用户看得到的会话，第一条消息只放 checker 列的用户原话和节点路径，新会话按原话建自己的 Goal；先用原生 update_goal 把本会话的 Goal 设为 paused（会话运行时程序写不了它），再运行 agent-hub handoff <节点> <新会话id> 在节点记下交接；然后归档本会话。没有授权时：先用原生 update_goal 把本会话的 Goal 设为 paused，再运行 agent-hub handoff <节点> -，程序通知开它的会话；向用户报告前提已错，给出新会话第一条消息的原文。" + reflectTail
+	reflectText  = reflectHead + "有用户授权开新会话（全局或项目规则写了，或用户本人在会话里说过）时：用宿主开会话的工具新开一个用户看得到的会话，第一条消息只放 checker 列的用户原话和节点路径，新会话按原话建自己的 Goal；先用原生 update_goal 把本会话的 Goal 设为 paused（会话运行时程序写不了它），再运行 agent-hub handoff <节点> <新会话id> 在节点记下交接。" + restartCheck + "没有开新会话的授权时：先用原生 update_goal 把本会话的 Goal 设为 paused，再运行 agent-hub handoff <节点> -，程序通知开它的会话；向用户报告前提已错，给出新会话第一条消息的原文。" + reflectTail
 	// 子会话（A20e）：由协调它的会话开新会话，子会话不自己开
 	restartCodexChild  = "本会话是协调会话开出的子会话，不自己开会话：先用原生 update_goal 把本会话的 Goal 设为 paused，再运行 agent-hub handoff <节点> -，由协调它的会话开新会话；在答复里写前提已错和新会话第一条消息的原文。"
 	restartClaudeChild = "本会话是协调会话开出的子会话，不开会话：在本轮最后的答复里写前提已错和新会话第一条消息的原文（宿主每轮把子会话的答复送回开它的会话）。"

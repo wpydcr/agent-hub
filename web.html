@@ -43,7 +43,7 @@ textarea { width: 100%; min-height: 360px; font: 13px/1.5 Consolas, "Microsoft Y
 </style>
 </head>
 <body>
-<header><span id="projs"></span><input id="q" placeholder="搜编号、标题、摘要（本项目全部功能）"><span id="stats"></span></header>
+<header><span id="projs"></span><span id="coordinators"></span><input id="q" placeholder="搜编号、标题、摘要（本项目全部功能）"><span id="stats"></span></header>
 <div id="wrap"><aside id="tabs"></aside><main id="main"></main></div>
 <script>
 const ORDER = ['进行中', '待定', '已完成', '失败', '终止'], GONE = new Set(['失败', '终止']); // 状态定义（A19a10）：已完成是在用；失败、终止是不在用
@@ -108,6 +108,9 @@ function build() {
 function render() {
   const p = projects[P], ns = p.Nodes || [], q = $('#q').value.trim().toLowerCase(), plain = !q && !S;
   history.replaceState(null, '', '#' + P + '/' + encodeURIComponent(T));
+  $('#coordinators').innerHTML = (p.Coordinators || []).map(id =>
+    `<a href="codex://threads/${encodeURIComponent(id)}?hostId=local" title="${esc(id)}">打开主会话${p.Coordinators.length > 1 ? ' · ' + esc(id.slice(-8)) : ''}</a>`
+  ).join(' · ');
   $('#projs').innerHTML = projects.length < 2 ? '' : projects.map((x, i) => `<button data-p="${i}" class="${i === P ? 'on' : ''}" title="${esc(x.Path)}">${esc(x.Path.split(/[\\/]/).pop())}</button>`).join(' ');
   $('#stats').innerHTML = ORDER.map(s => { const c = ns.filter(n => st(n) === s).length; return c ? `<button class="s-${s}${S === s ? ' on' : ''}" data-s="${s}" title="列出全部${s}的节点，再点取消">${s} ${c}</button>` : ''; }).join('');
   $('#tabs').innerHTML = tabs.map(t => {

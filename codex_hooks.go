@@ -22,7 +22,9 @@ const codexRoleUsage = `Codex 的 agent-hub 技能由插件提供：使用 agent
 
 `
 
-const codexGoalUsage = `[agent-hub 原生 Goal] 仅实际执行节点的会话接入。用户或系统/开发者指令已明确要求原生 Goal 时，先按本次委托确定节点，读其输入里的目的和用户原话（不从完成标准出发：完成标准是代理写的），再调用 get_goal。已有属于本次委托的 unfinished Goal 就沿用，相关子步骤不替换它；其他委托的 unfinished Goal 不覆盖。没有 Goal 或旧 Goal 已 complete 时，调用 create_goal。objective 只写用户要的结果，引用户原话，加节点路径；不得缩小原委托。每一句都要对得上用户原话，对不上的不写。不写代理自定的门槛、时长、做法，完成标准里标"自定"的也不写：它们写进节点 README，标"自定"。原因：Goal 建后代理改不了 objective（create_goal 遇未完成的 Goal 报错，update_goal 只改状态），自定的写进去，就锁住它一轮轮续跑。Goal 或委托的前提已错时，不改 Goal，不发纠正让它续跑：按定期反思"判为重开时"的做法换新会话。你开出的会话报告前提已错，或你发现它的 Goal、委托与用户后来的原话冲突时，同样不给它发纠正：有授权时，新开会话接手，运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id>，然后归档旧会话；没有授权时向用户报告。它没有授权、运行了 agent-hub handoff <节点> - 时，你下一次调工具会收到替它重开的提醒。不要从全项目进行中节点批量创建 Goal。没有明确要求时不擅自创建。仅在用户明确指定时设置 token_budget。
+const restartCheck = "查看新会话做了什么，核实接任者已实际接手。保留旧会话供用户回看。只有用户明确要求时才归档旧会话。"
+
+const codexGoalUsage = `[agent-hub 原生 Goal] 仅实际执行节点的会话接入。用户或系统/开发者指令已明确要求原生 Goal 时，先按本次委托确定节点，读其输入里的目的和用户原话（不从完成标准出发：完成标准是代理写的），再调用 get_goal。已有属于本次委托的 unfinished Goal 就沿用，相关子步骤不替换它；其他委托的 unfinished Goal 不覆盖。没有 Goal 或旧 Goal 已 complete 时，调用 create_goal。objective 只写用户要的结果，引用户原话，加节点路径；不得缩小原委托。每一句都要对得上用户原话，对不上的不写。不写代理自定的门槛、时长、做法，完成标准里标"自定"的也不写：它们写进节点 README，标"自定"。原因：Goal 建后代理改不了 objective（create_goal 遇未完成的 Goal 报错，update_goal 只改状态），自定的写进去，就锁住它一轮轮续跑。Goal 或委托的前提已错时，不改 Goal 的目标，不发纠正让它续跑：按定期反思"判为重开时"的做法换新会话。你开出的会话报告前提已错，或你发现它的 Goal、委托与用户后来的原话冲突时，同样不给它发纠正：有授权时，新开会话接手，运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id> 暂停旧会话的 Goal。` + restartCheck + `没有开新会话的授权时向用户报告。它没有开新会话的授权、运行了 agent-hub handoff <节点> - 时，你下一次调工具会收到替它重开的提醒。不要从全项目进行中节点批量创建 Goal。没有明确要求时不擅自创建。仅在用户明确指定时设置 token_budget。
 Goal 维持执行，不证明完成。核心结果已按原条件达到并经独立 checker 核验后，才用 update_goal 标 complete；不能用核验 bug 存在、测试通过或节点状态替代结果。先报告已有子结果，继续未完成核心工作。真实阻塞仍须遵守原生连续三回合且不能自行推进的规则。用户主动暂停遵守原生规则。没有这些工具的会话保持现有工作方式，不声称 Goal 已开启。本程序不代调 Goal 工具。
 
 `
@@ -375,7 +377,7 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 	if moved := readChildren(thread); next != "-" && len(moved) > 0 {
 		err := editList(childrenFile(next), func(rs []childRecord) []childRecord {
 			for _, m := range moved {
-				if !hasChild(rs, m.Session) {
+				if m.Session != next && !hasChild(rs, m.Session) {
 					rs = append(rs, m)
 				}
 			}
@@ -395,6 +397,7 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 		if err := transferRestarts(thread, next); err != nil {
 			return err
 		}
+		fmt.Fprint(out, coordinatorContext(thread))
 	}
 	// 收件方是现在协调它的会话：先找登记；没登记时，开它的会话沿接任链走到底
 	parent := coordinatorOf(thread)
@@ -633,6 +636,72 @@ func successorChain(root, id string) []string {
 	}
 }
 
+// 归属只看登记和交接，不从标题、所在目录或最近活动猜。沿多级委派回到最上层。
+func mainThread(sid string) string {
+	seen := map[string]bool{}
+	for sessRE.MatchString(sid) && !seen[sid] {
+		seen[sid] = true
+		if next := successorOf("", sid); next != "" {
+			sid = next
+			continue
+		}
+		if parent := coordinatorOf(sid); parent != "" && parent != sid {
+			sid = parent
+			continue
+		}
+		if !codexArchived(sid) && len(readChildren(sid)) > 0 {
+			return sid
+		}
+		break
+	}
+	return ""
+}
+
+func mainLink(id string) string {
+	return "[打开主会话](thread://" + id + "?hostId=local)"
+}
+
+func coordinatorContext(sid string) string {
+	id := mainThread(sid)
+	if id == "" {
+		return ""
+	}
+	link := mainLink(id)
+	if id == sid {
+		return "[agent-hub 主协调] 你是用户的统一入口 " + link + "。首次接手时在答复中给出此链接。宿主允许时用 set_thread_title 在原题前标明项目和“主协调”，保留原题。\n"
+	}
+	if successorOf("", sid) != "" {
+		return "[agent-hub 已交接] 保留本会话供回溯。不要恢复已交出的任务。把现任入口原样给用户 " + link + "。\n"
+	}
+	return "[agent-hub 子会话] 在给用户的答复中原样附上 " + link + "。把结果和阻塞写回节点，由主会话跟进，不让用户传话。\n"
+}
+
+// 同一项目可能有多组独立的会话。只列有登记依据的入口。
+func projectCoordinators(root string) []string {
+	var ids []string
+	files, _ := filepath.Glob(childrenFile("*"))
+	for _, f := range files {
+		id := strings.TrimSuffix(filepath.Base(f), ".children.json")
+		if !sessRE.MatchString(id) {
+			continue
+		}
+		b, _ := readBinding(id)
+		if b.Root == "" && b.Workspace != "" {
+			b.Root, _ = findRoot(b.Workspace)
+		}
+		if b.Root != "" && b.Root != root {
+			continue
+		}
+		if b.Root == "" && !slices.ContainsFunc(readChildren(id), func(r childRecord) bool { return r.Root == root }) {
+			continue
+		}
+		if mainThread(id) == id {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 // 接任提醒（A20e1）：某个 <旧>.successor 写着本会话时，下一次调工具送一次，已送记在 <本会话>.succeeded（只归程序管）。
 // 不走 restart.json：接任者自己 set 进行中时 acknowledgeWork 会删掉那条，那台电脑 87d0 一次都没收到。
 func successionNotice(sid string) string {
@@ -714,7 +783,7 @@ func childrenText(sid string) string {
 	}
 	var b strings.Builder
 	for _, r := range readChildren(sid) {
-		if codexArchived(r.Session) {
+		if !sessRE.MatchString(r.Session) || r.Session == sid || successorOf("", r.Session) != "" || codexArchived(r.Session) {
 			continue
 		}
 		// 取本程序钩子记录里的时间，不取 rollout 修改时间：Windows 上 Codex 一直开着 rollout 追加写，
@@ -738,12 +807,45 @@ func childrenText(sid string) string {
 		if r.Root != "" {
 			fmt.Fprintf(&b, "，项目 %s", r.Root)
 		}
+		if reply := latestChildReply(r.Session); reply != "" {
+			fmt.Fprintf(&b, "，%s", reply)
+		}
 		b.WriteString("\n")
 	}
 	if b.Len() == 0 {
 		return ""
 	}
-	return "你开的子会话（没归档的；进展用 read_thread 读。用户在子会话里直接打的字你看不到：给有\"用户最近直接打字\"的子会话分工、下限制以前，先用 read_thread 读它）：\n" + b.String()
+	return "[agent-hub 协调] 按本次委托核对各路反馈，缺失或有冲突时用 read_thread 查证。跟进未完项，向用户统一汇总结果、阻塞和后续负责人。不要让用户逐个询问。\n你开的子会话（没归档的；进展用 read_thread 读。用户在子会话里直接打的字你看不到：给有\"用户最近直接打字\"的子会话分工、下限制以前，先用 read_thread 读它）：\n" + b.String()
+}
+
+// 有新登记、用户直接改口、子会话停下时，协调者下次使用工具就能看见。
+// 只去重提示。这个签名不表示接手成功，也不控制 Stop。
+func coordinationUpdate(sid string) string {
+	if !sessRE.MatchString(sid) {
+		return ""
+	}
+	rs := readChildren(sid)
+	if len(rs) == 0 {
+		return ""
+	}
+	var state strings.Builder
+	for _, r := range rs {
+		if r.Session == sid || !sessRE.MatchString(r.Session) {
+			continue
+		}
+		fmt.Fprintln(&state, r.Session, lastHook(r.Session, "UserPromptSubmit"), lastHook(r.Session, "Stop"), successorOf("", r.Session), codexArchived(r.Session))
+	}
+	key := hashOf([]byte(state.String()))
+	file := filepath.Join(hubHome(), "sessions", sid+".feedback")
+	if prev, _ := os.ReadFile(file); string(prev) == key {
+		return ""
+	}
+	kids := childrenText(sid)
+	writeFile(file, []byte(key))
+	if kids == "" {
+		return ""
+	}
+	return coordinatorContext(sid) + kids
 }
 
 // 程序自己的状态（~/.agent-hub/sessions/<协调它的会话>.restart.json），不写进人读的文件。
@@ -873,7 +975,7 @@ func editList[T any](p string, f func([]T) []T) error {
 	})
 }
 
-const restartText = "[agent-hub 重开待接手] 你开的会话 %s（节点 %s）判了重开，前提已错。不给它发纠正。子代理用 spawn_agent 换新名字，fork_turns=none。独立会话有授权时用 create_thread，无授权时向用户报告。只给用户原话和节点路径。运行 %s handoff %s <新会话id> --thread %s。核实接任者更新节点后，只对独立会话用 set_thread_archived 归档 %s。\n"
+const restartText = "[agent-hub 重开待接手] 你开的会话 %s（节点 %s）判了重开，前提已错。不给它发纠正。子代理用 spawn_agent 换新名字，fork_turns=none。独立会话有授权时用 create_thread，无授权时向用户报告。只给用户原话和节点路径。运行 %s handoff %s <新会话id> --thread %s。" + restartCheck + "\n"
 
 func (r restartRecord) command() string {
 	exe, _ := os.Executable()
@@ -884,7 +986,7 @@ func (r restartRecord) notice() string {
 	if r.Next != "" {
 		return fmt.Sprintf("[agent-hub 重开待接手] 会话 %s 已指定接任者 %s，项目 %s 的节点 %s 仍待接任者更新。核实执行者状态。接任者已中断且任务未完时，从用户原话和节点重派。\n", r.Session, r.Next, r.Root, r.Node)
 	}
-	return fmt.Sprintf(restartText, r.Session, r.Node, r.command(), r.Node, r.Session, r.Session)
+	return fmt.Sprintf(restartText, r.Session, r.Node, r.command(), r.Node, r.Session)
 }
 
 // 恢复会话、收到用户消息或停下复核时重新读取。只读，不消耗待办。
@@ -942,7 +1044,7 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if event == "Stop" || event == "UserPromptSubmit" || event == "PostToolUse" {
+	if event == "Stop" || event == "PostToolUse" {
 		codexRegisterChild(raw, cwd)
 	}
 	if event == "Stop" {
@@ -988,6 +1090,8 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		if identity.ID == "" {
 			text.WriteString(reviewReminder("codex", currentID, input.Transcript))
 			text.WriteString(pendingRestart(currentID))
+			text.WriteString(coordinatorContext(currentID))
+			text.WriteString(childrenText(currentID))
 			text.WriteString(codexGoalStart)
 		} else if event == "SubagentStart" || role == "" {
 			s, err := codexChildRole(identity, input.Transcript)
@@ -1035,11 +1139,14 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		if input.AgentID != "" {
 			return nil
 		}
+		// 首次用户输入也会建立项目绑定，登记时要读到这个工作区。
+		codexRegisterChild(raw, cwd)
 		var text strings.Builder
 		if err := promptSubmitFor(bytes.NewReader(raw), cwd, &text, false); err != nil {
 			return err
 		}
 		text.WriteString(pendingRestart(currentID))
+		text.WriteString(coordinatorContext(currentID))
 		return context(text.String())
 	case "PostToolUse":
 		s := ""
@@ -1064,7 +1171,11 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 			}
 		}
 		// 重开提醒不看本会话关联的项目和进行中节点：记录里带着节点所在的项目根（A21a5c1）
-		return context(restartNotice(input.SessionID) + successionNotice(input.SessionID) + s)
+		update := coordinationUpdate(input.SessionID)
+		if strings.Contains(s, "[agent-hub 协调]") {
+			update = ""
+		}
+		return context(restartNotice(input.SessionID) + successionNotice(input.SessionID) + update + s)
 	default:
 		return fmt.Errorf("不支持的 Codex 钩子事件：%s", event)
 	}

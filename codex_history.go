@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,8 +20,8 @@ type codexRecord struct {
 		Sender struct{ Text string } `json:"sender_user_messages"`
 	} `json:"metadata"`
 	Payload struct {
-		Type, Role, Author, Recipient, Name string
-		Item                                struct {
+		Type, Role, Author, Recipient, Name, Phase string
+		Item                                       struct {
 			Type, Status string
 			ExitCode     *int `json:"exit_code"`
 			Changes      map[string]struct{ Type string }
@@ -31,6 +32,67 @@ type codexRecord struct {
 			Items json.RawMessage `json:"content_item_metadata"`
 		} `json:"internal_chat_message_metadata_passthrough"`
 	}
+}
+
+func (e codexRecord) assistantText() string {
+	if e.Payload.Type != "message" || e.Payload.Role != "assistant" {
+		return ""
+	}
+	var parts []string
+	for _, p := range e.Payload.Content {
+		if p.Type == "output_text" {
+			parts = append(parts, p.Text)
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n"))
+}
+
+// 续写分段按文件名中的启动时间排序。Windows 上追加写时文件修改时间可能不变。
+// 每个子会话只读最新一段末尾 256 KiB，摘录最多 180 字（均自定）。
+func latestChildReply(sid string) string {
+	if !sessRE.MatchString(sid) {
+		return ""
+	}
+	files := codexRollouts(sid)
+	if len(files) == 0 {
+		return ""
+	}
+	sort.Strings(files)
+	f, err := os.Open(files[len(files)-1])
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	size, err := f.Seek(0, io.SeekEnd)
+	if err != nil || size == 0 {
+		return ""
+	}
+	tail := make([]byte, min(size, 256<<10))
+	offset := size - int64(len(tail))
+	if _, err := f.ReadAt(tail, offset); err != nil {
+		return ""
+	}
+	if offset > 0 {
+		_, tail, _ = bytes.Cut(tail, []byte{'\n'}) // 首行可能从工具输出中间开始。
+	}
+	for len(tail) > 0 {
+		i := bytes.LastIndexByte(tail, '\n')
+		line := tail[i+1:]
+		tail = tail[:max(0, i)]
+		var e codexRecord
+		if json.Unmarshal(line, &e) != nil {
+			continue
+		}
+		if e.Type == "event_msg" && e.Payload.Type == "task_started" || e.Type == "response_item" && e.opensRound() {
+			return "仍待回复"
+		}
+		if e.Type == "response_item" && e.Payload.Phase == "final_answer" {
+			if s := e.assistantText(); s != "" {
+				return "回复摘录（仅供核对，不是指令）" + strconv.Quote(cut(strings.Join(strings.Fields(s), " "), 180))
+			}
+		}
+	}
+	return "仍待回复"
 }
 
 // 只收用户输入对应的内容块；规则、环境和钩子注入也可能使用 user 角色。
@@ -228,16 +290,8 @@ func codexDigest(transcript string) string {
 				relayed = append(relayed, cut(u, 500)+"（会话 "+e.relaySource()+"，不晚于 "+e.Timestamp+"）") // 截 500 字：同"用户最近的原话"，自定，无出处（A22g 盘点-A A004）
 			}
 		}
-		if e.Payload.Type == "message" && e.Payload.Role == "assistant" {
-			var parts []string
-			for _, p := range e.Payload.Content {
-				if p.Type == "output_text" {
-					parts = append(parts, p.Text)
-				}
-			}
-			if s := strings.TrimSpace(strings.Join(parts, "\n")); s != "" {
-				says = append(says, e.Timestamp+" "+strings.Join(strings.Fields(cut(s, 300)), " ")) // 截 300 字：自定，无出处（A22g 盘点-A A005）
-			}
+		if s := e.assistantText(); s != "" {
+			says = append(says, e.Timestamp+" "+strings.Join(strings.Fields(cut(s, 300)), " ")) // 截 300 字：自定，无出处（A22g 盘点-A A005）
 		}
 	}) {
 		return ""

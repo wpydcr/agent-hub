@@ -126,6 +126,91 @@ func successorScenario(t *testing.T, withFile bool) {
 	}
 }
 
+func TestMainContactAfterHandoff(t *testing.T) {
+	csHome(t)
+	pause := codexPause
+	codexPause = func(string, io.Writer) error { return nil }
+	defer func() { codexPause = pause }()
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	mustRun(t, dir, "new", "-", "协调")
+	tr := map[string]string{}
+	for _, id := range []string{csParent, csChild, csChild2, csNewTop} {
+		parent := csParent
+		if id == csParent {
+			parent = ""
+		}
+		tr[id] = csRollout(t, id, parent != "", parent)
+		csHook(t, "UserPromptSubmit", id, tr[id], dir)
+	}
+	link := "thread://" + csNewTop + "?hostId=local"
+	if out := mustRun(t, dir, "handoff", "A", csNewTop, "--thread", csParent); !strings.Contains(out, link) {
+		t.Error("旧入口没有可转发的现任链接")
+	}
+	if hasChild(readChildren(csNewTop), csNewTop) {
+		t.Error("主会话登记成自己的子会话")
+	}
+	t.Setenv("CODEX_THREAD_ID", csNewTop)
+	mustRun(t, dir, "set", "A", "--status", "进行中")
+	// 已安装旧版本发过一次接任通知。升级后没有新用户输入。
+	if err := os.WriteFile(filepath.Join(hubHome(), "sessions", csNewTop+".succeeded"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	first := csHook(t, "PostToolUse", csNewTop, tr[csNewTop], dir)
+	for _, want := range []string{csChild, csChild2, "统一汇总", "主协调"} {
+		if !strings.Contains(first, want) {
+			t.Errorf("写进度后缺接任任务 %q", want)
+		}
+	}
+	if again := csHook(t, "PostToolUse", csNewTop, tr[csNewTop], dir); strings.Contains(again, "统一汇总") {
+		t.Error("无变更却重复打断")
+	}
+	// 两路独立结果到达，主会话没有收到新的用户消息。
+	for id, answer := range map[string]string{csChild: "已验收播放", csChild2: "待修复延迟"} {
+		f, err := os.OpenFile(tr[id], os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.WriteString(`{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"` + answer + `"}]}}` + "\n")
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeFile(hookSeenFile(id, "Stop"), []byte(`{"time":"2026-12-13T12:55:00Z"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := csHook(t, "PostToolUse", csNewTop, tr[csNewTop], dir)
+	if !strings.Contains(got, "已验收播放") || !strings.Contains(got, "待修复延迟") {
+		t.Errorf("未送达两路反馈 %s", got)
+	}
+	mustRun(t, dir, "review", "--tool", "codex", "--session", csNewTop, "--transcript", tr[csNewTop])
+	review := readFile(t, filepath.Join(hubHome(), "sessions", csNewTop+".review.md"))
+	if !strings.Contains(review, "待修复延迟") || !strings.Contains(review, "已验收播放") || !strings.Contains(review, "协调复核") {
+		t.Error("未复核实际反馈")
+	}
+	for _, id := range []string{csChild, csNewTop, csParent} {
+		for _, event := range []string{"SessionStart", "UserPromptSubmit"} {
+			got := csHook(t, event, id, tr[id], dir)
+			if !strings.Contains(got, link) {
+				t.Errorf("%s %s 找不到现任", id, event)
+			}
+			if id == csNewTop && (!strings.Contains(got, csChild2) || !strings.Contains(got, "统一汇总")) {
+				t.Error("恢复后丢失职责")
+			}
+		}
+	}
+	if got := mustRun(t, dir, "coordinator"); !strings.Contains(got, link) || strings.Contains(got, "thread://"+csParent) {
+		t.Errorf("项目入口错误 %s", got)
+	}
+	if ids := projectView(dir).Coordinators; len(ids) != 1 || ids[0] != csNewTop {
+		t.Errorf("项目网页入口错误 %v", ids)
+	}
+	if ids := projectView(t.TempDir()).Coordinators; len(ids) != 0 {
+		t.Errorf("串到其他项目 %v", ids)
+	}
+}
+
 // 接任提醒（A20e1），照那台电脑 87d0 的顺序：87d0 已有钩子记录之后，f046 才 handoff 给它；87d0 自己 set 进行中，restart.json 被删。
 // 旧版只靠 restart.json 送"待接手"，87d0 一次都没收到。会红的地方：PostToolUse 不调 successionNotice → "没收到"红；
 // 不写 .succeeded → "又送了一次"红。
@@ -173,7 +258,8 @@ func TestSuccessionNotice(t *testing.T) {
 			t.Errorf("接任提醒缺 %q：%s", want, r)
 		}
 	}
-	if strings.Contains(r, s87d0) {
+	chain, _, _ := strings.Cut(r, "。前任协调的子会话")
+	if strings.Contains(chain, s87d0) {
 		t.Errorf("前任链里列了本会话：%s", r)
 	}
 	if r := csHook(t, "PostToolUse", s87d0, tr[s87d0], dir); strings.Contains(r, "[agent-hub 接任]") {

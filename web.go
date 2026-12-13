@@ -85,14 +85,15 @@ type webNode struct {
 }
 
 type webProject struct {
-	Path  string
-	Nodes []webNode
-	Files map[string]fileView
-	Error string
+	Coordinators []string
+	Path         string
+	Nodes        []webNode
+	Files        map[string]fileView
+	Error        string
 }
 
 func projectView(root string) webProject {
-	p := webProject{Path: root, Files: map[string]fileView{}}
+	p := webProject{Path: root, Files: map[string]fileView{}, Coordinators: projectCoordinators(root)}
 	names, err := listNodes(root)
 	if err != nil {
 		p.Error = err.Error()
