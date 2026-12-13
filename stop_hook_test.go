@@ -57,6 +57,13 @@ const (
 	sReviewOther = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"PowerShell","input":{"command":"& 'agent-hub.exe' review --tool claude --transcript 'x.jsonl' --session 'c57f36f8'"}}]}}` + "\n"
 )
 
+// checker 交回（Claude 记录 origin.handback），report 是交回正文。
+func checkerBack(report string) string {
+	b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": "Another Claude session sent a message"}, "isMeta": true,
+		"origin": map[string]any{"kind": "peer", "handback": true, "name": "agent-hub:checker", "handbackReportText": report}})
+	return string(b) + "\n"
+}
+
 func sReview(sid string) string {
 	return `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"PowerShell","input":{"command":"& 'agent-hub.exe' review --tool claude --transcript 'x.jsonl' --session '` + sid + `'"}}]}}` + "\n"
 }
@@ -106,7 +113,10 @@ func TestStopTurnActed(t *testing.T) {
 		{"跑了命令没跑复核", sU + sBash + sRes + sDone, true},
 		{"只读", sU + sRead + sRes + sDone, false},
 		{"改完跑了复核再派核查", sU + sEdit + sRes + sReview("a14b3501-sid") + sRes + sAgent + sRes + sDone, false},
-		{"复核之后又改", sU + sReview("a14b3501-sid") + sRes + sEdit + sRes + sDone, true},
+		// 一轮只复核一次（A21b2c1b，用户 12-13"收尾代理会一直挂着停不下来"）：复核后按意见改不再拦；checker 判"继续"后的工作要再复核。
+		{"复核之后又改", sU + sReview("a14b3501-sid") + sRes + sEdit + sRes + sDone, false},
+		{"复核判继续后又改", sU + sReview("a14b3501-sid") + sRes + checkerBack("[harness: note]\n继续\n依据……") + sEdit + sRes + sDone, true},
+		{"复核判交付后又改", sU + sReview("a14b3501-sid") + sRes + checkerBack("决定：交付。先改两处") + sEdit + sRes + sDone, false},
 		{"别的会话的 review", sU + sEdit + sRes + sReviewOther + sRes + sDone, true},
 		{"上一轮动的手", sU + sEdit + sRes + sDone + sU + sRead + sRes + sDone, false},
 		{"子代理交回不开新一轮", openTask + sEdit + sRes + handA + sDone, true},
@@ -196,12 +206,9 @@ func TestStopHookOncePerRound(t *testing.T) {
 	if r := hook(yi+sAgent+handA+sWrap, nil); r != "" {
 		t.Fatalf("本轮已拦过提问，再问应放行：%s", r)
 	}
-	// 同一轮里又动了手没复核：甲类还没拦过，拦一次；之后再停放行
-	if r := hook(yi+sAgent+handA+sEdit+sRes+sDone, nil); !strings.Contains(r, stopActText) || strings.Contains(r, stopAskText) {
-		t.Fatalf("甲应拦一次：%s", r)
-	}
+	// 同一轮复核过之后按意见又动了手：不再拦（A21b2c1b）
 	if r := hook(yi+sAgent+handA+sEdit+sRes+sDone, nil); r != "" {
-		t.Fatalf("甲已拦过，应放行：%s", r)
+		t.Fatalf("本轮已复核，之后动手应放行：%s", r)
 	}
 	// 用户新消息开新一轮：动手又提问，一次拦下两类
 	next := yi + sAgent + handA + sEdit + sRes + `{"type":"user","message":{"content":"按你说的改"}}` + "\n" + sBash + sRes + sAsk
@@ -283,8 +290,9 @@ func TestCodexStopReviewEvidence(t *testing.T) {
 		{"failed", cmd(plain, out, 1), true},
 		{"mention", cmd("echo "+plain, plain, 0), true},
 		{"incomplete", cmd(plain, strings.Split(out, "\n")[0], 0), true},
-		{"later command", ok + "\n" + cmd("go test", "", 0), true},
-		{"later edit", ok + "\n" + `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange"}}}`, true},
+		// 本轮有了有效复核，之后动手不按"动了手没复核"拦；"继续"、没交回由 check.reason() 拦（A21b2c1b）
+		{"later command", ok + "\n" + cmd("go test", "", 0), false},
+		{"later edit", ok + "\n" + `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange"}}}`, false},
 	} {
 		if err := os.WriteFile(tr, []byte(codexCorrection+"\n"+tc.events+"\n"), 0600); err != nil {
 			t.Fatal(err)
@@ -386,7 +394,8 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 				rows = codexCorrection + "\n"
 				check(action+"\n", false, true)
 				check(next, active, false)
-				check(action+"\n", active, true)
+				// 这一轮动手已拦过一次：新复核交付后再动手不再拦，否则"复核、改、再拦、再复核"无限转（用户 12-13"收尾代理会一直挂着停不下来"）。
+				check(action+"\n", active, false)
 			}
 		})
 	}
@@ -403,7 +412,7 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 		{"prose", done + result(name, "FINAL_ANSWER", "现在交付第一轮"), true},
 		{"current verdict", done + ok, false},
 		{"blocked", done + result(name, "FINAL_ANSWER", "阻塞"), false},
-		{"later action", done + ok + "\n" + event(map[string]any{"type": "FileChange"}), true},
+		{"later action", done + ok + "\n" + event(map[string]any{"type": "FileChange"}), false},
 		{"worker interrupted after review", done + ok + "\n" + event(map[string]any{"type": "SubAgentActivity", "kind": "interrupted", "agent_path": "/root/work"}), true},
 		{"worker started after review", done + ok + "\n" + event(map[string]any{"type": "SubAgentActivity", "kind": "started", "agent_path": "/root/work"}), true},
 		{"new message", done + ok + "\n" + codexCorrection, false},

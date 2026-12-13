@@ -38,7 +38,10 @@ type record struct {
 	// 续接摘要带 isCompactSummary；origin.kind 是 human（用户输入，含斜杠命令、粘贴）、peer（跨会话消息、交回）、task-notification（A19c 第 10 条，本机记录实查）
 	IsCompactSummary bool `json:"isCompactSummary"`
 	Origin           struct {
-		Kind string `json:"kind"`
+		Kind     string `json:"kind"`
+		Handback bool   `json:"handback"`
+		Name     string `json:"name"`
+		Report   string `json:"handbackReportText"`
 	} `json:"origin"`
 	Operation string          `json:"operation"`
 	Content   json.RawMessage `json:"content"` // Claude 的 queue-operation：用户在助手干活时插进来的消息

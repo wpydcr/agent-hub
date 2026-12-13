@@ -133,6 +133,7 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 	r := bufio.NewReaderSize(fh, 1<<20)
 	var say, ask string
 	wrapped := false
+	reviewed := false // 本轮跑过本会话的 review：之后按复核意见动手不再拦，一轮只复核一次（A21b2c1b）
 	tasks := map[string]time.Time{} // 后台任务 → 启动或最近续跑的时间
 	var at time.Time
 	for n := 1; ; n++ {
@@ -148,7 +149,11 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 				msg = text(e.Message.Content)
 				// 回合中途人打的消息（Queued）不开新一轮：清了 acted，中途消息前动手没复核、之后只回话就停，会漏拦（A21b5f）
 				if open, _ := opener(e, e.said(), meta); open != "" && !e.Queued {
-					t.round, t.acted, say, ask, wrapped = n, false, "", "", false
+					t.round, t.acted, say, ask, wrapped, reviewed = n, false, "", "", false, false
+				}
+				// checker 交回第一行判"继续"：之后的工作还要再复核一次（停下复核和中途复查都算，宁多拦一次）。
+				if o := e.Origin; o.Handback && o.Name == "agent-hub:checker" && checkerSaysContinue(o.Report) {
+					reviewed = false
 				}
 				var bg struct {
 					IsAsync          bool
@@ -193,7 +198,10 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 							delete(tasks, p.Input.TaskID)
 						}
 						if claudeActs[p.Name] {
-							t.acted = !isReview(p.Input.Command, sid)
+							if isReview(p.Input.Command, sid) {
+								reviewed = true
+							}
+							t.acted = !reviewed
 						}
 					}
 				}
@@ -353,7 +361,8 @@ func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
 				switch e.Payload.Item.Type {
 				case "CommandExecution":
 					reviewed, path := e.Payload.Item.reviewResult(sid)
-					t.acted = !reviewed
+					// 本轮有了有效复核，之后动手不再按"动了手没复核"拦；判"继续"、没交回由 check.reason() 拦（A21b2c1b）
+					t.acted = !reviewed && check.path == ""
 					// 命令和编辑会使放行失效，但不能撤销检查者要求的工作。
 					// 只有新的有效复核才能替换上次决定及待核对的执行记录。
 					if reviewed {
@@ -378,7 +387,7 @@ func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
 						check.completed = check.thread == item.AgentThread
 					}
 				case "FileChange":
-					t.acted = true
+					t.acted = check.path == ""
 				}
 			}
 		}
@@ -440,4 +449,19 @@ func lastPara(s string) string {
 		}
 	}
 	return ""
+}
+
+// checker 交回的第一行（跳过平台加的 [harness: ...] 说明和 Markdown 标记）是不是"继续"。
+func checkerSaysContinue(report string) bool {
+	for line := range strings.Lines(report) {
+		line = strings.TrimLeft(strings.TrimSpace(line), "#* ")
+		if line == "" || strings.HasPrefix(line, "[harness:") {
+			continue
+		}
+		for _, p := range []string{"结论：", "决定："} {
+			line = strings.TrimPrefix(line, p)
+		}
+		return strings.HasPrefix(strings.TrimSpace(line), "继续")
+	}
+	return false
 }
