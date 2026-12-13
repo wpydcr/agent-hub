@@ -21,7 +21,7 @@ func reviewTask(t *testing.T, text string) string {
 func TestCodexReviewUsesFreshNativeInstances(t *testing.T) {
 	seen := map[string]bool{}
 	for range 2 {
-		name := reviewTask(t, reviewDispatch("codex", "current.review.md"))
+		name := reviewTask(t, reviewDispatch("codex", "current.review.md", ""))
 		if seen[name] || !strings.HasPrefix(name, "agent_hub_checker_stop__") {
 			t.Fatal("本次复核复用了旧原生路径：", name)
 		}
@@ -37,7 +37,7 @@ func TestCodexReviewCarriesCurrentRoleSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := reviewDispatch("codex", "current.review.md")
+	text := reviewDispatch("codex", "current.review.md", "")
 	role := filepath.Join(filepath.Dir(filepath.Dir(exe)), "agents", "checker.md")
 	if !strings.Contains(text, role) || !strings.Contains(text, "先读取角色文件") || !strings.Contains(text, "current.review.md") {
 		t.Fatalf("标准派活没有自带可执行的角色加载步骤：%s", text)

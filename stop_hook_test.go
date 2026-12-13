@@ -57,13 +57,6 @@ const (
 	sReviewOther = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"PowerShell","input":{"command":"& 'agent-hub.exe' review --tool claude --transcript 'x.jsonl' --session 'c57f36f8'"}}]}}` + "\n"
 )
 
-// checker 交回（Claude 记录 origin.handback），report 是交回正文。
-func checkerBack(report string) string {
-	b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": "Another Claude session sent a message"}, "isMeta": true,
-		"origin": map[string]any{"kind": "peer", "handback": true, "name": "agent-hub:checker", "handbackReportText": report}})
-	return string(b) + "\n"
-}
-
 func sReview(sid string) string {
 	return `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"PowerShell","input":{"command":"& 'agent-hub.exe' review --tool claude --transcript 'x.jsonl' --session '` + sid + `'"}}]}}` + "\n"
 }
@@ -113,10 +106,7 @@ func TestStopTurnActed(t *testing.T) {
 		{"跑了命令没跑复核", sU + sBash + sRes + sDone, true},
 		{"只读", sU + sRead + sRes + sDone, false},
 		{"改完跑了复核再派核查", sU + sEdit + sRes + sReview("a14b3501-sid") + sRes + sAgent + sRes + sDone, false},
-		// 一轮只复核一次（A21b2c1b，用户 12-13"收尾代理会一直挂着停不下来"）：复核后按意见改不再拦；checker 判"继续"后的工作要再复核。
-		{"复核之后又改", sU + sReview("a14b3501-sid") + sRes + sEdit + sRes + sDone, false},
-		{"复核判继续后又改", sU + sReview("a14b3501-sid") + sRes + checkerBack("[harness: note]\n继续\n依据……") + sEdit + sRes + sDone, true},
-		{"复核判交付后又改", sU + sReview("a14b3501-sid") + sRes + checkerBack("决定：交付。先改两处") + sEdit + sRes + sDone, false},
+		{"复核之后又改", sU + sReview("a14b3501-sid") + sRes + sEdit + sRes + sDone, true},
 		{"别的会话的 review", sU + sEdit + sRes + sReviewOther + sRes + sDone, true},
 		{"上一轮动的手", sU + sEdit + sRes + sDone + sU + sRead + sRes + sDone, false},
 		{"子代理交回不开新一轮", openTask + sEdit + sRes + handA + sDone, true},
@@ -206,9 +196,12 @@ func TestStopHookOncePerRound(t *testing.T) {
 	if r := hook(yi+sAgent+handA+sWrap, nil); r != "" {
 		t.Fatalf("本轮已拦过提问，再问应放行：%s", r)
 	}
-	// 同一轮复核过之后按意见又动了手：不再拦（A21b2c1b）
+	// 同一轮里又动了手没复核：甲类还没拦过，拦一次；之后再停放行
+	if r := hook(yi+sAgent+handA+sEdit+sRes+sDone, nil); !strings.Contains(r, stopActText) || strings.Contains(r, stopAskText) {
+		t.Fatalf("甲应拦一次：%s", r)
+	}
 	if r := hook(yi+sAgent+handA+sEdit+sRes+sDone, nil); r != "" {
-		t.Fatalf("本轮已复核，之后动手应放行：%s", r)
+		t.Fatalf("甲已拦过，应放行：%s", r)
 	}
 	// 用户新消息开新一轮：动手又提问，一次拦下两类
 	next := yi + sAgent + handA + sEdit + sRes + `{"type":"user","message":{"content":"按你说的改"}}` + "\n" + sBash + sRes + sAsk
@@ -290,9 +283,8 @@ func TestCodexStopReviewEvidence(t *testing.T) {
 		{"failed", cmd(plain, out, 1), true},
 		{"mention", cmd("echo "+plain, plain, 0), true},
 		{"incomplete", cmd(plain, strings.Split(out, "\n")[0], 0), true},
-		// 本轮有了有效复核，之后动手不按"动了手没复核"拦；"继续"、没交回由 check.reason() 拦（A21b2c1b）
-		{"later command", ok + "\n" + cmd("go test", "", 0), false},
-		{"later edit", ok + "\n" + `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange"}}}`, false},
+		{"later command", ok + "\n" + cmd("go test", "", 0), true},
+		{"later edit", ok + "\n" + `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange"}}}`, true},
 	} {
 		if err := os.WriteFile(tr, []byte(codexCorrection+"\n"+tc.events+"\n"), 0600); err != nil {
 			t.Fatal(err)
@@ -394,8 +386,7 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 				rows = codexCorrection + "\n"
 				check(action+"\n", false, true)
 				check(next, active, false)
-				// 这一轮动手已拦过一次：新复核交付后再动手不再拦，否则"复核、改、再拦、再复核"无限转（用户 12-13"收尾代理会一直挂着停不下来"）。
-				check(action+"\n", active, false)
+				check(action+"\n", active, true)
 			}
 		})
 	}
@@ -412,7 +403,7 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 		{"prose", done + result(name, "FINAL_ANSWER", "现在交付第一轮"), true},
 		{"current verdict", done + ok, false},
 		{"blocked", done + result(name, "FINAL_ANSWER", "阻塞"), false},
-		{"later action", done + ok + "\n" + event(map[string]any{"type": "FileChange"}), false},
+		{"later action", done + ok + "\n" + event(map[string]any{"type": "FileChange"}), true},
 		{"worker interrupted after review", done + ok + "\n" + event(map[string]any{"type": "SubAgentActivity", "kind": "interrupted", "agent_path": "/root/work"}), true},
 		{"worker started after review", done + ok + "\n" + event(map[string]any{"type": "SubAgentActivity", "kind": "started", "agent_path": "/root/work"}), true},
 		{"new message", done + ok + "\n" + codexCorrection, false},
@@ -503,5 +494,65 @@ func TestCodexStop(t *testing.T) {
 	}
 	if r := hook([]string{codexCorrection, codexCorrection, codexCorrection, codexCorrection, change}, map[string]any{"agent_id": "child"}); r != "" {
 		t.Fatalf("带 agent_id 应放行：%s", r)
+	}
+}
+
+// 本轮派出、没交回的 agent-hub 子代理：Stop 拦一次要求 wait，不按后台等待放行；别的子代理仍放行（A21a12，用户 12-13"钩子一直挂在后台不停"）。
+func TestStopWaitsHubAgent(t *testing.T) {
+	t.Setenv("AGENT_HUB_HOME", t.TempDir())
+	launch := `{"type":"user","message":{"content":[{"type":"tool_result","content":"Async agent launched"}]},"toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a1"}}` + "\n"
+	hand := `{"type":"user","isMeta":true,"message":{"content":"<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>"}}` + "\n"
+	tr := filepath.Join(t.TempDir(), "s.jsonl")
+	sub := filepath.Join(strings.TrimSuffix(tr, ".jsonl"), "subagents")
+	os.MkdirAll(sub, 0o777)
+	meta := func(typ string, done bool) {
+		b, _ := json.Marshal(map[string]any{"agentType": typ, "finished": done})
+		os.WriteFile(filepath.Join(sub, "agent-a1.meta.json"), b, 0o666)
+	}
+	sid := "a14b3501-sid"
+	turn := func(lines string) stopTurn {
+		os.WriteFile(tr, []byte(lines), 0o666)
+		return claudeStopTurn(tr, sid, "")
+	}
+	meta("agent-hub:checker", false)
+	got := turn(sU + launch + sDone)
+	if len(got.hub) != 1 || got.waiting {
+		t.Fatalf("复核没交回：hub=%v waiting=%v", got.hub, got.waiting)
+	}
+	if r := stopReason("claude", sid, tr, got); !strings.Contains(r, " wait --transcript ") || !strings.Contains(r, "a1") {
+		t.Fatalf("应拦下要求 wait：%q", r)
+	}
+	if r := stopReason("claude", sid, tr, got); r != "" {
+		t.Fatalf("一轮只拦一次：%q", r)
+	}
+	if got := turn(sU + launch + hand + sDone); len(got.hub) != 0 {
+		t.Fatalf("交回后不再等：%v", got.hub)
+	}
+	meta("general-purpose", false)
+	if got := turn(sU + launch + sDone); len(got.hub) != 0 || !got.waiting {
+		t.Fatalf("别的子代理仍按后台等待放行：hub=%v waiting=%v", got.hub, got.waiting)
+	}
+	meta("agent-hub:checker", false)
+	if got := turn(launch + sU + sDone); len(got.hub) != 0 {
+		t.Fatalf("上一轮派的不算本轮：%v", got.hub)
+	}
+}
+
+func TestWaitAgents(t *testing.T) {
+	tr := filepath.Join(t.TempDir(), "s.jsonl")
+	sub := filepath.Join(strings.TrimSuffix(tr, ".jsonl"), "subagents")
+	os.MkdirAll(sub, 0o777)
+	os.WriteFile(filepath.Join(sub, "agent-a1.meta.json"), []byte(`{"agentType":"agent-hub:checker","finished":true}`), 0o666)
+	os.WriteFile(filepath.Join(sub, "agent-a2.meta.json"), []byte(`{"agentType":"agent-hub:checker"}`), 0o666)
+	old, oldPoll := waitMax, waitPoll
+	waitMax, waitPoll = 50*time.Millisecond, 10*time.Millisecond
+	defer func() { waitMax, waitPoll = old, oldPoll }()
+	var b bytes.Buffer
+	if err := waitAgents([]string{"--transcript", tr, "a1"}, &b); err != nil || !strings.Contains(b.String(), "已交回") {
+		t.Fatalf("已结束：%v %q", err, b.String())
+	}
+	b.Reset()
+	if err := waitAgents([]string{"--transcript", tr, "a1", "a2"}, &b); err != nil || !strings.Contains(b.String(), "a2") || strings.Contains(b.String(), "已交回") {
+		t.Fatalf("没结束要报超时：%v %q", err, b.String())
 	}
 }

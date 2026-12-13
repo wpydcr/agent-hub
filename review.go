@@ -60,7 +60,7 @@ func review(args []string, cwd string, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(out, reviewFileLabel+file)
-	fmt.Fprintln(out, reviewDispatch(*tool, file))
+	fmt.Fprintln(out, reviewDispatch(*tool, file, p))
 	return nil
 }
 
@@ -367,11 +367,11 @@ func reviewExitCode(line []byte) string {
 	return "未知（没有可用的原生结构化退出码；核对原记录，不据文字猜成功）"
 }
 
-func reviewDispatch(tool, file string) string {
+func reviewDispatch(tool, file, transcript string) string {
 	if tool == "codex" {
 		return codexStopDispatch + codexCheckName("agent_hub_checker_stop") + "，fork_turns 为 none。用本次生成的名字，不用 followup_task 复用旧核查。派活说明写：" + codexCheckerPrompt("停下复核", file) + "。本命令没有派发。等该检查者最终交回。判为继续时先完成缺项，重新复核。仅判为交付且结果核实后才结束委托和完成 Goal。正常回复用户，不以一行核对代替答复。"
 	}
-	return "下一步必须派独立的 agent-hub:checker，派活说明写：停下复核，摘要文件 " + file + "。本命令没有派发。父代理收到具体结论后实际执行，并正常回复用户；不以一行核对代替答复。"
+	return "下一步必须派独立的 agent-hub:checker，派活说明写：停下复核，摘要文件 " + file + "。本命令没有派发。" + claudeWaitText(transcript) + "父代理收到具体结论后实际执行，并正常回复用户；不以一行核对代替答复。"
 }
 
 // 启动协议自带同源角色入口。宿主漏送 SubagentStart 时，仍按当前规范执行。

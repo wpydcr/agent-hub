@@ -99,6 +99,9 @@ func run(args []string, cwd string, out io.Writer) error {
 	if args[0] == "review" {
 		return review(args[1:], cwd, out)
 	}
+	if args[0] == "wait" {
+		return waitAgents(args[1:], out)
+	}
 	if len(args) == 2 && args[0] == "hook" && args[1] == "checker-start" {
 		return checkerStart(os.Stdin, out)
 	}
@@ -858,7 +861,7 @@ agent-hub 命令在 Bash 与 PowerShell 的 PATH 上。写 agent-hub 即可。�
 一件事一个节点：
 1. 开始前，派 agent-hub:mounter 找上级节点和旧节点，它也找出项目文件里已有的相关产物。然后用 agent-hub new 建节点。在节点 README 的"## 输入"写目的、做什么、完成标准。然后派 agent-hub:checker。checker 判为不合理时，按它说的改，或不做并告诉用户。改动再小、只改规则或文档，也这样做。
 2. 开工时，set --status 进行中。工作过程中，在"## 处理流程"记关键步骤和决定。
-3. 做完时，在"## 结论"逐条写完成标准是否达到和证据。然后 set --status <状态> --summary "<结论一句话>"。状态说这个节点做出的东西现在怎样：在用的（包括后来被换回、或只等别处验证）已完成；停用、等用户定是否恢复的也已完成，摘要第一句写现停用及原因；不在用、被另一个节点的东西顶替的终止，摘要第一句写被谁取代、现在用什么；被用户去掉的终止；做了没成的失败；还在做的进行中，没开始的待定。失败或终止时，写出原因。最后派 agent-hub:curator。curator 交回全局候选时，派 agent-hub:reviewer。在派活说明里写上候选原文和原样记录。
+3. 做完时，在"## 结论"逐条写完成标准是否达到和证据。然后 set --status <状态> --summary "<结论一句话>"。状态说这个节点做出的东西现在怎样：在用的（包括后来被换回、或只等别处验证）已完成；停用、等用户定是否恢复的也已完成，摘要第一句写现停用及原因；不在用、被另一个节点的东西顶替的终止，摘要第一句写被谁取代、现在用什么；被用户去掉的终止；做了没成的失败；还在做的进行中，没开始的待定。失败或终止时，写出原因。最后派 agent-hub:curator。Claude 端派出的 agent-hub 代理都在后台：派完在同一轮运行 agent-hub wait --transcript <原生jsonl> <agentId> 等它交回（工具超时设 600000，默认 120 秒会把它转到后台），再答复用户。curator 交回全局候选时，派 agent-hub:reviewer。在派活说明里写上候选原文和原样记录。
 4. 把可独立完成的步骤交给新子代理或子会话。Codex 派子代理用 fork_turns=none。只给节点编号和路径、用户原话、任务边界及必要接口。执行者核对输入和现场，用 agent-hub set <编号> --summary "<做到哪一步、下一步>" 写进度。若前提已错，停用旧执行者，新开接手，只给用户原话和节点路径。先核对接手结果再结项。
 不要手写 frontmatter。用命令改状态和时间。
 `

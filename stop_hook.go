@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -38,6 +39,7 @@ type stopTurn struct {
 	ask     bool
 	acted   bool
 	waiting bool
+	hub     []string // Claude：本轮派出、还没交回的 agent-hub 子代理（A21a12）
 	check   stopCheck
 	work    string
 }
@@ -50,7 +52,7 @@ func isReview(cmd, sid string) bool {
 
 // 返回拦截理由；空表示放行。没记下次数就不拦，免得每次停都拦。
 func stopReason(tool, sid, transcript string, t stopTurn) string {
-	if t.round == 0 || t.waiting || !sessRE.MatchString(sid) {
+	if t.round == 0 || (t.waiting && len(t.hub) == 0) || !sessRE.MatchString(sid) {
 		return ""
 	}
 	var restart string
@@ -58,7 +60,7 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 		restart = pendingRestart(sid)
 	}
 	reason := t.check.reason()
-	if !t.ask && !t.acted && reason == "" && t.work == "" && restart == "" {
+	if !t.ask && !t.acted && reason == "" && t.work == "" && restart == "" && len(t.hub) == 0 {
 		return ""
 	}
 	f := filepath.Join(hubHome(), "sessions", sid+".stop.json")
@@ -67,6 +69,7 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 		Review                     string
 		Ask, Act, Work, Restart    bool
 		Pending, Invalid, Continue bool
+		Hub                        bool
 	}
 	var s stopState
 	if b, err := os.ReadFile(f); err == nil {
@@ -78,6 +81,19 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	// 派发名由每次 review 独立生成。新检查不能沿用上次的提醒记录。
 	if s.Review != t.check.path {
 		s = stopState{Round: t.round, Review: t.check.path, Ask: s.Ask, Restart: s.Restart}
+	}
+	// 宿主只给后台子代理：不等就结束本轮，答复后复核还挂在后台，交回又把会话叫起来（用户 12-13"钩子一直挂在后台不停"，A21a12）。
+	if len(t.hub) > 0 {
+		if s.Hub {
+			return ""
+		}
+		s.Hub = true
+		exe, err := os.Executable()
+		b, _ := json.Marshal(s)
+		if err != nil || os.MkdirAll(filepath.Dir(f), 0o777) != nil || writeFile(f, b) != nil {
+			return ""
+		}
+		return "[agent-hub 等交回] 本轮派出的 agent-hub 子代理还没交回：" + strings.Join(t.hub, "、") + "。不要结束本轮。现在在 " + shellName + " 运行 `" + waitCommand(exe, transcript, t.hub...) + "`（工具超时设 600000，默认 120 秒会把它转到后台），交回内容随命令结果送到；按结论做完，再给用户完整答复。"
 	}
 	text := ""
 	// 等待回信不能用掉随后“继续”的提醒。
@@ -133,7 +149,7 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 	r := bufio.NewReaderSize(fh, 1<<20)
 	var say, ask string
 	wrapped := false
-	reviewed := false // 本轮跑过本会话的 review：之后按复核意见动手不再拦，一轮只复核一次（A21b2c1b）
+	launched := map[string]int{}    // 后台任务 → 启动所在行，比本轮起点认"本轮派的"
 	tasks := map[string]time.Time{} // 后台任务 → 启动或最近续跑的时间
 	var at time.Time
 	for n := 1; ; n++ {
@@ -149,11 +165,7 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 				msg = text(e.Message.Content)
 				// 回合中途人打的消息（Queued）不开新一轮：清了 acted，中途消息前动手没复核、之后只回话就停，会漏拦（A21b5f）
 				if open, _ := opener(e, e.said(), meta); open != "" && !e.Queued {
-					t.round, t.acted, say, ask, wrapped, reviewed = n, false, "", "", false, false
-				}
-				// checker 交回第一行判"继续"：之后的工作还要再复核一次（停下复核和中途复查都算，宁多拦一次）。
-				if o := e.Origin; o.Handback && o.Name == "agent-hub:checker" && checkerSaysContinue(o.Report) {
-					reviewed = false
+					t.round, t.acted, say, ask, wrapped = n, false, "", "", false
 				}
 				var bg struct {
 					IsAsync          bool
@@ -168,7 +180,7 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 					}
 					for _, id := range ids {
 						if id != "" {
-							tasks[id] = at
+							tasks[id], launched[id] = at, n
 						}
 					}
 				}
@@ -198,10 +210,7 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 							delete(tasks, p.Input.TaskID)
 						}
 						if claudeActs[p.Name] {
-							if isReview(p.Input.Command, sid) {
-								reviewed = true
-							}
-							t.acted = !reviewed
+							t.acted = !isReview(p.Input.Command, sid)
 						}
 					}
 				}
@@ -216,8 +225,12 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 			break
 		}
 	}
-	for _, started := range tasks {
-		if at.Sub(started) < stopWaitMax {
+	for id, started := range tasks {
+		switch {
+		case at.Sub(started) >= stopWaitMax:
+		case launched[id] > t.round && hubAgent(transcript, id):
+			t.hub = append(t.hub, id)
+		default:
 			t.waiting = true
 		}
 	}
@@ -361,8 +374,7 @@ func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
 				switch e.Payload.Item.Type {
 				case "CommandExecution":
 					reviewed, path := e.Payload.Item.reviewResult(sid)
-					// 本轮有了有效复核，之后动手不再按"动了手没复核"拦；判"继续"、没交回由 check.reason() 拦（A21b2c1b）
-					t.acted = !reviewed && check.path == ""
+					t.acted = !reviewed
 					// 命令和编辑会使放行失效，但不能撤销检查者要求的工作。
 					// 只有新的有效复核才能替换上次决定及待核对的执行记录。
 					if reviewed {
@@ -387,7 +399,7 @@ func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
 						check.completed = check.thread == item.AgentThread
 					}
 				case "FileChange":
-					t.acted = check.path == ""
+					t.acted = true
 				}
 			}
 		}
@@ -451,17 +463,61 @@ func lastPara(s string) string {
 	return ""
 }
 
-// checker 交回的第一行（跳过平台加的 [harness: ...] 说明和 Markdown 标记）是不是"继续"。
-func checkerSaysContinue(report string) bool {
-	for line := range strings.Lines(report) {
-		line = strings.TrimLeft(strings.TrimSpace(line), "#* ")
-		if line == "" || strings.HasPrefix(line, "[harness:") {
-			continue
-		}
-		for _, p := range []string{"结论：", "决定："} {
-			line = strings.TrimPrefix(line, p)
-		}
-		return strings.HasPrefix(strings.TrimSpace(line), "继续")
+// 子代理的 meta.json 在原生记录旁的 <会话>/subagents 下，agentType 是派发时的类型。
+func agentMeta(transcript, id string) (m struct {
+	AgentType string
+	Finished  bool
+}, ok bool) {
+	b, err := os.ReadFile(filepath.Join(strings.TrimSuffix(transcript, ".jsonl"), "subagents", "agent-"+id+".meta.json"))
+	return m, err == nil && json.Unmarshal(b, &m) == nil
+}
+
+func hubAgent(transcript, id string) bool {
+	m, ok := agentMeta(transcript, id)
+	return ok && strings.HasPrefix(m.AgentType, "agent-hub:")
+}
+
+func waitCommand(exe, transcript string, ids ...string) string {
+	return shellCall(exe) + " wait --transcript " + shellQuote(transcript) + " " + strings.Join(ids, " ")
+}
+
+// 宿主不给前台子代理：在本轮内等它们交回，交回和完成通知随命令结果送到，答复后不再被叫起（A21a12 实测）。
+// 被 TaskStop 停掉的子代理不写 finished，所以按 id 等，不扫目录。
+func waitAgents(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("wait", flag.ContinueOnError)
+	transcript := fs.String("transcript", "", "Claude 原生会话记录")
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
-	return false
+	ids := fs.Args()
+	if *transcript == "" || len(ids) == 0 {
+		return fmt.Errorf("用法：agent-hub wait --transcript <原生jsonl> <agentId>...")
+	}
+	deadline := time.Now().Add(waitMax)
+	for {
+		var left []string
+		for _, id := range ids {
+			if m, _ := agentMeta(*transcript, id); !m.Finished {
+				left = append(left, id)
+			}
+		}
+		if len(left) == 0 {
+			fmt.Fprintln(out, "已交回："+strings.Join(ids, "、"))
+			return nil
+		}
+		if time.Now().After(deadline) {
+			fmt.Fprintln(out, "等了 "+waitMax.String()+" 还没交回："+strings.Join(left, "、")+"。再运行同一条命令接着等，或看它在做什么。")
+			return nil
+		}
+		time.Sleep(waitPoll)
+	}
+}
+
+// 自定，无出处：Bash 工具单次上限 10 分钟，留 1 分钟余量。
+var waitMax, waitPoll = 9 * time.Minute, 2 * time.Second
+
+// Claude 派发文字里的等待说明。
+func claudeWaitText(transcript string) string {
+	exe, _ := os.Executable()
+	return "派出后拿到 agentId，同一轮运行 `" + waitCommand(exe, transcript, "<agentId>") + "`（工具超时设 600000：默认 120 秒会把它转到后台，本轮照样结束）等它交回再往下做：宿主只给后台子代理，不等就结束本轮，答复后它还挂在后台，交回又把会话叫起来。"
 }
