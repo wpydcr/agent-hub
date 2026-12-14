@@ -79,8 +79,9 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 	return evidence, sources, err
 }
 
-// must：停下复核清单要逐条交代的输入行（A21b12），只列本轮起点以后的输入。更早的输入在它那一轮的停下复核里查过；
-// 列进来时本轮材料里没有它的交付证据，复核就判"未做"误拦（监控会话 12-14 回放：5623、6707 等）。跨轮没做完的，靠本轮的追问那一行查。
+// must：停下复核清单要逐条交代的输入行（A21b12），列本轮起点以后的输入，再加上更早的停下复核最后标"未做"或"待用户"的输入（A21b12a）。
+// 更早的输入不全列：列进来时本轮材料里没有它的交付证据，复核就判"未做"误拦（监控会话 12-14 回放：5623、6707 等早已交付的行）。
+// 只带标过未做的：12-13 那台电脑一个会话的一条要求在一次复核里标了未做，之后别的委托一到就被挤出清单，此后 15 次复核只在正文提它，最后判阻塞放行（监控会话报）。
 // 起点总是一条输入：本轮没有新输入（Goal、插件续跑）时停在最近一条输入上，清单不会空。all：全部输入行，核"用户说不做"引的行。
 // listFormat：清单格式随材料走（A21b12）。Claude 会话只在开始时加载角色，插件升级前开的会话拿到的是没有清单格式的旧角色，
 // 复核不交清单，Stop 每轮多拦一次（本机 12-14 原生第 27255 行）。
@@ -239,9 +240,10 @@ func reviewScan(tool, transcript string) (string, string, []int, map[int]bool, e
 	}
 	var must []int
 	all := map[int]bool{}
+	open := stopOpen(tool, transcript)
 	for _, in := range inputs {
 		all[in] = true
-		if in >= start {
+		if in >= start || open[in] {
 			must = append(must, in)
 		}
 	}
@@ -260,7 +262,11 @@ func reviewScan(tool, transcript string) (string, string, []int, map[int]bool, e
 	if strings.HasPrefix(lastKind, "父代理委派来源") {
 		latest = "\n## 原生委派来源\n\n" + lastInput + "\n"
 	}
-	list := "## 停下复核清单要逐条交代的输入\n\n第 " + strings.ReplaceAll(strings.Trim(fmt.Sprint(must), "[]"), " ", "、") + " 行（原文见来源索引）。\n\n" + listFormat
+	carried := ""
+	if len(must) > 0 && must[0] < start {
+		carried = "早于本轮起点的行，是更早的停下复核标了未做或待用户、之后没解决的；按来源索引和原生记录核它现在做成没有。\n\n"
+	}
+	list := "## 停下复核清单要逐条交代的输入\n\n第 " + strings.ReplaceAll(strings.Trim(fmt.Sprint(must), "[]"), " ", "、") + " 行（原文见来源索引）。\n\n" + carried + listFormat
 	return boundary + list + checkIndex + fmt.Sprintf("最近输入之后的原生范围：第 %d–%d 行。以下保留助手可见原文、工具参数、结果及源行。完整原要求见来源索引。成败不按输出关键词推断；退出码只代表该命令，不能证明用户结果。\n\n## 最近输入之后的原生记录\n\n%s", start, end, &records) + latest, sourceIndex, must, all, nil
 }
 

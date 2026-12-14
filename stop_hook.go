@@ -497,6 +497,48 @@ var (
 	lineRE = regexp.MustCompile(`第\s*(\d+)\s*行`)
 )
 
+// 本会话历次停下复核最后标的还是"未做"或"待用户"的输入行（A21b12a）；标已做、用户说不做、已被取代后不再带。
+// Codex 认作者是本程序起的 agent_hub_checker_stop__ 任务、发给 /root 的最终回信；
+// Claude 认主会话派出的、派活说明带"停下复核"的后台 agent-hub 子代理交回的正文。
+func stopOpen(tool, transcript string) map[int]bool {
+	open := map[int]bool{}
+	fh, err := os.Open(transcript)
+	if err != nil {
+		return open
+	}
+	defer fh.Close()
+	r := bufio.NewReaderSize(fh, 1<<20)
+	for {
+		line, err := r.ReadBytes('\n')
+		reply := ""
+		if tool == "codex" {
+			var c codexRecord
+			if json.Unmarshal(line, &c) == nil && strings.HasPrefix(c.Payload.Author, "/root/agent_hub_checker_stop__") {
+				reply = c.finalReplyToRoot()
+			}
+		} else {
+			var e record
+			var bg struct {
+				IsAsync bool
+				Prompt  string
+				AgentID string `json:"agentId"`
+			}
+			if json.Unmarshal(line, &e) == nil && !e.IsSidechain && e.Type == "user" && json.Unmarshal(e.ToolUseResult, &bg) == nil && bg.IsAsync && strings.Contains(bg.Prompt, "停下复核") {
+				if m, ok := agentMeta(transcript, bg.AgentID); ok && m.Finished && strings.HasPrefix(m.AgentType, "agent-hub:") {
+					reply = agentReply(transcript, bg.AgentID)
+				}
+			}
+		}
+		for _, m := range listRE.FindAllStringSubmatch(reply, -1) {
+			n, _ := strconv.Atoi(m[1])
+			open[n] = m[2] == "未做" || m[2] == "待用户"
+		}
+		if err != nil {
+			return open
+		}
+	}
+}
+
 // 机械核停下复核的清单（A21b12）：判词怎么写都不管，只看每条要交代的输入标了什么。
 // 有"未做"、漏列、"用户说不做""已被取代"引的不是真实输入行、判"交付"却有"待用户"，都返回拦截理由。
 func listGap(reply string, must []int, all map[int]bool) string {
@@ -512,7 +554,7 @@ func listGap(reply string, must []int, all map[int]bool) string {
 		n, _ := strconv.Atoi(m[1])
 		got[n] = true
 		switch m[2] {
-		case "未做": // 只认清单列的本轮输入；更早的输入本轮材料里没有它的交付证据
+		case "未做": // 只认清单列的行；没列的更早输入本轮材料里没有它的交付证据
 			if want[n] {
 				gaps, todo = append(gaps, "第 "+m[1]+" 行未做"), todo+1
 			}

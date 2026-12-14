@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -745,5 +746,74 @@ func TestReviewReusesRecentContinue(t *testing.T) {
 	}
 	if got := run(rows+codexCorrection+"\n", "2026-12-14T22:58:33Z"); !strings.Contains(got, "task_name") {
 		t.Fatalf("有新输入应派新复核：%s", got)
+	}
+}
+
+// 更早的停下复核标了未做、之后被新输入挤出清单的行，下一次清单照样要交代（A21b12a）。
+func TestStopListCarriesOpen(t *testing.T) {
+	t.Setenv("AGENT_HUB_HOME", t.TempDir())
+	sid := "a14b3501-sid"
+	tr := filepath.Join(t.TempDir(), "s.jsonl")
+	sub := filepath.Join(strings.TrimSuffix(tr, ".jsonl"), "subagents")
+	os.MkdirAll(sub, 0o777)
+	check := func(id, msg string) string {
+		os.WriteFile(filepath.Join(sub, "agent-"+id+".meta.json"), []byte(`{"agentType":"agent-hub:checker","finished":true}`), 0o666)
+		b, _ := json.Marshal(map[string]any{"type": "assistant", "message": map[string]any{"content": []any{map[string]any{"type": "tool_use", "name": "SubagentHandback", "input": map[string]string{"message": msg}}}}})
+		os.WriteFile(filepath.Join(sub, "agent-"+id+".jsonl"), append(b, '\n'), 0o666)
+		return sReview(sid) + sRes + sAgent +
+			`{"type":"user","message":{"content":[{"type":"tool_result","content":"x"}]},"toolUseResult":{"isAsync":true,"agentId":"` + id + `","prompt":"停下复核，摘要文件 x"}}` + "\n" +
+			`{"type":"user","isMeta":true,"message":{"content":"<task-notification>\n<task-id>` + id + `</task-id>\n<status>completed</status>\n</task-notification>"}}` + "\n" + sDone
+	}
+	next := `{"type":"user","message":{"content":"另一件事"}}` + "\n"
+	for _, tc := range []struct {
+		second string
+		want   string
+	}{
+		{"交付\n- 第 8 行：已做｜x", "漏了第 1 行"},
+		{"交付\n- 第 8 行：已做｜x\n- 第 1 行：未做｜还没达标", "第 1 行未做"},
+		{"交付\n- 第 8 行：已做｜x\n- 第 1 行：已做｜y", ""},
+	} {
+		os.WriteFile(tr, []byte(sU+check("a1", "继续\n- 第 1 行：未做｜没复测")+next+check("a2", tc.second)), 0o666)
+		got := claudeStopTurn(tr, sid, "").list
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%q: want %q, got %q", tc.second, tc.want, got)
+		}
+	}
+	// 标过已做的更早输入不带：早已交付的行列进来会误拦（监控 12-14 回放 5623、6707）
+	os.WriteFile(tr, []byte(sU+check("a1", "交付\n- 第 1 行：已做｜x")+next+check("a2", "交付\n- 第 8 行：已做｜x")), 0o666)
+	if got := claudeStopTurn(tr, sid, "").list; got != "" {
+		t.Errorf("已做的更早输入不该进清单：%q", got)
+	}
+}
+
+func TestStopCodexListCarriesOpen(t *testing.T) {
+	isolateReview(t)
+	sid := codexParentID
+	tr := codexTranscript(t, codexCorrection)
+	event := func(item map[string]any) string {
+		b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}})
+		return string(b) + "\n"
+	}
+	round := func(rows, payload string) string {
+		os.WriteFile(tr, []byte(rows), 0600)
+		var out bytes.Buffer
+		if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+			t.Fatal(err)
+		}
+		name := "/root/" + reviewTask(t, out.String())
+		msg := "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n" + payload
+		b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": name, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
+		started := event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "started", "agent_thread_id": "t" + name})
+		done := event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "completed", "agent_thread_id": "t" + name})
+		return rows + event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": out.String()}) + started + done + string(b) + "\n"
+	}
+	first := round(codexCorrection+"\n", "继续\n- 第 1 行：未做｜没达标")
+	later := strings.Replace(codexCorrection, "没做完你为什么停下来", "先做长测", 1) + "\n"
+	n := strings.Count(first, "\n") + 1
+	rows := round(first+later, "阻塞\n- 第 "+strconv.Itoa(n)+" 行：已做｜长测跑完")
+	os.WriteFile(tr, []byte(rows), 0600)
+	turn, _ := codexStopTurn(tr, sid, "done")
+	if !strings.Contains(turn.list, "漏了第 1 行") {
+		t.Fatalf("被新输入挤出清单的未做行应带下去：%q", turn.list)
 	}
 }
