@@ -407,7 +407,8 @@ func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
 				switch e.Payload.Item.Type {
 				case "CommandExecution":
 					item := e.Payload.Item
-					if item.ExitCode != nil && *item.ExitCode == 0 && item.Output != nil && strings.Contains(string(item.Command), " handoff ") && strings.Contains(*item.Output, "记下交接") {
+					// 按 handoff 自己的输出行认，不按命令文字：那台电脑常用包装调用跑命令，命令里不一定有 handoff
+					if item.ExitCode != nil && *item.ExitCode == 0 && item.Output != nil && handoffDone.MatchString(*item.Output) {
 						t.handoff = true
 					}
 					reviewed, path := item.reviewResult(sid)
@@ -501,6 +502,8 @@ func agentReply(transcript, id string) string {
 var (
 	listRE = regexp.MustCompile(`第\s*(\d+)\s*行\s*[：:]\s*(已做|未做|用户说不做|已被取代|待用户)([^\n]*)`)
 	lineRE = regexp.MustCompile(`第\s*(\d+)\s*行`)
+	// handoff 成功时打印的那一行（codex_hooks.go handoff）。grep 到代码或文档里的这句话，行首不是"已在"，不算
+	handoffDone = regexp.MustCompile(`(?m)^已在 .+README\.md 记下交接。\r?$`)
 )
 
 // 本会话历次停下复核最后标的还是"未做"或"待用户"的输入行（A21b12a）；标已做、用户说不做、已被取代后不再带。

@@ -836,7 +836,7 @@ func TestCodexStopAfterHandoff(t *testing.T) {
 	}
 	msg := "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n继续\n- 第 1 行：已做｜已交给新会话"
 	b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": name, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
-	handoff := event(map[string]any{"type": "CommandExecution", "command": "agent-hub handoff A3 01a20000-0000", "exit_code": 0, "aggregated_output": "已在 x\\README.md 记下交接。\n"})
+	handoff := event(map[string]any{"type": "CommandExecution", "command": "await eval(load('ps'))(cmd)", "exit_code": 0, "aggregated_output": "已在 x\\README.md 记下交接。\n"})
 	tail := event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": out.String()}) +
 		event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "started", "agent_thread_id": "c1"}) +
 		event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "completed", "agent_thread_id": "c1"}) + string(b) + "\n"
@@ -846,6 +846,8 @@ func TestCodexStopAfterHandoff(t *testing.T) {
 	}{
 		{codexCorrection + "\n" + tail, true},
 		{codexCorrection + "\n" + handoff + tail, false},
+		// 只是 grep 到代码里的这句话，不算交接
+		{codexCorrection + "\n" + event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": "codex_hooks.go:367:\tfmt.Fprintf(out, \"已在 %s 记下交接。\\n\", p)\n"}) + tail, true},
 	} {
 		t.Setenv("AGENT_HUB_HOME", t.TempDir())
 		os.WriteFile(tr, []byte(tc.rows), 0600)
