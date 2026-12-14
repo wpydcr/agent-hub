@@ -43,6 +43,8 @@ agent-hub is a single Go program with no runtime to install. The plugin ships pr
 
 ## Install
 
+The checker uses [Ponytail](https://github.com/DietrichGebert/ponytail) to look for simpler solutions before work starts. Both hosts install the full plugin from its author's repository. It includes Node.js hooks that can activate Ponytail in every session and a Claude Code task board. You can also invoke the skill directly with `/ponytail:ponytail` in Claude Code or `$ponytail:ponytail` in Codex.
+
 ### Claude Code
 
 ```
@@ -50,7 +52,7 @@ claude plugin marketplace add wpydcr/agent-hub
 claude plugin install agent-hub@agent-hub
 ```
 
-It takes effect in new sessions, and you can run `agent-hub` directly inside a session.
+Claude Code installs Ponytail as a [dependency](https://code.claude.com/docs/en/plugins/dependencies). Start a new session to use both plugins. You can run `agent-hub` directly inside a session.
 
 ### Codex
 
@@ -59,6 +61,8 @@ codex plugin marketplace add wpydcr/agent-hub
 ```
 
 Then install agent-hub from Plugins in Codex, or from the command line: `codex plugin add agent-hub@agent-hub`.
+
+During setup, `agent-hub:setup` runs `codex plugin add ponytail@agent-hub` if the plugin is missing. It leaves disabled plugins alone. You can use the skill in a new thread. If you want Ponytail's automatic activation, review its hooks separately in `/hooks`.
 
 The Codex hooks are not registered by the plugin. They go into your user hooks file, `~/.codex/hooks.json` (under `CODEX_HOME` if you set it), as fixed commands that run the program inside the installed plugin. Codex ties the trust of plugin hooks to the plugin's whole content, so every plugin update would invalidate it and silently stop the hooks. User hooks are trusted by their definition only: updates replace the program, the commands stay the same, and the trust holds.
 
@@ -99,10 +103,12 @@ The final review still runs. It includes excerpts and log line numbers for check
 
 ## Update
 
-- Claude Code: `claude plugin update agent-hub@agent-hub`. Right after a new commit is pushed, the host may report that it's already up to date for about 30 seconds. Wait a moment and run it again.
-- Codex: `codex plugin marketplace upgrade`.
+Each host manages Ponytail separately. Updates can lag upstream commits.
 
-Updating doesn't touch the Codex hooks or their trust: the hook commands in `~/.codex/hooks.json` stay the same and run the updated program. Reinstalling the plugin doesn't affect them either.
+- In Claude Code, [enable auto-update](https://code.claude.com/docs/en/plugins/install#keep-plugins-updated) for the agent-hub marketplace in `/plugin`. To update manually, run `claude plugin update agent-hub@agent-hub` and `claude plugin update ponytail@agent-hub`. Run `/reload-plugins` or start a new session. Claude Code can reuse cached files until the author changes the plugin version.
+- In Codex, run `codex plugin marketplace upgrade agent-hub`. If you're upgrading from a release without Ponytail or only Ponytail changed, run `codex plugin add ponytail@agent-hub`, then open a new thread. If you installed Ponytail from another marketplace, use its original plugin ID.
+
+The agent-hub hook commands in `~/.codex/hooks.json` stay trusted across updates and reinstalls. Codex may ask you to trust Ponytail's own hooks again.
 
 Upgrading from an earlier version whose plugin registered the hooks itself: after the update the old plugin hooks are gone, so set up the hooks once as described under Install (the agent runs `agent-hub codex-hooks`, which writes and trusts the hooks, then you restart the desktop app). Later updates need nothing.
 
@@ -110,8 +116,8 @@ To confirm that the hooks are running, open a Codex session and have the agent r
 
 ## Uninstall
 
-- Claude Code: `claude plugin uninstall agent-hub@agent-hub`, then `claude plugin marketplace remove agent-hub`.
-- Codex: uninstall agent-hub from Plugins, or run `codex plugin remove agent-hub@agent-hub`. Then delete the agent-hub entries (status message `agent-hub: <event>`) from `~/.codex/hooks.json`; otherwise they keep calling the removed program.
+- In Claude Code, run `claude plugin uninstall agent-hub@agent-hub`. If you also want to remove Ponytail, uninstall `ponytail@agent-hub` before running `claude plugin marketplace remove agent-hub`.
+- In Codex, uninstall agent-hub from Plugins or run `codex plugin remove agent-hub@agent-hub`. Delete the agent-hub entries (status message `agent-hub: <event>`) from `~/.codex/hooks.json` so they stop calling the removed program. To remove the copy of Ponytail installed by setup, run `codex plugin remove ponytail@agent-hub`.
 - The `.agent/` directory in each project is the project record itself. Uninstalling doesn't delete it; remove it by hand if you want it gone. `~/.agent-hub` holds the project list, session state and rule audit status, and you can delete it once you no longer need it.
 
 ## Build

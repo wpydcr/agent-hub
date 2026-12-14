@@ -164,12 +164,16 @@ func TestCodexReflectionSkipsAfterHandoff(t *testing.T) {
 	dir := filepath.Join(hubHome(), "sessions")
 	os.MkdirAll(dir, 0700)
 	tr := filepath.Join(t.TempDir(), "native.jsonl")
-	b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": "已在 x\\README.md 记下交接。\n"}}})
+	if err := os.WriteFile(successorFile("ho"), []byte("next"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": "agent-hub handoff: ho -> next\n"}}})
 	for _, tc := range []struct {
 		rows string
 		want bool
 	}{
 		{codexCorrection + "\n" + string(b) + "\n", false},
+		{codexCorrection + "\n" + strings.Replace(string(b), "handoff: ho ", "handoff: child ", 1) + "\n", true},
 		{codexCorrection + "\n" + string(b) + "\n" + codexCorrection + "\n", true},
 	} {
 		os.WriteFile(tr, []byte(tc.rows), 0600)

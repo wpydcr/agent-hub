@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -92,6 +94,7 @@ func TestStopTurnAsk(t *testing.T) {
 		{sU, "改好了：\n\n```go\nx := a ? b : c\n```", false},
 		{sU, "改成 `a ? b : c` 了。", false},
 		{sU, "文档在 https://example.com/p?x=1 。", false},
+		{sU, "[继续处理吗？](thread://id?hostId=local)", true},
 		// 子会话答复末段带插件加的主会话链接，链接里的 ? 不是提问（那台电脑 96c3 12-13～14 三次误拦）。整条链接去掉：只去目标会剩"[打开主会话"，挡住上一段真问句。
 		{sU, "改好了，测试全过。\n\n" + mainLink("019a0000-0000-7000-8000-000000000000"), false},
 		{sU, "改好了，测试全过。" + mainLink("019a0000-0000-7000-8000-000000000000"), false},
@@ -120,6 +123,8 @@ func TestStopTurnActed(t *testing.T) {
 		{"改完跑了复核再派核查", sU + sEdit + sRes + sReview("a14b3501-sid") + sRes + sAgent + sRes + sDone, false},
 		{"复核之后又改", sU + sReview("a14b3501-sid") + sRes + sEdit + sRes + sDone, true},
 		{"复核后 wait 等交回", sU + sReview("a14b3501-sid") + sRes + sAgent + sRes + sWait("a14b3501-sid") + sRes + sDone, false},
+		{"wait 之后又写文件", sU + strings.Replace(sWait("a14b3501-sid"), " a1", " a1; Set-Content x.go new", 1), true},
+		{"先写文件再 wait", sU + strings.Replace(sWait("a14b3501-sid"), "& '", "Set-Content x.go new; & '", 1), true},
 		{"改了文件再 wait", sU + sEdit + sRes + sWait("a14b3501-sid") + sRes + sDone, true},
 		{"别的会话的 review", sU + sEdit + sRes + sReviewOther + sRes + sDone, true},
 		{"上一轮动的手", sU + sEdit + sRes + sDone + sU + sRead + sRes + sDone, false},
@@ -370,6 +375,11 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 			}
 			next := strings.ReplaceAll(prepare+"\n"+done+ok+"\n", strings.TrimPrefix(name, "/root/"), reviewTask(t, fresh.String()))
 			check(next, active, false)
+			rows = codexCorrection + "\n"
+			for _, log := range []string{prepare + "\n" + done + ok + "\n", next} {
+				check(strings.Replace(log, "已做｜现场", "未做｜欠项", 1), active, true)
+				check("", active, false)
+			}
 			t.Setenv("AGENT_HUB_HOME", t.TempDir())
 			rows = codexCorrection + "\n"
 			for _, log := range []string{prepare + "\n" + done + ok + "\n", next} {
@@ -561,12 +571,76 @@ func TestStopWaitsHubAgent(t *testing.T) {
 	}
 }
 
+// 从命令入口验收。先让进程实际等待，再追加宿主的终态。失败也会写 finished=true。
+func TestWaitCommand(t *testing.T) {
+	for _, tc := range []struct {
+		status, want string
+		code         int
+	}{
+		{"completed", "已交回", 0},
+		{"failed", "失败", 1},
+		{"killed", "取消", 1},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			dir := t.TempDir()
+			sub := filepath.Join(dir, "s", "subagents")
+			if err := os.MkdirAll(sub, 0700); err != nil {
+				t.Fatal(err)
+			}
+			write := func(path, data string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tr := filepath.Join(dir, "s.jsonl")
+			meta := filepath.Join(sub, "agent-a1.meta.json")
+			write(tr, sU)
+			write(meta, `{"agentType":"agent-hub:checker","finished":false}`)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "wait", "--transcript", tr, "a1")
+			cmd.Env = append(os.Environ(), "AGENT_HUB_AS_MAIN=1")
+			var out bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			select {
+			case err := <-done:
+				t.Fatalf("终态到来前就退出：%v %s", err, &out)
+			case <-time.After(250 * time.Millisecond):
+			}
+			if tc.status != "killed" {
+				write(filepath.Join(sub, "agent-a1.jsonl"), sDone)
+				write(meta, `{"agentType":"agent-hub:checker","finished":true}`)
+			}
+			f, err := os.OpenFile(tr, os.O_APPEND|os.O_WRONLY, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = fmt.Fprintf(f, `{"type":"queue-operation","operation":"enqueue","content":"<task-notification>\n<task-id>a1</task-id>\n<status>%s</status>\n</task-notification>"}`+"\n", tc.status)
+			if f.Close() != nil || err != nil {
+				t.Fatal("写入终态失败")
+			}
+			err = <-done
+			if cmd.ProcessState.ExitCode() != tc.code || !strings.Contains(out.String(), tc.want) || !strings.Contains(out.String(), "a1") || tc.code != 0 && strings.Contains(out.String(), "已交回") {
+				t.Fatalf("等待结果不符：%v %s", err, &out)
+			}
+		})
+	}
+}
+
 func TestWaitAgents(t *testing.T) {
 	tr := filepath.Join(t.TempDir(), "s.jsonl")
+	os.WriteFile(tr, []byte(handA), 0600)
 	sub := filepath.Join(strings.TrimSuffix(tr, ".jsonl"), "subagents")
 	os.MkdirAll(sub, 0o777)
+	os.WriteFile(filepath.Join(sub, "agent-a1.jsonl"), []byte(sDone), 0600)
 	os.WriteFile(filepath.Join(sub, "agent-a1.meta.json"), []byte(`{"agentType":"agent-hub:checker","finished":true}`), 0o666)
-	os.WriteFile(filepath.Join(sub, "agent-a2.meta.json"), []byte(`{"agentType":"agent-hub:checker"}`), 0o666)
+	os.WriteFile(filepath.Join(sub, "agent-a2.meta.json"), []byte(`{"agentType":"agent-hub:checker","finished":true}`), 0o666)
 	old, oldPoll := waitMax, waitPoll
 	waitMax, waitPoll = 50*time.Millisecond, 10*time.Millisecond
 	defer func() { waitMax, waitPoll = old, oldPoll }()
@@ -575,8 +649,12 @@ func TestWaitAgents(t *testing.T) {
 		t.Fatalf("已结束：%v %q", err, b.String())
 	}
 	b.Reset()
-	if err := waitAgents([]string{"--transcript", tr, "a1", "a2"}, &b); err != nil || !strings.Contains(b.String(), "a2") || strings.Contains(b.String(), "已交回") {
+	if err := waitAgents([]string{"--transcript", tr, "a1", "a2"}, &b); err == nil || !strings.Contains(err.Error(), "a2") || !strings.Contains(err.Error(), "超时") || strings.Contains(b.String(), "已交回") {
 		t.Fatalf("没结束要报超时：%v %q", err, b.String())
+	}
+	os.WriteFile(tr, []byte(strings.ReplaceAll(handA, "a1", "a2")), 0600)
+	if err := waitAgents([]string{"--transcript", tr, "a2"}, &b); err == nil || !strings.Contains(err.Error(), "未找到回信") {
+		t.Fatalf("完成通知没有对应回信：%v %q", err, b.String())
 	}
 }
 
@@ -588,7 +666,14 @@ func TestListGap(t *testing.T) {
 		block       bool
 	}{
 		{"都做了", "交付\n- 第 3 行：已做｜a.go\n- 第 9 行：已做｜测试", false},
-		{"粗体判词", "**交付**\n- 第 3 行：已做｜a\n- 第 9 行：用户说不做｜第 7 行", false},
+		{"粗体判词", "**交付**\n- 第 3 行：用户说不做｜第 7 行\n- 第 9 行：已做｜a", false},
+		{"不能用更早的输入撤销", "交付\n- 第 3 行：已做｜a\n- 第 9 行：用户说不做｜第 7 行", true},
+		{"不能自引", "交付\n- 第 3 行：已做｜a\n- 第 9 行：已被取代｜第 9 行", true},
+		{"没有证据", "交付\n- 第 3 行：已做｜ \n- 第 9 行：已做｜a", true},
+		{"标签没有分隔符", "交付\n- 第 3 行：已做\n- 第 9 行：已做｜a", true},
+		{"引用不是清单", "交付\n上次写了第 3 行：已做｜a\n- 第 9 行：已做｜a", true},
+		{"重复条目", "交付\n- 第 3 行：已做｜a\n- 第 3 行：已做｜b\n- 第 9 行：已做｜a", true},
+		{"未知判词", "通过\n- 第 3 行：已做｜a\n- 第 9 行：已做｜a", true},
 		{"未做", "交付\n- 第 3 行：已做｜a\n- 第 9 行：未做｜没复测", true},
 		{"漏列", "交付\n- 第 3 行：已做｜a", true},
 		{"没有清单", "交付\n都做完了", true},
@@ -627,6 +712,16 @@ func TestStopClaudeList(t *testing.T) {
 	}
 	full := sU + sReview(sid) + sRes + sAgent + launch + hand + sDone
 	reply("交付\n- 第 1 行：已做｜a.go")
+	for _, c := range []struct{ end, want string }{
+		{strings.Replace(hand, "completed", "failed", 1), "失败"},
+		{strings.Replace(hand, "completed", "killed", 1), "取消"},
+		{`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TaskStop","input":{"task_id":"a1"}}]}}` + "\n", "取消"},
+	} {
+		if got := run(strings.Replace(full, hand, c.end, 1)); !strings.Contains(got, c.want) || !strings.Contains(got, "重派") {
+			t.Errorf("中断前的答复不能当成交付：%q", got)
+		}
+	}
+	os.WriteFile(filepath.Join(sub, "agent-a1.jsonl"), []byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"交付\n- 第 1 行：已做｜a.go"}]}}`), 0600)
 	if got := run(full); got != "" {
 		t.Fatalf("清单合格应放行：%q", got)
 	}
@@ -743,6 +838,15 @@ func TestReviewReusesRecentContinue(t *testing.T) {
 	if got := run(rows, "2026-12-14T22:58:33Z"); strings.Contains(got, "task_name") || !strings.Contains(got, "不派复核") {
 		t.Fatalf("判继续 70 秒后重跑应沿用：%s", got)
 	}
+	for _, item := range []map[string]any{
+		{"type": "FileChange"},
+		{"type": "CommandExecution", "exit_code": 0, "aggregated_output": "results"},
+		{"type": "SubAgentActivity", "agent_path": "/root/fix", "kind": "completed"},
+	} {
+		if got := run(rows+event(item)+"\n", "2026-12-14T22:58:33Z"); !strings.Contains(got, "task_name") {
+			t.Fatalf("有新动作 %v 却沿用旧复核：%s", item, got)
+		}
+	}
 	if got := run(rows, "2026-12-14T23:20:00Z"); !strings.Contains(got, "task_name") {
 		t.Fatalf("过了期限应派新复核：%s", got)
 	}
@@ -786,6 +890,22 @@ func TestStopListCarriesOpen(t *testing.T) {
 	if got := claudeStopTurn(tr, sid, "").list; got != "" {
 		t.Errorf("已做的更早输入不该进清单：%q", got)
 	}
+	// 失败、其他角色和错误委托的回信即使写了已做，也不能销项。
+	for _, why := range []string{"failed", "wrong role", "other session"} {
+		rows := check("a1", "交付\n- 第 1 行：已做｜x")
+		switch why {
+		case "failed":
+			rows = strings.Replace(rows, "<status>completed", "<status>failed", 1)
+		case "wrong role":
+			os.WriteFile(filepath.Join(sub, "agent-a1.meta.json"), []byte(`{"agentType":"agent-hub:worker","finished":true}`), 0o666)
+		case "other session":
+			rows = strings.Replace(rows, sid, "other-session", 1)
+		}
+		os.WriteFile(tr, []byte(sU+rows+next+check("a2", "交付\n- 第 8 行：已做｜x")), 0o666)
+		if got := claudeStopTurn(tr, sid, "").list; !strings.Contains(got, "漏了第 1 行") {
+			t.Errorf("%s 不能消掉第 1 行：%q", why, got)
+		}
+	}
 }
 
 func TestStopCodexListCarriesOpen(t *testing.T) {
@@ -818,6 +938,53 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 	if !strings.Contains(turn.list, "漏了第 1 行") {
 		t.Fatalf("被新输入挤出清单的未做行应带下去：%q", turn.list)
 	}
+	// 当场拒绝后，下一份材料必须仍有第 1 行。用真实 review 生成任务名和下一份材料。
+	relay := codexRelay("response_item", "send_message_to_thread", "我还在查资料", "") + "\n"
+	next := "- 第 6 行：已做｜验收记录"
+	for _, tc := range []struct {
+		name, input, payload string
+		keep                 bool
+	}{
+		{"错误引用", later, "交付\n- 第 1 行：已被取代｜第 9999 行\n" + next, true},
+		{"纯转述", relay, "交付\n- 第 1 行：用户说不做｜第 6 行\n" + next, true},
+		{"整份清单漏列", later, "交付\n- 第 1 行：已做｜验收记录", true},
+		{"同份清单另一行无效", later, "交付\n- 第 1 行：已做｜验收记录\n- 第 6 行：已做｜", true},
+		{"未知判词", later, "好\n- 第 1 行：已做｜验收记录\n" + next, true},
+		{"用户取代", strings.Replace(later, "先做长测", "取消上一项，只做长测", 1), "交付\n- 第 1 行：已被取代｜第 6 行\n" + next, false},
+		{"启动与完成线程不同", later, "交付\n- 第 1 行：已做｜验收记录\n" + next, true},
+		{"未派出的检查者", later, "交付\n- 第 1 行：已做｜验收记录\n" + next, true},
+	} {
+		log := round(first+tc.input, tc.payload)
+		lines := strings.Split(log, "\n")
+		switch tc.name {
+		case "启动与完成线程不同":
+			lines[8] = strings.Replace(lines[8], "t/root/", "another/root/", 1)
+		case "未派出的检查者":
+			lines[9] = strings.ReplaceAll(lines[9], "agent_hub_checker_stop__", "agent_hub_checker_stop__other")
+		}
+		os.WriteFile(tr, []byte(strings.Join(lines, "\n")), 0600)
+		var out bytes.Buffer
+		if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+			t.Fatal(err)
+		}
+		body, err := os.ReadFile(filepath.Join(hubHome(), "sessions", sid+".review.md"))
+		if err != nil || strings.Contains(string(body), "清单要逐条交代的输入\n\n第 1、6 行") != tc.keep {
+			t.Errorf("%s：下一份材料应保留第 1 行=%v，读取错误=%v", tc.name, tc.keep, err)
+		}
+	}
+	// 首条已交付。第 6 行只能靠有效历史清单保留，不能靠强列首条兜底。
+	done := round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜核对原生记录")
+	pending := round(done+later, "继续\n- 第 6 行：未做｜长测未结束")
+	bad := round(pending+later, "交付\n- 第 6 行：已被取代｜第 16 行\n- 第 11 行：已做｜长测报告")
+	// 回信当时第 16 行还不存在。之后追加的输入不能把该回信变成有效撤销。
+	log := round(bad+later, "交付\n- 第 16 行：已做｜长测报告")
+	if err := os.WriteFile(tr, []byte(log), 0600); err != nil {
+		t.Fatal(err)
+	}
+	turn, _ = codexStopTurn(tr, sid, "done")
+	if !strings.Contains(turn.list, "漏了第 6 行") {
+		t.Fatalf("无效回信消掉首条以外的欠项：%q", turn.list)
+	}
 }
 
 // 重开交接后复核判"继续"，旧会话照样放行；没交接时照拦（A21b12a）
@@ -836,7 +1003,7 @@ func TestCodexStopAfterHandoff(t *testing.T) {
 	}
 	msg := "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n继续\n- 第 1 行：已做｜已交给新会话"
 	b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": name, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
-	handoff := event(map[string]any{"type": "CommandExecution", "command": "await eval(load('ps'))(cmd)", "exit_code": 0, "aggregated_output": "已在 x\\README.md 记下交接。\n"})
+	handoff := event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": "agent-hub handoff: " + sid + " -> next\n"})
 	tail := event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": out.String()}) +
 		event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "started", "agent_thread_id": "c1"}) +
 		event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "completed", "agent_thread_id": "c1"}) + string(b) + "\n"
@@ -846,10 +1013,20 @@ func TestCodexStopAfterHandoff(t *testing.T) {
 	}{
 		{codexCorrection + "\n" + tail, true},
 		{codexCorrection + "\n" + handoff + tail, false},
+		{codexCorrection + "\n" + strings.Replace(handoff, sid, "child", 1) + tail, true},
+		{codexCorrection + "\n" + strings.Replace(handoff, "next", "other", 1) + tail, true},
+		{codexCorrection + "\n" + strings.Replace(handoff, "\"exit_code\":0", "\"exit_code\":1", 1) + tail, true},
+		{codexCorrection + "\n" + handoff + event(map[string]any{"type": "FileChange"}) + tail, true},
 		// 只是 grep 到代码里的这句话，不算交接
 		{codexCorrection + "\n" + event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": "codex_hooks.go:367:\tfmt.Fprintf(out, \"已在 %s 记下交接。\\n\", p)\n"}) + tail, true},
 	} {
 		t.Setenv("AGENT_HUB_HOME", t.TempDir())
+		if err := os.MkdirAll(filepath.Dir(successorFile(sid)), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(successorFile(sid), []byte("next"), 0600); err != nil {
+			t.Fatal(err)
+		}
 		os.WriteFile(tr, []byte(tc.rows), 0600)
 		turn, _ := codexStopTurn(tr, sid, "done")
 		if r := stopReason("codex", sid, tr, turn); (r != "") != tc.block {

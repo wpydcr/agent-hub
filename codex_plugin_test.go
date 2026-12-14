@@ -368,6 +368,10 @@ func TestHandoff(t *testing.T) {
 	stop()
 
 	out := mustRun(t, dir, "handoff", "A", next, "--thread", old)
+	receipt := codexStopItem{ExitCode: new(int), Output: &out}
+	if receipt.ownHandoff(old) {
+		t.Fatal("仅指定了接任者就允许退出")
+	}
 	if !strings.Contains(out, "旧范围（用户原话）") || !strings.Contains(out, "状态：active") {
 		t.Errorf("没打出要暂停的 Goal：%s", out)
 	}
@@ -379,6 +383,9 @@ func TestHandoff(t *testing.T) {
 	}
 	t.Setenv("CODEX_THREAD_ID", next)
 	mustRun(t, dir, "set", "A", "--summary", "已阅读节点，重新核实委托")
+	if !receipt.ownHandoff(old) || receipt.ownHandoff(next) {
+		t.Fatal("只有交出任务的旧会话可在确认接手后退出")
+	}
 	if pendingRestart(old) != "" || pendingRestart(next) != "" {
 		t.Fatal("接任会话更新进度后待办未清")
 	}

@@ -1142,7 +1142,7 @@ func promptSubmitFor(in io.Reader, cwd string, out io.Writer, claude bool) error
 	if claude {
 		tool = "claude"
 	} else {
-		kids = childrenText(input.SessionID) // Claude 不加：宿主已给主会话 Linked sessions 清单（A20e）
+		kids = childFeedback(input.SessionID, feedbackFull) // Claude 不加：宿主已给主会话 Linked sessions 清单（A20e）
 	}
 	if input.AgentID == "" {
 		fmt.Fprint(out, reviewReminder(tool, input.SessionID, input.TranscriptPath))

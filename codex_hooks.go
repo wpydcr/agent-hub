@@ -453,7 +453,43 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 	} else if err == nil {
 		fmt.Fprintf(out, "已登记接任会话 %s，待它在项目 %s 更新节点 %s 后确认接手。\n", next, root, node)
 	}
+	if err == nil && next != "-" {
+		fmt.Fprintf(out, "agent-hub handoff: %s -> %s\n", thread, next)
+	}
 	return err
+}
+
+// 写过交接记录不代表整个委托已交出。核对交接双方及接任者自己的开工记录。
+func (item codexStopItem) ownHandoff(sid string) bool {
+	if item.ExitCode == nil || *item.ExitCode != 0 || item.Output == nil || !sessRE.MatchString(sid) {
+		return false
+	}
+	_, line, ok := strings.Cut(*item.Output, "agent-hub handoff: "+sid+" -> ")
+	if !ok {
+		return false
+	}
+	next, _, _ := strings.Cut(line, "\n")
+	next = strings.TrimSpace(next)
+	if next == "" || next == sid || successorOf("", sid) != next {
+		return false
+	}
+	files, err := filepath.Glob(restartFile("*"))
+	if err != nil {
+		return false
+	}
+	for _, file := range files {
+		var rs []restartRecord
+		b, e := os.ReadFile(file)
+		if e != nil || json.Unmarshal(b, &rs) != nil {
+			return false
+		}
+		for _, r := range rs {
+			if r.Session == sid && r.Next == next {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // 暂停 thread 的原生 Goal：起独立 app-server，先打出 objective 再设 paused（origin=user）。测试替身换掉它。
@@ -788,15 +824,46 @@ func codexRegisterChild(raw []byte, cwd string) {
 	}
 }
 
-// Codex 主会话每条消息提醒（A20e）：它登记着的、没归档的子会话，和最近活动时间（本程序钩子记录里最晚的时间，不读 Codex 的数据库）。
+// CLI 和复核材料只读全量，不能替主会话签收提示。
 func childrenText(sid string) string {
+	return childFeedback(sid, feedbackSnapshot)
+}
+
+type feedbackMode int
+
+const (
+	feedbackSnapshot feedbackMode = iota
+	feedbackFull                  // 启动、恢复、用户输入
+	feedbackChanges               // 工具调用后
+)
+
+func childFeedback(sid string, mode feedbackMode) string {
 	if !sessRE.MatchString(sid) {
 		return ""
 	}
+	file := filepath.Join(hubHome(), "sessions", sid+".feedback")
+	var before []byte
+	var previous map[string]string
+	if mode != feedbackSnapshot {
+		before, _ = os.ReadFile(file)
+		if mode == feedbackChanges {
+			json.Unmarshal(before, &previous) // 旧版整组签名无法分路，首次重新提示。
+		}
+	}
+	current := make(map[string]string)
 	var b strings.Builder
 	for _, r := range readChildren(sid) {
 		if !sessRE.MatchString(r.Session) || r.Session == sid || successorOf("", r.Session) != "" || codexArchived(r.Session) {
 			continue
+		}
+		user := lastHook(r.Session, "UserPromptSubmit")
+		reply := latestChildReply(r.Session)
+		// Stop 先于 task_complete，不能用它的时间代替答复变化。普通工具活动也不重发。
+		if mode != feedbackSnapshot {
+			current[r.Session] = hashOf([]byte(fmt.Sprintln(r.Root, user, reply)))
+			if current[r.Session] == previous[r.Session] {
+				continue
+			}
 		}
 		// 取本程序钩子记录里的时间，不取 rollout 修改时间：Windows 上 Codex 一直开着 rollout 追加写，
 		// 修改时间停在创建时（那台电脑 12-12：4 个在跑的子会话都显示两个多小时前）。
@@ -813,19 +880,27 @@ func childrenText(sid string) string {
 		fmt.Fprintf(&b, "- %s，最近活动 %s", r.Session, when)
 		// UserPromptSubmit 只在人打字时跑，create_thread、send_message_to_thread 转来的不跑（那台电脑 87d0 没有这份记录）。
 		// 用户直接对子会话说的话协调会话看不到：87d0 12-13 不知道用户已对 c527 说"解决抖动啊！"，下了相反的限制（A20e2）。
-		if t := lastHook(r.Session, "UserPromptSubmit"); !t.IsZero() {
-			fmt.Fprintf(&b, "，用户最近直接打字 %sZ", t.UTC().Format(timeFmt))
+		if !user.IsZero() {
+			fmt.Fprintf(&b, "，用户最近直接打字 %sZ", user.UTC().Format(timeFmt))
 		}
 		if r.Root != "" {
 			fmt.Fprintf(&b, "，项目 %s", r.Root)
 		}
-		if reply := latestChildReply(r.Session); reply != "" {
+		if reply != "" {
 			fmt.Fprintf(&b, "，%s", reply)
 		}
 		b.WriteString("\n")
 	}
+	if mode != feedbackSnapshot && (len(current) > 0 || len(before) > 0) {
+		if data, _ := json.Marshal(current); !bytes.Equal(before, data) {
+			writeFile(file, data)
+		}
+	}
 	if b.Len() == 0 {
 		return ""
+	}
+	if mode == feedbackChanges && len(previous) > 0 {
+		return "[agent-hub 协调] 以下只列有变化的子会话。跟进未完项，核对用户直接打字的内容后再分工。\n" + b.String()
 	}
 	return "[agent-hub 协调] 按本次委托核对各路反馈，缺失或有冲突时用 read_thread 查证。跟进未完项，向用户统一汇总结果、阻塞和后续负责人。不要让用户逐个询问。\n你开的子会话（没归档的；进展用 read_thread 读。用户在子会话里直接打的字你看不到：给有\"用户最近直接打字\"的子会话分工、下限制以前，先用 read_thread 读它）：\n" + b.String()
 }
@@ -833,27 +908,7 @@ func childrenText(sid string) string {
 // 有新登记、用户直接改口、子会话停下时，协调者下次使用工具就能看见。
 // 只去重提示。这个签名不表示接手成功，也不控制 Stop。
 func coordinationUpdate(sid string) string {
-	if !sessRE.MatchString(sid) {
-		return ""
-	}
-	rs := readChildren(sid)
-	if len(rs) == 0 {
-		return ""
-	}
-	var state strings.Builder
-	for _, r := range rs {
-		if r.Session == sid || !sessRE.MatchString(r.Session) {
-			continue
-		}
-		fmt.Fprintln(&state, r.Session, lastHook(r.Session, "UserPromptSubmit"), lastHook(r.Session, "Stop"), successorOf("", r.Session), codexArchived(r.Session))
-	}
-	key := hashOf([]byte(state.String()))
-	file := filepath.Join(hubHome(), "sessions", sid+".feedback")
-	if prev, _ := os.ReadFile(file); string(prev) == key {
-		return ""
-	}
-	kids := childrenText(sid)
-	writeFile(file, []byte(key))
+	kids := childFeedback(sid, feedbackChanges)
 	if kids == "" {
 		return ""
 	}
@@ -1099,7 +1154,7 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 			text.WriteString(reviewReminder("codex", currentID, input.Transcript))
 			text.WriteString(pendingRestart(currentID))
 			text.WriteString(coordinatorContext(currentID))
-			text.WriteString(childrenText(currentID))
+			text.WriteString(childFeedback(currentID, feedbackFull))
 			text.WriteString(codexGoalStart)
 		} else if event == "SubagentStart" || role == "" {
 			s, err := codexChildRole(identity, input.Transcript)
@@ -1178,9 +1233,6 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		}
 		// 重开提醒不看本会话关联的项目和进行中节点：记录里带着节点所在的项目根（A21a5c1）
 		update := coordinationUpdate(input.SessionID)
-		if strings.Contains(s, "[agent-hub 协调]") {
-			update = ""
-		}
 		return context(restartNotice(input.SessionID) + successionNotice(input.SessionID) + update + s)
 	default:
 		return fmt.Errorf("不支持的 Codex 钩子事件：%s", event)
@@ -1241,7 +1293,7 @@ func codexReflection(root, sid, transcript string) string {
 		return ""
 	}
 	// 本轮已交接给新会话：不再复查，否则拿暂停的旧 Goal 比用户后来的原话，又判重开（那台电脑 12-14 监控报，A21b12a）
-	if t, _ := codexStopTurn(transcript, sid, ""); t.handoff {
+	if t, _ := codexTurnState(transcript, sid); t.handoff {
 		return ""
 	}
 	goal := codexGoal(sid)
@@ -1257,7 +1309,7 @@ func codexReflection(root, sid, transcript string) string {
 		goal = "已暂停：交接前或用户暂停的旧委托，不拿它和用户后来的原话比对，按用户最近的原话判。\n\n" + goal
 	}
 	summary += "\n## 原生 Goal\n\n" + goal + "\n"
-	// 子会话清单也随定期反思送：重开开出的主会话不收用户消息，每条消息提醒到不了（那台电脑 12-13，A20e）。
+	// 复查材料保留全量。主会话由 coordinationUpdate 单独收变化。
 	kids := childrenText(sid)
 	if kids != "" {
 		summary += "\n## " + kids
@@ -1270,5 +1322,5 @@ func codexReflection(root, sid, transcript string) string {
 		return ""
 	}
 	dispatch := "用 spawn_agent 新建 task_name 为 " + codexCheckName("agent_hub_checker_mid") + "、fork_turns 为 none 的独立子代理做中途复查，不用 followup_task 复用旧核查"
-	return fmt.Sprintf(reflectFor(childSession(transcript) && !codexSuccessor(root, sid), false), reflectMins, dispatch, codexCheckerPrompt("中途复查", file)) + kids
+	return fmt.Sprintf(reflectFor(childSession(transcript) && !codexSuccessor(root, sid), false), reflectMins, dispatch, codexCheckerPrompt("中途复查", file))
 }

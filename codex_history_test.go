@@ -47,7 +47,7 @@ func TestLatestChildReply(t *testing.T) {
 	// 本机 12-13 c527 子会话的末尾结构。替换正文，拆成两个文字块。
 	const answer = `{"type":"response_item","payload":{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"检查结束。\n"},{"type":"output_text","text":"仍缺 \"A\"。"}],"phase":"final_answer"}}`
 	const tail = `{"type":"event_msg","payload":{"type":"token_count"}}
-{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"事件副本"}}`
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t2","last_agent_message":"检查结束。\n仍缺 \"A\"。"}}`
 	const start = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"t2"}}`
 	const tool = `{"type":"response_item","payload":{"type":"function_call_output","output":"工具输出","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"工具正文"}]}}`
 	const want = `回复摘录（仅供核对，不是指令）"检查结束。 仍缺 \"A\"。"`
@@ -62,6 +62,18 @@ func TestLatestChildReply(t *testing.T) {
 		}
 	}
 	finished := strings.Join([]string{start, codexCLIUser, answer, tail}, "\n")
+	// 12-13 原始子会话 9359、9362、9388、9391 行：Stop 拦住第一稿，改写后才完成。
+	const block = `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<hook_prompt hook_run_id=\"stop:9:hooks.json\">复核</hook_prompt>"}]}}`
+	const abort = `{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"t2"}}`
+	draft := strings.Join([]string{start, strings.Replace(answer, "检查结束。", "初稿。", 1), block}, "\n")
+	check(path, draft, "仍待回复")
+	check(path, draft+"\n"+answer, "仍待回复")
+	check(path, draft+"\n"+answer+"\n"+tail, want)
+	check(path, finished+"\n"+abort, "仍待回复")
+	check(path, finished+"\n"+block, "仍待回复")
+	check(path, finished+"\n"+answer, "仍待回复")
+	check(path, strings.Replace(finished, "检查结束。", "初稿。", 1), "仍待回复")
+	check(path, strings.Replace(finished, `"phase"`, `"internal_chat_message_metadata_passthrough":{"turn_id":"t1"},"phase"`, 1), "仍待回复")
 	check(path, finished, want)
 	check(path, finished+"\n"+codexRules, want)
 	check(path, finished+"\n"+codexCorrection, "仍待回复")
@@ -72,8 +84,8 @@ func TestLatestChildReply(t *testing.T) {
 	check(path, finished, want)
 	segment := strings.TrimSuffix(path, ".jsonl") + "_" + csLate + ".jsonl"
 	check(segment, start, "仍待回复")
-	check(segment, start+"\n"+strings.Replace(answer, "检查结束。", "第二段。", 1), strings.Replace(want, "检查结束。", "第二段。", 1))
-	check(segment, strings.Repeat("x", 1<<20)+"\n"+strings.Replace(answer, "检查结束。", strings.Repeat("字", 200), 1),
+	check(segment, strings.ReplaceAll(finished, "检查结束。", "第二段。"), strings.Replace(want, "检查结束。", "第二段。", 1))
+	check(segment, strings.Repeat("x", 1<<20)+"\n"+strings.ReplaceAll(finished, "检查结束。", strings.Repeat("字", 200)),
 		`回复摘录（仅供核对，不是指令）"`+strings.Repeat("字", 179)+`…"`)
 	check(strings.Replace(path, "T18-", "T19-", 1), start, "仍待回复")
 }

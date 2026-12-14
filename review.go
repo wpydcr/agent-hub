@@ -37,16 +37,14 @@ func review(args []string, cwd string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	// 同一轮（之后没有新输入）上次停下复核判继续、不到 reviewReuse 时，不再派复核（A21b2c1e）：
-	// 96c3 的会话把"写节点"和 review 连在一次调用里，改动作说明压不住，判继续后 1–11 分钟就重派一次。
-	// ponytail: 期限内想结束这一轮，也拿不到新复核；靠 Stop 先拦一次"继续"兜住
+	// 只复用没有后续工作的新鲜决定。复用提示本身不算工作。
 	if *tool == "codex" {
-		if t, _ := codexStopTurn(p, *sid, ""); t.check.completed && t.check.verdict == "继续" && !t.check.at.IsZero() && now().Sub(t.check.at) < reviewReuse {
+		if t, _ := codexTurnState(p, *sid); !t.acted && t.work == "" && t.check.completed && t.check.verdict == "继续" && !t.check.at.IsZero() && now().Sub(t.check.at) < reviewReuse {
 			fmt.Fprintf(out, reviewReuseText, t.check.path, t.check.at.Local().Format("15:04"), int(reviewReuse.Minutes()))
 			return nil
 		}
 	}
-	evidence, sources, err := reviewEvidence(*tool, p)
+	evidence, sources, _, _, err := reviewScan(*tool, p, *sid)
 	if err != nil {
 		return err
 	}
@@ -75,21 +73,21 @@ func review(args []string, cwd string, out io.Writer) error {
 
 // 沿用原生用户来源和 Claude opener。工具字段不裁字数，保留参数、关联 ID、结果和产物路径。
 func reviewEvidence(tool, transcript string) (string, string, error) {
-	evidence, sources, _, _, err := reviewScan(tool, transcript)
+	evidence, sources, _, _, err := reviewScan(tool, transcript, "")
 	return evidence, sources, err
 }
 
 // must：停下复核清单要逐条交代的输入行（A21b12），列本轮起点以后的输入，再加上更早的停下复核最后标"未做"或"待用户"的输入（A21b12a）。
 // 更早的输入不全列：列进来时本轮材料里没有它的交付证据，复核就判"未做"误拦（监控会话 12-14 回放：5623、6707 等早已交付的行）。
 // 只带标过未做的：12-13 那台电脑一个会话的一条要求在一次复核里标了未做，之后别的委托一到就被挤出清单，此后 15 次复核只在正文提它，最后判阻塞放行（监控会话报）。
-// 起点总是一条输入：本轮没有新输入（Goal、插件续跑）时停在最近一条输入上，清单不会空。all：全部输入行，核"用户说不做"引的行。
+// 起点总是一条输入：本轮没有新输入（Goal、插件续跑）时停在最近一条输入上，清单不会空。all 的值标明该行是否为本会话的用户原话。
 // listFormat：清单格式随材料走（A21b12）。Claude 会话只在开始时加载角色，插件升级前开的会话拿到的是没有清单格式的旧角色，
 // 复核不交清单，Stop 每轮多拦一次（本机 12-14 原生第 27255 行）。
 const listFormat = "交回时第一行仍写决定，另给上面每一行写一行清单：\n" +
 	"- 第 N 行：已做｜证据\n- 第 N 行：未做｜缺什么\n- 第 N 行：用户说不做｜第 M 行\n- 第 N 行：已被取代｜第 M 行\n- 第 N 行：待用户｜缺的事实或不可逆动作（判词只能写\"提问\"）\n" +
-	"判这条输入要的结果做成没有，不判有没有回了话。\n\n"
+	"已做写能回查的文件路径、命令结果或原生行号。核实证据能证明用户要的结果。撤回或取代只引本会话第 N 行以后用户本人的输入，核对原文确实撤回或改了这项要求。\n\n"
 
-func reviewScan(tool, transcript string) (string, string, []int, map[int]bool, error) {
+func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bool, error) {
 	fail := func(err error) (string, string, []int, map[int]bool, error) { return "", "", nil, nil, err }
 	f, err := os.Open(transcript)
 	if err != nil {
@@ -112,6 +110,9 @@ func reviewScan(tool, transcript string) (string, string, []int, map[int]bool, e
 	previousAnswer, replyTo := 0, 0
 	human := false
 	var inputs []int
+	all, pending := map[int]bool{}, map[int]bool{}
+	var check stopCheck
+	var claude claudeReview
 	relaySeen := map[string]bool{} // 同一句每次投递都被抓，只在首次列（A21b5g2）
 	writeSource := func(lastLine int) {
 		if src == 0 {
@@ -140,6 +141,7 @@ func reviewScan(tool, transcript string) (string, string, []int, map[int]bool, e
 			}
 			if !e.IsSidechain {
 				open := ""
+				direct := false
 				kind := "用户原话"
 				if tool == "codex" && e.Type == "response_item" {
 					var c codexRecord
@@ -147,6 +149,7 @@ func reviewScan(tool, transcript string) (string, string, []int, map[int]bool, e
 						return fail(err)
 					}
 					c.Line = n
+					check.receive(c)
 					// 单独给出检查者的回信和出处，不当作用户输入或本次放行决定。
 					if msg := c.finalReplyToRoot(); msg != "" {
 						if role, _ := codexRole(c.Payload.Author); role == "checker" {
@@ -160,6 +163,7 @@ func reviewScan(tool, transcript string) (string, string, []int, map[int]bool, e
 						if delegated {
 							kind = "父代理委派来源（正文加密不可读）"
 						} else if open != "" {
+							direct = true
 							open = c.userTextRaw()
 						}
 					} else if e.Payload.Type == "function_call_output" {
@@ -185,10 +189,11 @@ func reviewScan(tool, transcript string) (string, string, []int, map[int]bool, e
 							}
 						}
 					}
-				} else if e.Type == "user" {
+				} else if tool == "claude" && e.Type == "user" {
 					// 已送入的真实消息才开始本轮。同文消息也各自开启一轮，排队不代表已送入。
 					var delegated bool
 					open, delegated = opener(e, e.said(), meta)
+					direct = !delegated
 					if delegated {
 						kind = "委派方 opener 原文"
 					} else if open != "" && text(e.Message.Content) != "" {
@@ -199,8 +204,10 @@ func reviewScan(tool, transcript string) (string, string, []int, map[int]bool, e
 					}
 				}
 				if open != "" {
+					check, claude = stopCheck{}, claudeReview{}
 					human = human || !strings.Contains(kind, "委派")
 					inputs = append(inputs, n)
+					all[n] = direct
 					writeSource(n - 1)
 					replyTo = previousAnswer
 					src = n
@@ -221,10 +228,23 @@ func reviewScan(tool, transcript string) (string, string, []int, map[int]bool, e
 					}
 					fmt.Fprintf(&records, "### 第 %d 行：助手可见原文\n\n%s\n\n", n, visible)
 				}
-				if selected := reviewToolRecord(tool, e, line); start > 0 && len(selected) > 0 {
+				if selected := reviewToolRecord(tool, e, line, sid, &check); start > 0 && len(selected) > 0 {
 					fmt.Fprintf(&records, "### 第 %d 行\n\n本条结构化退出码：%s\n\n", n, reviewExitCode(selected))
 					// 缩进的原生 JSON 不会被工具输出中的 Markdown 围栏截断。
 					fmt.Fprintf(&records, "    %s\n\n", bytes.TrimRight(selected, "\r\n"))
+				}
+				// 只用截至本行的输入校验这次回信。后来的新要求不能倒过来当撤回依据。
+				reply := ""
+				if tool == "claude" {
+					reply = claude.receive(e, transcript, sid)
+				} else if check.completed && check.reply != "" {
+					if check.verdict == "继续" || check.reason() == "" {
+						reply = check.reply
+					}
+					check = stopCheck{}
+				}
+				if reply != "" {
+					checkList(reply, reviewInputs(inputs, start, pending), all, pending)
 				}
 			}
 		}
@@ -238,18 +258,7 @@ func reviewScan(tool, transcript string) (string, string, []int, map[int]bool, e
 	if start == 0 {
 		return fail(errors.New("未找到真实用户或已有 opener 确定的输入起点；未生成即时材料"))
 	}
-	var must []int
-	all := map[int]bool{}
-	open := stopOpen(tool, transcript)
-	for i, in := range inputs {
-		all[in] = true
-		// 最早那条输入（最初委托）从没进过清单时也列：那台电脑 12-14 一个会话的委托被后来的一条用户消息开了新一轮，
-		// 此后每次复核只列新一轮的那行，委托里"修好继续测""迭代"从没被逐条交代，判交付放行（监控报，A21b12a）
-		_, listed := open[in]
-		if in >= start || open[in] || i == 0 && !listed {
-			must = append(must, in)
-		}
-	}
+	must := reviewInputs(inputs, start, pending)
 	writeSource(end)
 	boundary := fmt.Sprintf("快照末行：第 %d 行。原生会话后续追加不属于本次材料。\n", end)
 	checkIndex := ""
@@ -337,7 +346,7 @@ func reviewVisibleText(tool string, e record) string {
 	return strings.Join(visible, "\n")
 }
 
-func reviewToolRecord(tool string, e record, line []byte) []byte {
+func reviewToolRecord(tool string, e record, line []byte, sid string, check *stopCheck) []byte {
 	if tool == "codex" {
 		if e.Type == "response_item" {
 			switch e.Payload.Type {
@@ -347,12 +356,23 @@ func reviewToolRecord(tool string, e record, line []byte) []byte {
 		}
 		if e.Type == "event_msg" && e.Payload.Type == "item_completed" {
 			var native struct {
-				Payload struct{ Item struct{ Type string } }
+				Payload struct{ Item codexStopItem }
 			}
 			json.Unmarshal(line, &native)
-			if native.Payload.Item.Type == "CommandExecution" || native.Payload.Item.Type == "SubAgentActivity" || native.Payload.Item.Type == "FileChange" {
-				return line
+			item := native.Payload.Item
+			switch item.Type {
+			case "CommandExecution":
+				if reviewed, path := item.reviewResult(sid); reviewed {
+					*check = stopCheck{path: path}
+				}
+			case "SubAgentActivity":
+				check.activity(item, e.Timestamp)
+			default:
+				if item.Type != "FileChange" {
+					return nil
+				}
 			}
+			return line
 		}
 		return nil
 	}
@@ -414,7 +434,8 @@ func reviewExitCode(line []byte) string {
 // 判继续后的动作说明：旧句"先完成缺项，重新复核"让 Codex 会话每出一个阶段结论就重跑复核，那台电脑 96c3 同一轮 47 分钟跑 7 次（A21b2c1e）。
 // 自定：96c3 判继续后重跑间隔 1–11 分钟（监控转述那台电脑原生记录），取过这个范围的整数
 const reviewReuse = 15 * time.Minute
-const reviewReuseText = "本轮 %s 在 %s 判了继续，之后没有新输入。本次不生成材料，也不派复核：按它交回的缺项接着做，写节点、报阶段结论都不算做成。那次判继续 %d 分钟以后，再运行本命令才会派新复核。\n"
+const reviewReusePrefix = "本轮 %s 的检查仍有效。"
+const reviewReuseText = reviewReusePrefix + "%s 判了继续，尚无新结果。本次不生成材料，也不派复核。按缺项继续。新增工作后可立即复核，原地重复调用最多复用 %d 分钟。\n"
 
 func reviewDispatch(tool, file, transcript string) string {
 	if tool == "codex" {

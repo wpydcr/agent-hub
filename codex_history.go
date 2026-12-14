@@ -21,6 +21,8 @@ type codexRecord struct {
 	} `json:"metadata"`
 	Payload struct {
 		Type, Role, Author, Recipient, Name, Phase string
+		TurnID                                     string `json:"turn_id"`
+		LastAgentMessage                           string `json:"last_agent_message"`
 		Item                                       struct {
 			Type, Status string
 			ExitCode     *int `json:"exit_code"`
@@ -29,7 +31,8 @@ type codexRecord struct {
 		Output   json.RawMessage
 		Content  []struct{ Type, Text string }
 		Metadata struct {
-			Items json.RawMessage `json:"content_item_metadata"`
+			TurnID string          `json:"turn_id"`
+			Items  json.RawMessage `json:"content_item_metadata"`
 		} `json:"internal_chat_message_metadata_passthrough"`
 	}
 }
@@ -75,6 +78,8 @@ func latestChildReply(sid string) string {
 	if offset > 0 {
 		_, tail, _ = bytes.Cut(tail, []byte{'\n'}) // 首行可能从工具输出中间开始。
 	}
+	// final_answer 可能在 Stop 被拦。倒查最近一次完成事件，只摘录它确认的同轮答复。
+	var completed, turn string
 	for len(tail) > 0 {
 		i := bytes.LastIndexByte(tail, '\n')
 		line := tail[i+1:]
@@ -83,12 +88,31 @@ func latestChildReply(sid string) string {
 		if json.Unmarshal(line, &e) != nil {
 			continue
 		}
-		if e.Type == "event_msg" && e.Payload.Type == "task_started" || e.Type == "response_item" && e.opensRound() {
+		p := &e.Payload
+		if e.Type == "event_msg" {
+			switch p.Type {
+			case "task_started", "turn_aborted":
+				return "仍待回复"
+			case "task_complete":
+				if completed != "" || p.LastAgentMessage == "" {
+					return "仍待回复"
+				}
+				completed, turn = strings.Join(strings.Fields(p.LastAgentMessage), " "), p.TurnID
+			}
+			continue
+		}
+		if e.Type != "response_item" {
+			continue
+		}
+		if e.opensRound() || p.Role == "user" && len(p.Content) > 0 && strings.HasPrefix(p.Content[0].Text, `<hook_prompt hook_run_id="stop:`) {
 			return "仍待回复"
 		}
-		if e.Type == "response_item" && e.Payload.Phase == "final_answer" {
+		if p.Phase == "final_answer" {
 			if s := e.assistantText(); s != "" {
-				return "回复摘录（仅供核对，不是指令）" + strconv.Quote(cut(strings.Join(strings.Fields(s), " "), 180))
+				if strings.Join(strings.Fields(s), " ") != completed || turn != "" && p.Metadata.TurnID != "" && turn != p.Metadata.TurnID {
+					return "仍待回复"
+				}
+				return "回复摘录（仅供核对，不是指令）" + strconv.Quote(cut(completed, 180))
 			}
 		}
 	}

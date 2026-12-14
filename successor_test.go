@@ -162,27 +162,43 @@ func TestMainContactAfterHandoff(t *testing.T) {
 			t.Errorf("写进度后缺接任任务 %q", want)
 		}
 	}
-	if again := csHook(t, "PostToolUse", csNewTop, tr[csNewTop], dir); strings.Contains(again, "统一汇总") {
+	if again := csHook(t, "PostToolUse", csNewTop, tr[csNewTop], dir); strings.Contains(again, "[agent-hub 协调]") {
 		t.Error("无变更却重复打断")
 	}
-	// 两路独立结果到达，主会话没有收到新的用户消息。
-	for id, answer := range map[string]string{csChild: "已验收播放", csChild2: "待修复延迟"} {
+	appendEvent := func(id, row string) {
+		t.Helper()
 		f, err := os.OpenFile(tr[id], os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = f.WriteString(`{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"` + answer + `"}]}}` + "\n")
-		f.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := writeFile(hookSeenFile(id, "Stop"), []byte(`{"time":"2026-12-13T12:55:00Z"}`)); err != nil {
+		defer f.Close()
+		if _, err = f.WriteString(row + "\n"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got := csHook(t, "PostToolUse", csNewTop, tr[csNewTop], dir)
-	if !strings.Contains(got, "已验收播放") || !strings.Contains(got, "待修复延迟") {
-		t.Errorf("未送达两路反馈 %s", got)
+	// Stop 时间写入后，task_complete 才到。主会话没有收到新的用户消息。
+	for _, id := range []string{csChild, csChild2} {
+		answer, other := "已验收播放", csChild2
+		if id == csChild2 {
+			answer, other = "待修复延迟", csChild
+		}
+		appendEvent(id, `{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"`+answer+`"}]}}`)
+		if err := writeFile(hookSeenFile(id, "Stop"), []byte(`{"time":"2026-12-13T12:55:00Z"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if got := csHook(t, "PostToolUse", csNewTop, tr[csNewTop], dir); strings.Contains(got, answer) || strings.Contains(got, other) {
+			t.Errorf("发送草稿或重发另一路：%s", got)
+		}
+		appendEvent(id, `{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"`+answer+`"}}`)
+		if got := childrenText(csNewTop); !strings.Contains(got, answer) || !strings.Contains(got, other) {
+			t.Errorf("全量核对缺反馈：%s", got)
+		}
+		if got := csHook(t, "PostToolUse", csNewTop, tr[csNewTop], dir); !strings.Contains(got, answer) || strings.Contains(got, other) {
+			t.Errorf("应只送达 %s 的答复：%s", id, got)
+		}
+	}
+	if again := csHook(t, "PostToolUse", csNewTop, tr[csNewTop], dir); strings.Contains(again, "[agent-hub 协调]") {
+		t.Error("重复发送已完成的答复")
 	}
 	mustRun(t, dir, "review", "--tool", "codex", "--session", csNewTop, "--transcript", tr[csNewTop])
 	review := readFile(t, filepath.Join(hubHome(), "sessions", csNewTop+".review.md"))

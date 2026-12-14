@@ -1,5 +1,8 @@
 {
   "name": "agent-hub",
   "owner": { "name": "agent-hub" },
-  "plugins": [{ "name": "agent-hub", "source": "./" }]
+  "plugins": [
+    { "name": "agent-hub", "source": "./" },
+    { "name": "ponytail", "source": { "source": "github", "repo": "DietrichGebert/ponytail" } }
+  ]
 }

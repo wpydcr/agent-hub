@@ -228,11 +228,14 @@ func TestCodexChildrenRegistry(t *testing.T) {
 	if p := childrenText(csParent); !strings.Contains(p, "- "+csChild+"，最近活动 2026-12-12T12:15Z，用户最近直接打字 2026-12-12T12:06Z，项目 ") || !strings.Contains(p, "先用 read_thread 读它") {
 		t.Errorf("协调会话看不到用户直接对子会话打字：%s", p)
 	}
-	os.Remove(hookSeenFile(csChild, "UserPromptSubmit"))
-	// 定期反思也带清单，并写进中途复查摘要：重开开出的主会话不收用户消息（那台电脑 12-13）。去掉 codexReflection 里的 kids → 红。
+	// 直接打字的变化已送达主会话。定期反思保留全量复查材料，不重复注入同一份清单。
+	if got := csHook(t, "PostToolUse", csParent, trP, dir); !strings.Contains(got, csChild) || !strings.Contains(got, "用户最近直接打字 2026-12-12T12:06Z") {
+		t.Fatalf("用户直接打字的变化未送达：%s", got)
+	}
+	mustRun(t, dir, "set", "A", "--status", "进行中")
 	os.WriteFile(filepath.Join(home, "AGENT_HUB_HOME", "sessions", csParent+".reflect"), []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)), 0o600)
-	if r := codexReflection(dir, csParent, trP); !strings.Contains(r, "你开的子会话") || !strings.Contains(r, csChild) {
-		t.Errorf("定期反思没带子会话清单：%s", r)
+	if r := csHook(t, "PostToolUse", csParent, trP, dir); !strings.Contains(r, "[agent-hub 定期反思]") || strings.Contains(r, csChild) {
+		t.Errorf("未触发定期反思或重复注入子会话清单：%s", r)
 	}
 	if b, _ := os.ReadFile(filepath.Join(home, "AGENT_HUB_HOME", "sessions", csParent+".digest.md")); !strings.Contains(string(b), csChild) {
 		t.Errorf("中途复查摘要没带子会话清单：%s", b)
