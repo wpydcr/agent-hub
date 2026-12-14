@@ -70,6 +70,9 @@ func TestLatestChildReply(t *testing.T) {
 	check(path, draft+"\n"+answer, "仍待回复")
 	check(path, draft+"\n"+answer+"\n"+tail, want)
 	check(path, finished+"\n"+abort, "仍待回复")
+	// A20e：这一轮报错结束、没有答复，标出报错原文；按本机 Codex 记录里 task_complete 的 error 结构造。
+	const failed = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t3","last_agent_message":null,"error":{"message":"Audio input is not supported by this model.","codex_error_info":"invalid_request"}}}`
+	check(path, finished+"\n"+start+"\n"+failed, "报错结束，这一轮没有答复：Audio input is not supported by this model.")
 	check(path, finished+"\n"+block, "仍待回复")
 	check(path, finished+"\n"+answer, "仍待回复")
 	check(path, strings.Replace(finished, "检查结束。", "初稿。", 1), "仍待回复")

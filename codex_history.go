@@ -23,6 +23,7 @@ type codexRecord struct {
 		Type, Role, Author, Recipient, Name, Phase string
 		TurnID                                     string `json:"turn_id"`
 		LastAgentMessage                           string `json:"last_agent_message"`
+		Error                                      json.RawMessage
 		Item                                       struct {
 			Type, Status string
 			ExitCode     *int `json:"exit_code"`
@@ -94,6 +95,12 @@ func latestChildReply(sid string) string {
 			case "task_started", "turn_aborted":
 				return "仍待回复"
 			case "task_complete":
+				// 这一轮报错结束、没有答复：标出报错原文，协调会话才看得出子会话停了，不是还在做。
+				// 12-15 那台电脑一个子会话上下文里的历史音频被模型拒收，此后每轮都 400 结束，协调会话只看到"仍待回复"，没发现（A20e，监控报）。
+				var fail struct{ Message string }
+				if completed == "" && p.LastAgentMessage == "" && json.Unmarshal(p.Error, &fail) == nil && fail.Message != "" {
+					return "报错结束，这一轮没有答复：" + cut(strings.Join(strings.Fields(fail.Message), " "), 300) // 截 300 字：自定，无出处
+				}
 				if completed != "" || p.LastAgentMessage == "" {
 					return "仍待回复"
 				}
