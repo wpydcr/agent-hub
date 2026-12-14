@@ -35,7 +35,7 @@ const (
 	stopActText = "这一轮你改了文件或跑了命令，之后没有跑交付前复核。"
 	// 只剩"继续做"的理由（复核判继续、清单有未做）时不叫立刻复核：96c3 被拦 3 秒后没做事就重派了一次（A21b2c1e）
 	stopLaterText = "现在不要重派复核，按缺项接着做：写节点、报阶段结论都不算做成。那件事做成了，再在 %s 运行 `%s` 复核；确实做不下去，写明卡点和缺什么再结束。"
-	listTodo      = "停下复核的清单标了未做：" // 只有未做时用它开头；漏列、引错行、待用户判交付是复核本身无效，要立刻重做
+	listTodo      = "停下复核的清单标了未做：" // 只有未做时用它开头；漏列、引错行、待用户判交付或阻塞是复核本身无效，要立刻重做
 	stopDoText    = "现在在 %s 运行 `%s`，按输出派停下复核（材料里有本轮记录和你的问句）。按复核结论做：自己能定的就接着做，复核判该问才问，并附上依据。最后照常给用户完整答复，不以一行核对代替。"
 )
 
@@ -540,7 +540,7 @@ func stopOpen(tool, transcript string) map[int]bool {
 }
 
 // 机械核停下复核的清单（A21b12）：判词怎么写都不管，只看每条要交代的输入标了什么。
-// 有"未做"、漏列、"用户说不做""已被取代"引的不是真实输入行、判"交付"却有"待用户"，都返回拦截理由。
+// 有"未做"、漏列、"用户说不做""已被取代"引的不是真实输入行、有"待用户"却判"交付"或"阻塞"，都返回拦截理由。
 func listGap(reply string, must []int, all map[int]bool) string {
 	verdict, _, _ := strings.Cut(strings.TrimSpace(reply), "\n")
 	verdict = strings.Trim(verdict, " *#")
@@ -558,9 +558,9 @@ func listGap(reply string, must []int, all map[int]bool) string {
 			if want[n] {
 				gaps, todo = append(gaps, "第 "+m[1]+" 行未做"), todo+1
 			}
-		case "待用户":
-			if verdict == "交付" {
-				gaps = append(gaps, "第 "+m[1]+" 行待用户，判词却是交付")
+		case "待用户": // 清单格式写明待用户只配"提问"：判阻塞也放行，就不问用户直接收工（A21b12a）
+			if verdict == "交付" || verdict == "阻塞" {
+				gaps = append(gaps, "第 "+m[1]+" 行待用户，判词却是"+verdict+"，应写提问并向用户问清")
 			}
 		case "用户说不做", "已被取代":
 			ref, n := lineRE.FindStringSubmatch(m[3]), 0
