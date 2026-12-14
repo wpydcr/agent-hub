@@ -1252,6 +1252,10 @@ func codexReflection(root, sid, transcript string) string {
 	if summary == "" {
 		return fmt.Sprintf("[agent-hub 定期反思] 已过 %d 分钟，但会话记录不可读。先按项目目标复查本轮工作，并报告缺少摘要。\n", reflectMins)
 	}
+	// 已暂停的 Goal 是交接前的旧委托：人回旧会话打字后反思恢复，拿它比用户后来的原话会再判重开（A21b12a）
+	if strings.HasPrefix(goal, "状态：paused") {
+		goal = "已暂停：交接前或用户暂停的旧委托，不拿它和用户后来的原话比对，按用户最近的原话判。\n\n" + goal
+	}
 	summary += "\n## 原生 Goal\n\n" + goal + "\n"
 	// 子会话清单也随定期反思送：重开开出的主会话不收用户消息，每条消息提醒到不了（那台电脑 12-13，A20e）。
 	kids := childrenText(sid)

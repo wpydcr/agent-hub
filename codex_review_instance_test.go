@@ -179,3 +179,20 @@ func TestCodexReflectionSkipsAfterHandoff(t *testing.T) {
 		}
 	}
 }
+
+// 人回旧会话打字后反思恢复，暂停的旧 Goal 标"已暂停"，复查不拿它判重开（A21b12a）
+func TestCodexReflectionMarksPausedGoal(t *testing.T) {
+	isolateReview(t)
+	old := codexGoal
+	t.Cleanup(func() { codexGoal = old })
+	codexGoal = func(string) string { return "状态：paused\n\n用 A 机当计算端" }
+	dir := filepath.Join(hubHome(), "sessions")
+	os.MkdirAll(dir, 0700)
+	tr := filepath.Join(t.TempDir(), "native.jsonl")
+	os.WriteFile(tr, []byte(codexCorrection+"\n"), 0600)
+	os.WriteFile(filepath.Join(dir, "pz.reflect"), []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)), 0600)
+	codexReflection("", "pz", tr)
+	if b, _ := os.ReadFile(filepath.Join(dir, "pz.digest.md")); !strings.Contains(string(b), "## 原生 Goal\n\n已暂停") {
+		t.Fatalf("暂停的 Goal 没标已暂停：%s", b)
+	}
+}
