@@ -213,3 +213,15 @@ func TestCodexRelayedSkipsInjection(t *testing.T) {
 		t.Errorf("用户原话应只有两句、不含平台注入：%q", us)
 	}
 }
+
+// A20e：同一段委托群发给几个子会话，开头一字不差时，从分岔处截；不同的开头照常截前 80 字。去掉 taskLabel 的跳过 → 红。
+func TestTaskLabel(t *testing.T) {
+	head := strings.Repeat("各机型完成后开新会话做融合测试，", 5) // 80 字的共同开头
+	a, b := head+"本会话负责甲机。", head+"本会话负责乙机。"
+	if got := taskLabel(a, []string{a, b}); !strings.HasPrefix(got, "…") || !strings.Contains(got, "甲机") {
+		t.Errorf("群发委托认不出：%q", got)
+	}
+	if got := taskLabel("做 A", []string{"做 A", "做 B"}); got != "做 A" {
+		t.Errorf("不同开头被改：%q", got)
+	}
+}

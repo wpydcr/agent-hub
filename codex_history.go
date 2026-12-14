@@ -233,7 +233,6 @@ func (e codexRecord) relaySource() string {
 	return "来源不明"
 }
 
-// item_completed 只收操作事件，跳过重复的助手文字。
 // 子会话的第一条任务（人打的字或主会话转来的 <input>），给协调清单认子会话用。
 // 12-15 那台电脑：清单里只有会话 id，用户说"做 tts 的那台手机的会话卡死了"，主会话两次理解成手机本身出问题（A20e，监控报）。
 // 线程标题不可靠：create_thread 传的 title 没写进 state。只读开头 200 行：自定，无出处，首条任务在开头几十行。
@@ -258,7 +257,7 @@ func childTask(sid string) string {
 				s, _ = e.relayed()
 			}
 			if s != "" {
-				return cut(strings.Join(strings.Fields(s), " "), 80) // 截 80 字：自定，无出处
+				return strings.Join(strings.Fields(s), " ")
 			}
 		}
 		if err != nil {
@@ -266,6 +265,27 @@ func childTask(sid string) string {
 		}
 	}
 	return ""
+}
+
+// item_completed 只收操作事件，跳过重复的助手文字。
+// 同一段委托群发给几个子会话时，开头一字不差（12-15 那台电脑 6 个子会话里 3 个前 80 字相同，分工那句在 80 字后，监控报）。
+// 和别的子会话共同的开头超过 60 字时，从分岔前 10 字起截，前面标"…"。截 80 字、60、10：自定，无出处。
+func taskLabel(task string, all []string) string {
+	rs, common := []rune(task), 0
+	for _, o := range all {
+		if o == task {
+			continue
+		}
+		n, ro := 0, []rune(o)
+		for n < len(rs) && n < len(ro) && rs[n] == ro[n] {
+			n++
+		}
+		common = max(common, n)
+	}
+	if common > 60 {
+		return "…" + cut(string(rs[common-10:]), 80)
+	}
+	return cut(task, 80)
 }
 
 func readCodex(transcript string, visit func(codexRecord)) bool {
