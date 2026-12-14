@@ -242,7 +242,7 @@ func TestChildErrorStop(t *testing.T) {
 	f.WriteString(failed + "\n")
 	f.Close()
 	got := childErrorStop(csParent)
-	if !strings.Contains(got, csChild) || !strings.Contains(got, "Audio input is not supported") || !strings.Contains(got, "告诉用户") || !strings.Contains(got, "lessons.md") {
+	if !strings.Contains(got, csChild) || !strings.Contains(got, "Audio input is not supported") || !strings.Contains(got, "告诉用户") || !strings.Contains(got, "lessons.md") || !strings.Contains(got, "已经为它开过接手会话的，不再开") {
 		t.Errorf("报错结束的子会话没拦：%q", got)
 	}
 	if again := childErrorStop(csParent); again != "" {

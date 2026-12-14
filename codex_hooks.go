@@ -870,7 +870,7 @@ func childErrorStop(sid string) string {
 	writeFile(file, data)
 	return "[agent-hub 子会话报错] 你开的子会话这一轮报错结束、没有答复，它自己停不下也重开不了，只有你能处理：\n" + b.String() +
 		"结束这一轮以前：1. 在答复里告诉用户这个子会话报错停了，附报错原文。2. 用 read_thread 读它，查这个报错是怎么来的，把报错原文和起因追加到项目 .agent/lessons.md。" +
-		"3. 它连着几轮都是同一报错时，已经不能运行：按重开做法新开接手（独立会话有授权时用 create_thread，无授权时向用户报告），新会话第一条带上用户原话、节点路径、这条报错原文和起因，再运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id>。" +
+		"3. 它连着几轮都是同一报错时，已经不能运行：按重开做法新开接手（独立会话有授权时用 create_thread，无授权时向用户报告），新会话第一条带上用户原话、节点路径、这条报错原文和起因，再运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id>。已经为它开过接手会话的，不再开，只运行这条 handoff 记下交接；查到的起因和接手会话第一条写的不一样时，用 send_message_to_thread 告诉接手会话。" +
 		"同一子会话的同一报错只拦这一次。"
 }
 
