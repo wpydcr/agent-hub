@@ -819,3 +819,39 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 		t.Fatalf("被新输入挤出清单的未做行应带下去：%q", turn.list)
 	}
 }
+
+// 重开交接后复核判"继续"，旧会话照样放行；没交接时照拦（A21b12a）
+func TestCodexStopAfterHandoff(t *testing.T) {
+	isolateReview(t)
+	sid := codexParentID
+	tr := codexTranscript(t, codexCorrection)
+	var out bytes.Buffer
+	if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+		t.Fatal(err)
+	}
+	name := "/root/" + reviewTask(t, out.String())
+	event := func(item map[string]any) string {
+		b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}})
+		return string(b) + "\n"
+	}
+	msg := "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n继续\n- 第 1 行：已做｜已交给新会话"
+	b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": name, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
+	handoff := event(map[string]any{"type": "CommandExecution", "command": "agent-hub handoff A3 01a20000-0000", "exit_code": 0, "aggregated_output": "已在 x\\README.md 记下交接。\n"})
+	tail := event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": out.String()}) +
+		event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "started", "agent_thread_id": "c1"}) +
+		event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "completed", "agent_thread_id": "c1"}) + string(b) + "\n"
+	for _, tc := range []struct {
+		rows  string
+		block bool
+	}{
+		{codexCorrection + "\n" + tail, true},
+		{codexCorrection + "\n" + handoff + tail, false},
+	} {
+		t.Setenv("AGENT_HUB_HOME", t.TempDir())
+		os.WriteFile(tr, []byte(tc.rows), 0600)
+		turn, _ := codexStopTurn(tr, sid, "done")
+		if r := stopReason("codex", sid, tr, turn); (r != "") != tc.block {
+			t.Errorf("handoff=%v: want block %v, got %q", !tc.block, tc.block, r)
+		}
+	}
+}

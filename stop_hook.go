@@ -48,6 +48,7 @@ type stopTurn struct {
 	check   stopCheck
 	work    string
 	list    string // 停下复核清单没交代清的地方；空表示清单合格或本轮不查（A21b12）
+	handoff bool   // Codex：本轮成功跑过 agent-hub handoff，委托已整个交给新会话
 }
 
 // 本会话的 review：命令参数里有 review --tool 和本会话 ID。在别的会话记录上跑的 review（测试、回放）不算（a14b3501 第 6174 行）。
@@ -63,7 +64,8 @@ func isWait(cmd, sid string) bool {
 
 // 返回拦截理由；空表示放行。没记下次数就不拦，免得每次停都拦。
 func stopReason(tool, sid, transcript string, t stopTurn) string {
-	if t.round == 0 || (t.waiting && len(t.hub) == 0) || !sessRE.MatchString(sid) {
+	// 重开交接后旧会话不再按结果接着做：复核判"继续"也放行，否则两个会话盯同一件事（那台电脑一次重开，12-14 监控报）
+	if t.round == 0 || t.handoff || (t.waiting && len(t.hub) == 0) || !sessRE.MatchString(sid) {
 		return ""
 	}
 	var restart string
@@ -395,7 +397,7 @@ func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
 				if json.Unmarshal(line, &c) == nil {
 					c.Line = n
 					if c.opensRound() {
-						t.round, t.acted = n, false
+						t.round, t.acted, t.handoff = n, false, false
 						check = stopCheck{}
 						work = ""
 					}
@@ -404,7 +406,11 @@ func codexStopTurn(transcript, sid, last string) (t stopTurn, child bool) {
 			case e.Type == "event_msg" && e.Payload.Type == "item_completed":
 				switch e.Payload.Item.Type {
 				case "CommandExecution":
-					reviewed, path := e.Payload.Item.reviewResult(sid)
+					item := e.Payload.Item
+					if item.ExitCode != nil && *item.ExitCode == 0 && item.Output != nil && strings.Contains(string(item.Command), " handoff ") && strings.Contains(*item.Output, "记下交接") {
+						t.handoff = true
+					}
+					reviewed, path := item.reviewResult(sid)
 					t.acted = !reviewed
 					// 命令和编辑会使放行失效，但不能撤销检查者要求的工作。
 					// 只有新的有效复核才能替换上次决定及待核对的执行记录。
