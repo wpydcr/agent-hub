@@ -151,31 +151,81 @@ func TestSetupHookUsesOwnTool(t *testing.T) {
 		if err := sessionStart(strings.NewReader(raw), dir, &out); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out.String(), setupAsk) {
-			t.Fatal("Claude 应提醒")
+		if !strings.Contains(out.String(), setupNotice) || strings.Contains(out.String(), setupAsk) {
+			t.Fatal("Claude 审计过、规则变了，应只提示用户")
 		}
 		out.Reset()
 		if err := run([]string{"hook", "session-start", "claude"}, dir, &out); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out.String(), setupAsk) {
+		if !strings.Contains(out.String(), setupNotice) {
 			t.Fatal("手动Claude入口必须查询Claude审计")
 		}
 		out.Reset()
 		if err := run([]string{"hook", "session-start", "codex"}, dir, &out); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(out.String(), setupAsk) {
+		if strings.Contains(out.String(), setupAsk) || strings.Contains(out.String(), setupNotice) {
 			t.Fatal("手动Codex入口不受Claude审计影响")
 		}
 		out.Reset()
 		if err := codexHook("SessionStart", strings.NewReader(raw), dir, &out); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(out.String(), setupAsk) {
+		if strings.Contains(out.String(), setupAsk) || strings.Contains(out.String(), setupNotice) {
 			t.Fatal("Codex 不应受Claude变更影响")
 		}
 	}
+}
+
+// 审计过、预设变了：两端会话开始只提示用户，不叫会话开审；没有记录时仍要求先审计（A22b2）。
+func TestSetupNoticeAfterPresetChange(t *testing.T) {
+	presetPath := setupTestPreset(t)
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("AGENT_HUB_HOME", filepath.Join(home, "hub"))
+	for _, p := range globalPaths() {
+		os.MkdirAll(filepath.Dir(p), 0o777)
+		os.WriteFile(p, []byte("# 规则\n已审内容\n"), 0o666)
+	}
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	raw := jsonBody(map[string]string{"cwd": dir, "session_id": "test"})
+	starts := func() map[string]string {
+		got := map[string]string{}
+		var b bytes.Buffer
+		if err := sessionStart(strings.NewReader(raw), dir, &b); err != nil {
+			t.Fatal(err)
+		}
+		got["claude"] = b.String()
+		b.Reset()
+		if err := codexHook("SessionStart", strings.NewReader(raw), dir, &b); err != nil {
+			t.Fatal(err)
+		}
+		got["codex"] = b.String()
+		return got
+	}
+	check := func(when, want string) {
+		t.Helper()
+		for tool, s := range starts() {
+			ask, notice := strings.Contains(s, setupAsk), strings.Contains(s, setupNotice)
+			if ask != (want == "ask") || notice != (want == "notice") {
+				t.Fatalf("%s，%s：要 %s，得到 ask=%v notice=%v", when, tool, want, ask, notice)
+			}
+		}
+	}
+	check("从没审计", "ask")
+	var out bytes.Buffer
+	for _, tool := range []string{"claude", "codex"} {
+		if err := setupState(tool, &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("已审计", "none")
+	os.WriteFile(presetPath, []byte("# 预设\n规则\n新规则\n"), 0o666)
+	check("审计后预设变了", "notice")
 }
 
 func TestManualStartPlatformInjection(t *testing.T) {

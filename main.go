@@ -905,9 +905,7 @@ func sessionStartFor(in io.Reader, cwd string, w io.Writer, tool string) error {
 		}
 	}
 	defer func() { // 放最后：前面的输出有"开头是什么"的约定（超限警告、init 提示）
-		if !setupAudited(tool) {
-			fmt.Fprintln(out, setupAsk)
-		}
+		io.WriteString(out, setupLine(tool))
 	}()
 	root, cwd, err := hookRoot(bytes.NewReader(raw), cwd, true)
 	if err != nil {
@@ -923,6 +921,10 @@ func sessionStartFor(in io.Reader, cwd string, w io.Writer, tool string) error {
 }
 
 const setupAsk = "先用 agent-hub:setup 审计当前工具的全局规则，按用户决定补全后，用 agent-hub setup-state --record claude 或 --record codex 记录对应工具的审计。"
+
+// 审计过、之后规则或预设变了：只叫会话告诉用户，不叫它开审（A22b2）。
+// 原因：照 setupAsk 开审是用户没要的动作，用户不回应就走不到 --record，每个会话都再来一遍。
+const setupNotice = "[agent-hub setup] 上次审计后，当前工具的全局规则或 agent-hub 预设变了。用户没要求时，不运行 agent-hub:setup，也不派审计：那是超出请求的动作。在本会话第一次答复的开头写一句陈述告诉用户：规则或预设有变化，要对照更新时说一声，你就运行 agent-hub:setup。不要写成问句。用户要了再审计，按技能的步骤记录。"
 
 // 会话开始注入：用法、目标、树的前两层和进行中节点；rules 为真时加项目规则。lessons.md 是原始记录，不注入。
 // 会话在项目根时不注入规则：Claude Code 与 Codex 都自己读项目根的 AGENTS.md（037 实测）。

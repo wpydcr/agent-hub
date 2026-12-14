@@ -69,7 +69,7 @@ Set up the hooks once after installing:
 
 ### First run
 
-Run `agent-hub:setup` to audit the global rules of the tool you're using. It compares them with agent-hub's presets, finds what's missing, conflicting or duplicated, and writes rules as you decide. When you later install agent-hub in the second tool, audit that one too. `agent-hub setup-state` shows the audit status.
+Run `agent-hub:setup` to audit the global rules of the tool you're using. It compares them with agent-hub's presets, finds what's missing, conflicting or duplicated, and writes rules as you decide. When you later install agent-hub in the second tool, audit that one too. `agent-hub setup-state` shows the audit status. If your rules or agent-hub's presets change after an audit, new sessions tell you in one line and don't audit until you ask.
 
 ## Usage
 

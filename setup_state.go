@@ -58,6 +58,17 @@ func setupAudited(tool string) bool {
 	return err == nil && presetErr == nil && s.Content == hashOf(b) && s.Preset == hashOf(preset)
 }
 
+// 会话开始末尾加的一行：已审计不加；从没审计过要求先审计；审计过、指纹变了只提示用户（A22b2）。
+func setupLine(tool string) string {
+	if setupAudited(tool) {
+		return ""
+	}
+	if _, ok := readSetupState()[tool]; ok {
+		return setupNotice + "\n"
+	}
+	return setupAsk + "\n"
+}
+
 // 只在 setup 工作流程完成审计后记录。拒绝新增规则也可以完成审计。
 func setupState(tool string, out io.Writer) error {
 	if tool != "" {

@@ -1139,9 +1139,7 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 				return err
 			}
 		}
-		if !setupAudited("codex") {
-			fmt.Fprintln(&text, setupAsk)
-		}
+		text.WriteString(setupLine("codex"))
 		return context(text.String())
 	case "UserPromptSubmit":
 		if input.AgentID != "" {
