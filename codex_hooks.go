@@ -1240,6 +1240,10 @@ func codexReflection(root, sid, transcript string) string {
 		writeFile(filepath.Join(hubHome(), "sessions", sid+".reflect"), []byte(seen.Format(time.RFC3339)))
 		return ""
 	}
+	// 本轮已交接给新会话：不再复查，否则拿暂停的旧 Goal 比用户后来的原话，又判重开（那台电脑 12-14 监控报，A21b12a）
+	if t, _ := codexStopTurn(transcript, sid, ""); t.handoff {
+		return ""
+	}
 	goal := codexGoal(sid)
 	if codexGoalNodeDone(root, goal) {
 		return ""

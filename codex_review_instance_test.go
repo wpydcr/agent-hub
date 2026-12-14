@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -154,5 +155,27 @@ func TestCodexReflectionNoStackDuringExec(t *testing.T) {
 	at(112)
 	if codexReflection("", "stack", tr) == "" {
 		t.Fatal("模型看到上一条满 30 分钟后反思停了")
+	}
+}
+
+// 本轮交接过的旧会话不再注入中途复查；人在旧会话亲手打字后照常（A21b12a）
+func TestCodexReflectionSkipsAfterHandoff(t *testing.T) {
+	isolateReview(t)
+	dir := filepath.Join(hubHome(), "sessions")
+	os.MkdirAll(dir, 0700)
+	tr := filepath.Join(t.TempDir(), "native.jsonl")
+	b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": "已在 x\\README.md 记下交接。\n"}}})
+	for _, tc := range []struct {
+		rows string
+		want bool
+	}{
+		{codexCorrection + "\n" + string(b) + "\n", false},
+		{codexCorrection + "\n" + string(b) + "\n" + codexCorrection + "\n", true},
+	} {
+		os.WriteFile(tr, []byte(tc.rows), 0600)
+		os.WriteFile(filepath.Join(dir, "ho.reflect"), []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)), 0600)
+		if got := codexReflection("", "ho", tr) != ""; got != tc.want {
+			t.Errorf("want inject %v, got %v", tc.want, got)
+		}
 	}
 }
