@@ -838,6 +838,42 @@ const (
 	feedbackChanges               // 工具调用后
 )
 
+// 子会话报错结束后，主协调会话结束这一轮前拦一次（每个子会话的同一报错只拦一次，记在程序自己的文件里）。
+// 被音频卡死的子会话自己跑不了任何一轮，复查、停下、重开都触发不了，只有协调会话能处理。
+// 12-15 那台电脑两次：协调会话收到"报错结束"的注入后，一次 21 分钟没动，一次两轮答复都没提，接手的会话又因同一原因卡死（A20e，监控报）。
+func childErrorStop(sid string) string {
+	if !sessRE.MatchString(sid) {
+		return ""
+	}
+	file := filepath.Join(hubHome(), "sessions", sid+".childerr")
+	seen := map[string]bool{}
+	if b, err := os.ReadFile(file); err == nil {
+		json.Unmarshal(b, &seen)
+	}
+	var b strings.Builder
+	for _, r := range readChildren(sid) {
+		if !sessRE.MatchString(r.Session) || r.Session == sid || successorOf("", r.Session) != "" || codexArchived(r.Session) {
+			continue
+		}
+		reply := latestChildReply(r.Session)
+		key := r.Session + " " + hashOf([]byte(reply))
+		if !strings.HasPrefix(reply, "报错结束") || seen[key] {
+			continue
+		}
+		seen[key] = true
+		fmt.Fprintf(&b, "- %s：%s\n", r.Session, reply)
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	data, _ := json.Marshal(seen)
+	writeFile(file, data)
+	return "[agent-hub 子会话报错] 你开的子会话这一轮报错结束、没有答复，它自己停不下也重开不了，只有你能处理：\n" + b.String() +
+		"结束这一轮以前：1. 在答复里告诉用户这个子会话报错停了，附报错原文。2. 用 read_thread 读它，查这个报错是怎么来的，把报错原文和起因追加到项目 .agent/lessons.md。" +
+		"3. 它连着几轮都是同一报错时，已经不能运行：按重开做法新开接手（独立会话有授权时用 create_thread，无授权时向用户报告），新会话第一条带上用户原话、节点路径、这条报错原文和起因，再运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id>。" +
+		"同一子会话的同一报错只拦这一次。"
+}
+
 func childFeedback(sid string, mode feedbackMode) string {
 	if !sessRE.MatchString(sid) {
 		return ""

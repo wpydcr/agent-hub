@@ -225,3 +225,26 @@ func TestTaskLabel(t *testing.T) {
 		t.Errorf("不同开头被改：%q", got)
 	}
 }
+
+// A20e：子会话报错结束，协调会话的 Stop 拦一次并要求告诉用户、查起因、记教训；同一报错不再拦。去掉 childErrorStop → 红。
+func TestChildErrorStop(t *testing.T) {
+	csHome(t)
+	path := csRollout(t, csChild, true, csParent)
+	b, _ := json.Marshal([]childRecord{{Session: csChild}})
+	os.MkdirAll(filepath.Dir(childrenFile(csParent)), 0o777)
+	writeFile(childrenFile(csParent), b)
+	if got := childErrorStop(csParent); got != "" {
+		t.Fatalf("子会话没报错也拦：%s", got)
+	}
+	const failed = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t3","last_agent_message":null,"error":{"message":"Audio input is not supported by this model."}}}`
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	f.WriteString(failed + "\n")
+	f.Close()
+	got := childErrorStop(csParent)
+	if !strings.Contains(got, csChild) || !strings.Contains(got, "Audio input is not supported") || !strings.Contains(got, "告诉用户") || !strings.Contains(got, "lessons.md") {
+		t.Errorf("报错结束的子会话没拦：%q", got)
+	}
+	if again := childErrorStop(csParent); again != "" {
+		t.Errorf("同一报错拦了第二次：%s", again)
+	}
+}

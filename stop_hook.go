@@ -807,6 +807,9 @@ func stopHook(tool string, raw []byte, _ string, out io.Writer) error {
 				}
 			}
 			reason = stopReason(tool, input.SessionID, input.Transcript, t)
+			if reason == "" {
+				reason = childErrorStop(input.SessionID)
+			}
 		}
 	}
 	if reason == "" {
