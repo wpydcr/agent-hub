@@ -656,6 +656,21 @@ func TestWaitAgents(t *testing.T) {
 	if err := waitAgents([]string{"--transcript", tr, "a2"}, &b); err == nil || !strings.Contains(err.Error(), "未找到回信") {
 		t.Fatalf("完成通知没有对应回信：%v %q", err, b.String())
 	}
+
+	// A21b12a：子代理已交回、自己的后台命令没结束，平台只发 waiting 通知。按一次真实停下复核的记录结构造。
+	waiting := `{"type":"queue-operation","operation":"enqueue","content":"<task-notification>\n<task-id>a3</task-id>\n<status>completed</status>\n<summary>Agent \"停下复核\" is waiting on its own background work</summary>\n</task-notification>"}` + "\n"
+	handback := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_h","name":"SubagentHandback","input":{"message":"提问\n依据"}}]}}` + "\n" +
+		`{"type":"user","message":{"content":[{"tool_use_id":"toolu_h","type":"tool_result","content":[{"type":"text","text":"{\"success\":true,\"message\":\"Report delivered to your caller.\"}"}]}]}}` + "\n"
+	os.WriteFile(tr, []byte(waiting), 0600)
+	os.WriteFile(filepath.Join(sub, "agent-a3.jsonl"), []byte(handback), 0600)
+	b.Reset()
+	if err := waitAgents([]string{"--transcript", tr, "a3"}, &b); err != nil || !strings.Contains(b.String(), "已交回") {
+		t.Fatalf("已交回、只剩自己的后台命令，应算交回：%v %q", err, b.String())
+	}
+	os.WriteFile(filepath.Join(sub, "agent-a3.jsonl"), []byte(sDone), 0600)
+	if err := waitAgents([]string{"--transcript", tr, "a3"}, &b); err == nil || !strings.Contains(err.Error(), "超时") {
+		t.Fatalf("没交回的 waiting 不算结束：%v %q", err, b.String())
+	}
 }
 
 // A21b12：停下复核清单按程序列的输入行机械核，判词写"交付"也不算数。

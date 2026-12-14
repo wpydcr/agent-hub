@@ -253,7 +253,7 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 					}
 				}
 			}
-			if id, state := claudeTaskStatus(e); id != "" {
+			if id, state := taskStatus(transcript, e); id != "" {
 				delete(tasks, id)
 				if id == stopAgent {
 					status = state
@@ -493,6 +493,52 @@ func codexStopTurn(transcript, sid, last string) (stopTurn, bool) {
 	return t, child
 }
 
+// 子代理停下、自己的后台任务还在跑时，平台发 waiting 通知，之后可能再也不发完成通知。
+// 它自己的记录里 SubagentHandback 已成功交回，就算完成；没交回的 waiting 不算结束。
+// 12-14 一次停下复核 11:44 已交回，自己的两个后台命令没结束，Stop 误拦、wait 等满 9 分钟（A21b12a）。
+func taskStatus(transcript string, e record) (string, string) {
+	id, status := claudeTaskStatus(e)
+	if status != "waiting" {
+		return id, status
+	}
+	if handedBack(transcript, id) {
+		return id, "completed"
+	}
+	return "", ""
+}
+
+// 子代理记录里有 SubagentHandback 的调用，且对应结果是 success:true。
+func handedBack(transcript, id string) bool {
+	b, err := os.ReadFile(filepath.Join(strings.TrimSuffix(transcript, ".jsonl"), "subagents", "agent-"+id+".jsonl"))
+	if err != nil {
+		return false
+	}
+	calls := map[string]bool{}
+	for _, line := range strings.Split(string(b), "\n") {
+		var e record
+		if json.Unmarshal([]byte(line), &e) != nil {
+			continue
+		}
+		var parts []struct {
+			Type, ID, Name string
+			ToolUseID      string `json:"tool_use_id"`
+			IsError        bool   `json:"is_error"`
+			Content        json.RawMessage
+		}
+		json.Unmarshal(e.Message.Content, &parts)
+		for _, p := range parts {
+			if p.Type == "tool_use" && p.Name == "SubagentHandback" {
+				calls[p.ID] = true
+			}
+			var r struct{ Success bool }
+			if p.Type == "tool_result" && calls[p.ToolUseID] && !p.IsError && json.Unmarshal([]byte(textRaw(p.Content)), &r) == nil && r.Success {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Claude 失败时也会写 finished=true，取消时可能根本不写。Stop 和 wait 均以父会话通知为准。
 func claudeTaskStatus(e record) (id, status string) {
 	var msg string
@@ -516,10 +562,13 @@ func claudeTaskStatus(e record) (id, status string) {
 		msg = text(e.Message.Content)
 	}
 	rest, ok := strings.CutPrefix(msg, "<task-notification>\n<task-id>")
-	if !ok || strings.Contains(rest, " is waiting on its own background work</summary>") {
+	if !ok {
 		return "", ""
 	}
 	id, rest, _ = strings.Cut(rest, "</task-id>")
+	if strings.Contains(rest, " is waiting on its own background work</summary>") {
+		return id, "waiting"
+	}
 	_, rest, _ = strings.Cut(rest, "<status>")
 	status, _, ok = strings.Cut(rest, "</status>")
 	if ok && (status == "completed" || status == "failed" || status == "killed") {
@@ -629,7 +678,7 @@ func (c *claudeReview) receive(e record, transcript, sid string) string {
 		}
 	}
 	if c.agent != "" {
-		if id, status := claudeTaskStatus(e); id == c.agent {
+		if id, status := taskStatus(transcript, e); id == c.agent {
 			*c = claudeReview{}
 			if status == "completed" && claudeChecker(transcript, id) {
 				return agentReply(transcript, id)
@@ -808,7 +857,7 @@ func waitCommand(exe, transcript string, ids ...string) string {
 }
 
 // 第一次读已有通知，再只读追加的记录。续跑同一 ID 时，旧通知失效。
-func readTaskUpdates(r *bufio.Reader, states map[string]string, tail *[]byte) error {
+func readTaskUpdates(transcript string, r *bufio.Reader, states map[string]string, tail *[]byte) error {
 	for {
 		line, err := r.ReadBytes('\n')
 		if len(*tail) != 0 {
@@ -829,7 +878,7 @@ func readTaskUpdates(r *bufio.Reader, states map[string]string, tail *[]byte) er
 		if json.Unmarshal(line, &e) != nil || e.IsSidechain {
 			continue
 		}
-		if id, status := claudeTaskStatus(e); id != "" {
+		if id, status := taskStatus(transcript, e); id != "" {
 			states[id] = status
 		}
 		var resume struct{ ResumedAgentID string }
@@ -865,7 +914,7 @@ func waitAgents(args []string, out io.Writer) error {
 	var tail []byte
 	deadline := time.Now().Add(waitMax)
 	for {
-		if err := readTaskUpdates(r, states, &tail); err != nil {
+		if err := readTaskUpdates(*transcript, r, states, &tail); err != nil {
 			return err
 		}
 		var left, problems []string
