@@ -807,8 +807,10 @@ func stopHook(tool string, raw []byte, _ string, out io.Writer) error {
 				}
 			}
 			reason = stopReason(tool, input.SessionID, input.Transcript, t)
-			if reason == "" {
-				reason = childErrorStop(input.SessionID)
+			// 并到别的拦截理由后面，不只在没别的理由时才查：协调会话几乎每轮都被停下复核拦，
+			// 只在空理由时查就一直触发不了（12-15 那台电脑 f1d19ac 验收，监控报）。
+			if e := childErrorStop(input.SessionID); e != "" {
+				reason = strings.TrimSpace(reason + "\n\n" + e)
 			}
 		}
 	}

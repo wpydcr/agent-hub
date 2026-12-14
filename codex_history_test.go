@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -246,5 +247,42 @@ func TestChildErrorStop(t *testing.T) {
 	}
 	if again := childErrorStop(csParent); again != "" {
 		t.Errorf("同一报错拦了第二次：%s", again)
+	}
+}
+
+// A20e：协调会话这一轮本来就被别的理由拦（这里是结尾提问要先跑 review），子会话报错也要并进去。
+// 12-15 那台电脑 f1d19ac 只在没别的理由时查，协调会话几乎每轮都被停下复核拦，一直没触发。改回只在空理由时查 → 红。
+func TestChildErrorStopWithOtherReason(t *testing.T) {
+	stop := func(failed bool) string {
+		csHome(t)
+		trP := csRollout(t, csParent, false, "")
+		path := csRollout(t, csChild, true, csParent)
+		b, _ := json.Marshal([]childRecord{{Session: csChild}})
+		os.MkdirAll(filepath.Dir(childrenFile(csParent)), 0o777)
+		writeFile(childrenFile(csParent), b)
+		if failed {
+			f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+			f.WriteString(`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t3","last_agent_message":null,"error":{"message":"Audio input is not supported by this model."}}}` + "\n")
+			f.Close()
+		}
+		var out bytes.Buffer
+		if err := stopHook("codex", []byte(jsonBody(map[string]string{"session_id": csParent, "transcript_path": trP, "last_assistant_message": "做完了。\n\n要继续吗？"})), "", &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	base := stop(false)
+	if !strings.Contains(base, `"block"`) || strings.Contains(base, "子会话报错") {
+		t.Fatalf("前提不成立：没别的拦截理由，或子会话没报错也拦：%s", base)
+	}
+	got := stop(true)
+	if !strings.Contains(got, "子会话报错") || !strings.Contains(got, "Audio input") {
+		t.Errorf("有别的拦截理由时，子会话报错没并进去：%s", got)
+	}
+	var b, g map[string]string
+	json.Unmarshal([]byte(base), &b)
+	json.Unmarshal([]byte(got), &g)
+	if first, _, _ := strings.Cut(b["reason"], "。"); first == "" || !strings.HasPrefix(g["reason"], first) {
+		t.Errorf("原有拦截理由丢了：%s", got)
 	}
 }
