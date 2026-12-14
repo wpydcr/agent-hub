@@ -79,7 +79,11 @@ func (e *record) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	*e = record(v.plain)
-	if a := v.Attachment; e.Type == "attachment" && a.Type == "queued_command" && a.Origin.Kind == "human" {
+	// 回合中途送到的跨会话消息也改写：它是委派方的话，Origin 留 peer，opener 按委派方收，不当用户原话。
+	// 只收这一样，同形态的子代理交回（agent-message）、通知不收（12-14 本会话一条监控消息漏进不了清单，A21b12）。
+	a := v.Attachment
+	peer := a.Origin.Kind == "peer" && strings.HasPrefix(strings.TrimSpace(textRaw(a.Prompt)), "<cross-session-message")
+	if e.Type == "attachment" && a.Type == "queued_command" && (a.Origin.Kind == "human" || peer) {
 		s := strings.TrimSpace(textRaw(a.Prompt))
 		for strings.HasPrefix(s, "<system-reminder>") {
 			_, rest, ok := strings.Cut(s, "</system-reminder>")
@@ -88,7 +92,7 @@ func (e *record) UnmarshalJSON(b []byte) error {
 			}
 			s = strings.TrimSpace(rest)
 		}
-		e.Type, e.Queued, e.Origin.Kind = "user", true, "human"
+		e.Type, e.Queued, e.Origin.Kind = "user", true, a.Origin.Kind
 		e.Message.Content, _ = json.Marshal(s)
 	}
 	return nil

@@ -199,8 +199,10 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 					} else if open != "" && text(e.Message.Content) != "" {
 						open = textRaw(e.Message.Content)
 					}
-					if e.Queued {
+					if e.Queued && !delegated {
 						kind = "用户原话（回合中途送入）"
+					} else if e.Queued {
+						kind = "委派方 opener 原文（回合中途送入）"
 					}
 				}
 				if open != "" {

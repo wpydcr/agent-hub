@@ -252,10 +252,14 @@ func TestQueuedHumanMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	human := []string{"把示例应用接上新系统", "现在进展到哪了？", "刚才为什么断了？", "请做提交前最后一次检查"}
-	not := []string{"<system-reminder>", "<task-id>a6", "跨会话的话", "子代理交回的报告"}
+	not := []string{"<system-reminder>", "<task-id>a6", "子代理交回的报告"}
 
 	d := digest(tr)
 	users, _, _ := strings.Cut(strings.SplitN(d, "## 用户最近的原话", 2)[1], "## ")
+	// 中途送到的跨会话消息是委派方的话：进委派来源，不进用户原话（A21b12）
+	if strings.Contains(users, "跨会话的话") || !strings.Contains(d, "跨会话的话") {
+		t.Errorf("中途跨会话消息应只在委派来源里：%s", d)
+	}
 	for _, s := range human {
 		if strings.Count(users, s) != 1 {
 			t.Errorf("摘要的用户原话里 %q 应出现 1 次：%s", s, users)
@@ -278,7 +282,8 @@ func TestQueuedHumanMessage(t *testing.T) {
 	}
 	for _, want := range []string{
 		"## 用户原话（回合中途送入）\n\n输入源行：第 5 行\n后续原生记录：第 6–7 行\n\n现在进展到哪了？\n",
-		"## 用户原话（回合中途送入）\n\n输入源行：第 8 行\n后续原生记录：第 9–15 行\n\n刚才为什么断了？\n",
+		"## 用户原话（回合中途送入）\n\n输入源行：第 8 行\n后续原生记录：第 9–12 行\n\n刚才为什么断了？\n",
+		"## 委派方 opener 原文（回合中途送入）\n\n输入源行：第 13 行\n",
 		"## 用户原话（回合中途送入）\n\n输入源行：第 16 行\n",
 	} {
 		if !strings.Contains(sources, want) {
