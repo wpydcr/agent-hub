@@ -1,13 +1,13 @@
 package main
 
 import (
-	"strconv"
 	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -855,5 +855,43 @@ func TestCodexStopAfterHandoff(t *testing.T) {
 		if r := stopReason("codex", sid, tr, turn); (r != "") != tc.block {
 			t.Errorf("handoff=%v: want block %v, got %q", !tc.block, tc.block, r)
 		}
+	}
+}
+
+// 最初委托被新一轮挤出、又从没进过清单时，照样列进清单；列过一次就不再强列（A21b12a）
+func TestStopListKeepsFirstInput(t *testing.T) {
+	isolateReview(t)
+	sid := codexParentID
+	tr := codexTranscript(t, codexCorrection)
+	later := strings.Replace(codexCorrection, "没做完你为什么停下来", "先做长测", 1) + "\n"
+	list := func(rows string) string {
+		os.WriteFile(tr, []byte(rows), 0600)
+		var out bytes.Buffer
+		if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(filepath.Join(hubHome(), "sessions", sid+".review.md"))
+		_, s, _ := strings.Cut(string(b), "## 停下复核清单要逐条交代的输入\n\n")
+		s, _, _ = strings.Cut(s, "行（")
+		return s
+	}
+	if got := list(codexCorrection + "\n" + later); !strings.HasPrefix(got, "第 1、") {
+		t.Fatalf("从没列过的最初委托应列进清单：%q", got)
+	}
+	event := func(item map[string]any) string {
+		b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}})
+		return string(b) + "\n"
+	}
+	os.WriteFile(tr, []byte(codexCorrection+"\n"), 0600)
+	var out bytes.Buffer
+	review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out)
+	name := "/root/" + reviewTask(t, out.String())
+	msg := "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n继续\n- 第 1 行：已做｜x"
+	b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": name, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
+	first := codexCorrection + "\n" + event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": out.String()}) +
+		event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "started", "agent_thread_id": "t" + name}) +
+		event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "completed", "agent_thread_id": "t" + name}) + string(b) + "\n"
+	if got := list(first + later); strings.HasPrefix(got, "第 1、") {
+		t.Fatalf("列过且已做的最初委托不再强列：%q", got)
 	}
 }

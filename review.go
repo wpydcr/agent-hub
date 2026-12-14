@@ -241,9 +241,12 @@ func reviewScan(tool, transcript string) (string, string, []int, map[int]bool, e
 	var must []int
 	all := map[int]bool{}
 	open := stopOpen(tool, transcript)
-	for _, in := range inputs {
+	for i, in := range inputs {
 		all[in] = true
-		if in >= start || open[in] {
+		// 最早那条输入（最初委托）从没进过清单时也列：那台电脑 12-14 一个会话的委托被后来的一条用户消息开了新一轮，
+		// 此后每次复核只列新一轮的那行，委托里"修好继续测""迭代"从没被逐条交代，判交付放行（监控报，A21b12a）
+		_, listed := open[in]
+		if in >= start || open[in] || i == 0 && !listed {
 			must = append(must, in)
 		}
 	}
@@ -264,7 +267,7 @@ func reviewScan(tool, transcript string) (string, string, []int, map[int]bool, e
 	}
 	carried := ""
 	if len(must) > 0 && must[0] < start {
-		carried = "早于本轮起点的行，是更早的停下复核标了未做或待用户、之后没解决的；按来源索引和原生记录核它现在做成没有。\n\n"
+		carried = "早于本轮起点的行，是本会话最早那条输入（还没在清单里交代过），或更早的停下复核标了未做或待用户、之后没解决的；按来源索引和原生记录核它现在做成没有。\n\n"
 	}
 	list := "## 停下复核清单要逐条交代的输入\n\n第 " + strings.ReplaceAll(strings.Trim(fmt.Sprint(must), "[]"), " ", "、") + " 行（原文见来源索引）。\n\n" + carried + listFormat
 	return boundary + list + checkIndex + fmt.Sprintf("最近输入之后的原生范围：第 %d–%d 行。以下保留助手可见原文、工具参数、结果及源行。完整原要求见来源索引。成败不按输出关键词推断；退出码只代表该命令，不能证明用户结果。\n\n## 最近输入之后的原生记录\n\n%s", start, end, &records) + latest, sourceIndex, must, all, nil

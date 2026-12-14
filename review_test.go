@@ -163,9 +163,9 @@ func TestReviewClaudeUsesLastDeliveredUserBoundary(t *testing.T) {
 		if !strings.Contains(got, "最近输入之后的原生范围：第 3–") || !strings.Contains(got, "new-round.txt") || strings.Contains(got, "old-round.txt") {
 			t.Fatalf("同文真实消息必须重置边界；仅排队消息不得重置：%s", got)
 		}
-		// 清单只列本轮输入：更早一轮的第 1 行不列（A21b12）
-		if !strings.Contains(got, "第 3 行（原文见来源索引）") || !strings.Contains(got, "- 第 N 行：已做｜证据") {
-			t.Fatalf("清单应只列本轮第 3 行：%s", got)
+		// 清单列本轮输入（A21b12），加上从没进过清单的最早那条输入（A21b12a）
+		if !strings.Contains(got, "第 1、3 行（原文见来源索引）") || !strings.Contains(got, "- 第 N 行：已做｜证据") {
+			t.Fatalf("清单应列本轮第 3 行和从没列过的第 1 行：%s", got)
 		}
 	}
 }
