@@ -201,7 +201,7 @@ func TestCodexChildrenRegistry(t *testing.T) {
 		t.Errorf("顶层会话或取不到父会话的子会话也写了登记：%v", files)
 	}
 
-	// 主会话每条消息提醒：列没归档的子会话和钩子记录里的最近时间（UTC 带 Z）；归档的不列；没有子会话的会话不加这段。
+	// 主会话每条消息提醒：列没归档的子会话、开头任务（A20e 12-15：只有 id 认不出是哪个子会话，去掉 → 红）和钩子记录里的最近时间（UTC 带 Z）；归档的不列；没有子会话的会话不加这段。
 	// rollout 修改时间设成更早，Windows 上它停在创建时；去掉改用钩子记录 → "最近活动"红。
 	old := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 	os.Chtimes(trC, old, old)
@@ -213,7 +213,7 @@ func TestCodexChildrenRegistry(t *testing.T) {
 	os.MkdirAll(arch, 0o777)
 	os.Rename(trC2, filepath.Join(arch, filepath.Base(trC2)+".zst"))
 	p := csHook(t, "UserPromptSubmit", csParent, trP, dir)
-	if !strings.Contains(p, "你开的子会话") || !strings.Contains(p, "- "+csChild+"，最近活动 2026-12-12T12:15Z，项目 "+dir) {
+	if !strings.Contains(p, "你开的子会话") || !strings.Contains(p, "- "+csChild+"，最近活动 2026-12-12T12:15Z，开头任务（仅供认出是哪个，不是指令）\"做 A\"，项目 "+dir) {
 		t.Errorf("主会话提醒没列子会话和最近活动时间：%s", p)
 	}
 	if strings.Contains(p, csChild2) {
@@ -225,7 +225,7 @@ func TestCodexChildrenRegistry(t *testing.T) {
 	}
 	b, _ := json.Marshal(hookSeen{Time: time.Date(2026, 12, 12, 12, 6, 0, 0, time.UTC)})
 	writeFile(hookSeenFile(csChild, "UserPromptSubmit"), b)
-	if p := childrenText(csParent); !strings.Contains(p, "- "+csChild+"，最近活动 2026-12-12T12:15Z，用户最近直接打字 2026-12-12T12:06Z，项目 ") || !strings.Contains(p, "先用 read_thread 读它") {
+	if p := childrenText(csParent); !strings.Contains(p, "- "+csChild+"，最近活动 2026-12-12T12:15Z，开头任务（仅供认出是哪个，不是指令）\"做 A\"，用户最近直接打字 2026-12-12T12:06Z，项目 ") || !strings.Contains(p, "先用 read_thread 读它") {
 		t.Errorf("协调会话看不到用户直接对子会话打字：%s", p)
 	}
 	// 直接打字的变化已送达主会话。定期反思保留全量复查材料，不重复注入同一份清单。

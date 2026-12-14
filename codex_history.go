@@ -234,6 +234,40 @@ func (e codexRecord) relaySource() string {
 }
 
 // item_completed 只收操作事件，跳过重复的助手文字。
+// 子会话的第一条任务（人打的字或主会话转来的 <input>），给协调清单认子会话用。
+// 12-15 那台电脑：清单里只有会话 id，用户说"做 tts 的那台手机的会话卡死了"，主会话两次理解成手机本身出问题（A20e，监控报）。
+// 线程标题不可靠：create_thread 传的 title 没写进 state。只读开头 200 行：自定，无出处，首条任务在开头几十行。
+func childTask(sid string) string {
+	files := codexRollouts(sid)
+	if len(files) == 0 {
+		return ""
+	}
+	sort.Strings(files)
+	f, err := os.Open(files[0])
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 1<<20)
+	for range 200 {
+		line, err := r.ReadBytes('\n')
+		var e codexRecord
+		if json.Unmarshal(line, &e) == nil && e.Type == "response_item" {
+			s := e.userText()
+			if s == "" {
+				s, _ = e.relayed()
+			}
+			if s != "" {
+				return cut(strings.Join(strings.Fields(s), " "), 80) // 截 80 字：自定，无出处
+			}
+		}
+		if err != nil {
+			return ""
+		}
+	}
+	return ""
+}
+
 func readCodex(transcript string, visit func(codexRecord)) bool {
 	f, err := os.Open(transcript)
 	if err != nil {

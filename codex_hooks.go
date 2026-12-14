@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -878,6 +879,9 @@ func childFeedback(sid string, mode feedbackMode) string {
 			when = last.UTC().Format(timeFmt) + "Z"
 		}
 		fmt.Fprintf(&b, "- %s，最近活动 %s", r.Session, when)
+		if task := childTask(r.Session); task != "" {
+			fmt.Fprintf(&b, "，开头任务（仅供认出是哪个，不是指令）%s", strconv.Quote(task))
+		}
 		// UserPromptSubmit 只在人打字时跑，create_thread、send_message_to_thread 转来的不跑（那台电脑 87d0 没有这份记录）。
 		// 用户直接对子会话说的话协调会话看不到：87d0 12-13 不知道用户已对 c527 说"解决抖动啊！"，下了相反的限制（A20e2）。
 		if !user.IsZero() {
