@@ -162,6 +162,7 @@ func TestCodexReflectionNoStackDuringExec(t *testing.T) {
 	}
 	add(`{"type":"response_item","timestamp":"`+ts(112)+`","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"[agent-hub 定期反思] 距上次反思已过 30 分钟。"}]}}`,
 		`{"type":"response_item","timestamp":"`+ts(113)+`","payload":{"type":"function_call","name":"spawn_agent","call_id":"c3"}}`,
+		activity(0, "agent_hub_checker_mid__old", "started"), // 从没交回的老核查不能让闸失效（那台电脑 12-15）
 		activity(113, "agent_hub_checker_mid__a", "started"),
 		activity(114, "worker", "started")) // 普通子代理不挡
 	at(150)
