@@ -203,6 +203,53 @@ func TestCodexReflectionNoStackDuringExec(t *testing.T) {
 	}
 }
 
+// 父会话只收到 started。用子会话本轮的终态或最后进展判断能否再派。
+func TestCodexReflectionCheckerProgress(t *testing.T) {
+	isolateReview(t)
+	const child = "00000000-0000-0000-0000-00000000e77a"
+	sub := filepath.Join(codexHome(), "sessions", "2026", "12", "15")
+	dir := filepath.Join(hubHome(), "sessions")
+	for _, d := range []string{sub, dir} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path, data string) {
+		if err := os.WriteFile(path, []byte(data+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tr := filepath.Join(dir, "native.jsonl")
+	ts := func(age time.Duration) string { return now().Add(-age).Format(time.RFC3339) }
+	event := func(age time.Duration, payload string) string {
+		return `{"type":"event_msg","timestamp":"` + ts(age) + `","payload":` + payload + `}`
+	}
+	recent := 5 * time.Minute
+	aborted := event(recent, `{"type":"turn_aborted"}`)
+	progress := `{"type":"response_item","timestamp":"` + ts(recent) + `","payload":{"type":"function_call","name":"exec"}}`
+	for _, tc := range []struct {
+		name string
+		age  time.Duration
+		rows string
+		want bool
+	}{
+		{"aborted", 40 * time.Minute, aborted, true},
+		{"complete", 40 * time.Minute, event(recent, `{"type":"task_complete","last_agent_message":"继续"}`), true},
+		{"draft", 40 * time.Minute, `{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer"}}`, false},
+		{"resumed", 40 * time.Minute, aborted + "\n" + event(time.Minute, `{"type":"task_started"}`), false},
+		{"old abort", 40 * time.Minute, event(time.Hour, `{"type":"turn_aborted"}`), false},
+		{"active", 3 * time.Hour, progress, false},
+		{"stalled", 3 * time.Hour, event(checkerStall+time.Minute, `{"type":"item_completed","item":{"type":"CommandExecution"}}`) + "\n" + event(recent, `{"type":"token_count"}`), true},
+	} {
+		write(tr, codexCorrection+"\n"+event(tc.age, `{"type":"item_completed","item":{"type":"SubAgentActivity","kind":"started","agent_path":"/root/agent_hub_checker_mid__a","agent_thread_id":"`+child+`"}}`))
+		write(filepath.Join(sub, "rollout-2026-12-15T00-00-00-"+child+".jsonl"), tc.rows)
+		write(filepath.Join(dir, "progress.reflect"), ts(reflectEvery+time.Minute))
+		if got := codexReflection("", "progress", tr) != ""; got != tc.want {
+			t.Errorf("%s: want inject %v, got %v", tc.name, tc.want, got)
+		}
+	}
+}
+
 // 本轮交接过的旧会话不再注入中途复查；人在旧会话亲手打字后照常（A21b12a）
 func TestCodexReflectionSkipsAfterHandoff(t *testing.T) {
 	isolateReview(t)

@@ -186,10 +186,8 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 	r := bufio.NewReaderSize(fh, 1<<20)
 	var say, ask string
 	wrapped := false
-	launched := map[string]int{}            // 后台任务 → 启动所在行，比本轮起点认"本轮派的"
-	reviewed, stopAgent, stopAt := 0, "", 0 // 本会话最后一次 review 的行；其后最后派出的停下复核和它的行（A21b12）
-	var status string
-	tasks := map[string]time.Time{} // 后台任务 → 启动或最近续跑的时间
+	tasks := claudeTasks{}
+	reviewed, stopAgent, stopAt := 0, "", 0
 	var at time.Time
 	for n := 1; ; n++ {
 		line, err := r.ReadBytes('\n')
@@ -203,30 +201,6 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 				// 回合中途人打的消息（Queued）不开新一轮：清了 acted，中途消息前动手没复核、之后只回话就停，会漏拦（A21b5f）
 				if open, _ := opener(e, e.said(), meta); open != "" && !e.Queued {
 					t.round, t.acted, say, ask, wrapped = n, false, "", "", false
-				}
-				var bg struct {
-					IsAsync          bool
-					Prompt           string
-					AgentID          string `json:"agentId"`
-					BackgroundTaskID string `json:"backgroundTaskId"`
-					ResumedAgentID   string `json:"resumedAgentId"`
-				}
-				if json.Unmarshal(e.ToolUseResult, &bg) == nil {
-					ids := []string{bg.BackgroundTaskID, bg.ResumedAgentID}
-					if bg.IsAsync {
-						ids = append(ids, bg.AgentID)
-						if strings.Contains(bg.Prompt, "停下复核") {
-							stopAgent, stopAt = bg.AgentID, n
-						}
-					}
-					for _, id := range ids {
-						if id != "" {
-							tasks[id], launched[id] = at, n
-							if id == stopAgent {
-								status = ""
-							}
-						}
-					}
 				}
 			case "assistant":
 				var parts []struct {
@@ -253,24 +227,34 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 					}
 				}
 			}
-			if id, state := taskStatus(transcript, e); id != "" {
-				delete(tasks, id)
-				if id == stopAgent {
-					status = state
-				}
+			if id, review := tasks.update(e, n, at); review {
+				stopAgent, stopAt = id, n
 			}
 		}
 		if err != nil {
 			break
 		}
 	}
-	for id, started := range tasks {
+	var status, reply string
+	for id, run := range tasks {
+		if run.line == 0 {
+			continue // 只有通知，没见过派发
+		}
+		state := run.status
+		if state == "waiting" || id == stopAgent {
+			var body string
+			state, body = run.result(transcript, id, time.Time{})
+			if id == stopAgent {
+				status, reply = state, body
+			}
+		}
 		switch {
-		case at.Sub(started) >= stopWaitMax:
+		case state != "":
+		case at.Sub(run.at) >= stopWaitMax:
 			if id == stopAgent {
 				status = "timeout"
 			}
-		case launched[id] > t.round && (id == stopAgent || hubAgent(transcript, id)):
+		case run.line > t.round && (id == stopAgent || hubAgent(transcript, id)):
 			t.hub = append(t.hub, id)
 		default:
 			t.waiting = true
@@ -278,8 +262,9 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 	}
 	if reviewed > t.round {
 		if stopAt > reviewed && stopAgent != "" {
-			t.check.path = stopAgent
-			t.list = claudeList(transcript, sid, stopAgent, status)
+			// 同轮续跑也要重新等，不能沿用上次提醒。
+			t.check.path = stopAgent + ":" + strconv.Itoa(tasks[stopAgent].line)
+			t.list = claudeList(transcript, sid, stopAgent, status, reply)
 		} else {
 			t.list = "这一轮跑了 review，之后没有派停下复核。"
 		}
@@ -301,13 +286,75 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 // PowerShell 包装后 command 可能只有编码参数。review 写完两份材料才输出路径和派活说明。
 // 核对同一次命令的退出码和相邻两行，不能把命令里提到 review、别的会话或失败当成成功。
 type codexStopItem struct {
-	Type        string
-	Kind        string
-	AgentPath   string `json:"agent_path"`
-	AgentThread string `json:"agent_thread_id"`
-	Command     json.RawMessage
-	ExitCode    *int    `json:"exit_code"`
-	Output      *string `json:"aggregated_output"`
+	Server, Tool, Status string
+	Arguments, Result    json.RawMessage
+	Type                 string
+	Kind                 string
+	AgentPath            string `json:"agent_path"`
+	AgentThread          string `json:"agent_thread_id"`
+	Command              json.RawMessage
+	ExitCode             *int    `json:"exit_code"`
+	Output               *string `json:"aggregated_output"`
+}
+
+// Node 的工具事件没有 CommandExecution。只读原生成功结果中的 [退出码, stdout]，
+// 还要核对同一次调用的会话、材料和随机派发名。不能把查看旧记录当作新复核。
+var nodeReviewSession = regexp.MustCompile(`\breview --tool codex\b[^\r\n;]*? --session [\\'"]*([\w-]+)`)
+var nodeReviewOutput = regexp.MustCompile(`\[\s*0,\s*'即时材料：([^'\r\n]+\.review\.md)\\n'\s*\+\s*'([^'\r\n]+)\\n'`)
+
+func (item codexStopItem) nodeReview(sid string) (bool, string) {
+	if item.Server != "node_repl" || item.Tool != "js" || item.Status != "completed" || sid == "" {
+		return false, ""
+	}
+	var args struct{ Code string }
+	var result struct {
+		IsError *bool
+		Content []struct{ Type, Text string }
+	}
+	if json.Unmarshal(item.Arguments, &args) != nil {
+		return false, ""
+	}
+	match := nodeReviewSession.FindStringSubmatch(args.Code)
+	if match == nil || match[1] != sid ||
+		json.Unmarshal(item.Result, &result) != nil || result.IsError == nil || *result.IsError {
+		return false, ""
+	}
+	for _, part := range result.Content {
+		if part.Type != "text" {
+			continue
+		}
+		m := nodeReviewOutput.FindStringSubmatch(part.Text)
+		if m == nil {
+			continue
+		}
+		output := reviewFileLabel + m[1] + "\n" + m[2]
+		zero := 0
+		ok, path := (codexStopItem{ExitCode: &zero, Output: &output}).reviewResult(sid)
+		if ok && !strings.Contains(args.Code, strings.TrimPrefix(path, "/root/")) {
+			return true, path
+		}
+	}
+	return false, ""
+}
+
+// 一次派发只认一次。后续重放工具输出不得撤销新的操作或未做项。
+type reviewPaths map[string]bool
+
+func (seen reviewPaths) accept(item codexStopItem, sid string) (bool, string) {
+	var ok bool
+	var path string
+	if item.Type == "McpToolCall" {
+		ok, path = item.nodeReview(sid)
+	} else {
+		ok, path = item.reviewResult(sid)
+	}
+	if !ok || seen[path] {
+		return false, ""
+	}
+	if path != "" {
+		seen[path] = true
+	}
+	return true, path
 }
 
 func (item codexStopItem) reviewResult(sid string) (bool, string) {
@@ -405,6 +452,7 @@ func (c stopCheck) reason() string {
 // child：首条 session_meta 带 parent_thread_id，是子代理的会话。
 func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 	var check stopCheck
+	seen := reviewPaths{}
 	var work string
 	fh, err := os.Open(transcript)
 	if err != nil {
@@ -439,9 +487,12 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 				}
 			case e.Type == "event_msg" && e.Payload.Type == "item_completed":
 				switch e.Payload.Item.Type {
-				case "CommandExecution":
+				case "CommandExecution", "McpToolCall":
 					item := e.Payload.Item
-					reviewed, path := item.reviewResult(sid)
+					reviewed, path := seen.accept(item, sid)
+					if item.Type == "McpToolCall" && !reviewed {
+						break
+					}
 					if !reviewed {
 						if check.completed && item.ExitCode != nil && *item.ExitCode == 0 && item.Output != nil && strings.HasPrefix(strings.TrimSpace(*item.Output), fmt.Sprintf(reviewReusePrefix, check.path)) {
 							break
@@ -493,50 +544,96 @@ func codexStopTurn(transcript, sid, last string) (stopTurn, bool) {
 	return t, child
 }
 
-// 子代理停下、自己的后台任务还在跑时，平台发 waiting 通知，之后可能再也不发完成通知。
-// 它自己的记录里 SubagentHandback 已成功交回，就算完成；没交回的 waiting 不算结束。
-// 12-14 一次停下复核 11:44 已交回，自己的两个后台命令没结束，Stop 误拦、wait 等满 9 分钟（A21b12a）。
-func taskStatus(transcript string, e record) (string, string) {
-	id, status := claudeTaskStatus(e)
-	if status != "waiting" {
-		return id, status
-	}
-	if handedBack(transcript, id) {
-		return id, "completed"
-	}
-	return "", ""
+// 同一编号续跑后，旧通知和旧交回同时失效。Stop、wait 和历史清单共用这个边界。
+type claudeTask struct {
+	line      int
+	at, start time.Time // at 沿用父记录最近的时间算超时，start 只认本次派发时间
+	resumed   bool
+	status    string
 }
 
-// 子代理记录里有 SubagentHandback 的调用，且对应结果是 success:true。
-func handedBack(transcript, id string) bool {
-	b, err := os.ReadFile(filepath.Join(strings.TrimSuffix(transcript, ".jsonl"), "subagents", "agent-"+id+".jsonl"))
-	if err != nil {
-		return false
+type claudeTasks map[string]claudeTask
+
+func (tasks claudeTasks) update(e record, line int, at time.Time) (id string, review bool) {
+	if e.Type == "user" {
+		var bg struct {
+			IsAsync                                           bool
+			Prompt, AgentID, BackgroundTaskID, ResumedAgentID string
+		}
+		if json.Unmarshal(e.ToolUseResult, &bg) == nil {
+			switch {
+			case bg.ResumedAgentID != "":
+				id = bg.ResumedAgentID
+			case bg.IsAsync && bg.AgentID != "":
+				id, review = bg.AgentID, strings.Contains(bg.Prompt, "停下复核")
+			default:
+				id = bg.BackgroundTaskID
+			}
+			if id != "" {
+				start, _ := time.Parse(time.RFC3339, e.Timestamp)
+				tasks[id] = claudeTask{line: line, at: at, start: start, resumed: bg.ResumedAgentID != ""}
+				return id, review
+			}
+		}
 	}
-	calls := map[string]bool{}
-	for _, line := range strings.Split(string(b), "\n") {
+	id, state := claudeTaskStatus(e)
+	if id != "" {
+		run := tasks[id]
+		if run.status == "" || run.status == "waiting" || state == "failed" || state == "killed" {
+			run.status = state
+			tasks[id] = run
+		}
+	}
+	return id, false
+}
+
+// waiting 只证明子代理自己的后台工作未完。只有它交回成功才当成完成。
+// 历史清单用下一次输入或复核的时刻作上界，防止读到后来续跑的回信。
+func (run claudeTask) result(transcript, id string, until time.Time) (string, string) {
+	if run.status != "waiting" && run.status != "completed" {
+		return run.status, ""
+	}
+	var reply, plain string
+	calls := map[string]string{}
+	b, _ := os.ReadFile(filepath.Join(strings.TrimSuffix(transcript, ".jsonl"), "subagents", "agent-"+id+".jsonl"))
+	for line := range bytes.SplitSeq(b, []byte("\n")) {
 		var e record
-		if json.Unmarshal([]byte(line), &e) != nil {
+		if json.Unmarshal(line, &e) != nil || e.Type != "assistant" && e.Type != "user" {
+			continue
+		}
+		ts, _ := time.Parse(time.RFC3339, e.Timestamp)
+		if ts.Before(run.start) || run.resumed && run.start.IsZero() || !until.IsZero() && !ts.Before(until) {
 			continue
 		}
 		var parts []struct {
-			Type, ID, Name string
-			ToolUseID      string `json:"tool_use_id"`
-			IsError        bool   `json:"is_error"`
-			Content        json.RawMessage
+			Type, ID, Name, Text string
+			Input                struct{ Message string }
+			ToolUseID            string `json:"tool_use_id"`
+			IsError              bool   `json:"is_error"`
+			Content              json.RawMessage
 		}
 		json.Unmarshal(e.Message.Content, &parts)
 		for _, p := range parts {
-			if p.Type == "tool_use" && p.Name == "SubagentHandback" {
-				calls[p.ID] = true
-			}
-			var r struct{ Success bool }
-			if p.Type == "tool_result" && calls[p.ToolUseID] && !p.IsError && json.Unmarshal([]byte(textRaw(p.Content)), &r) == nil && r.Success {
-				return true
+			switch {
+			case e.Type == "assistant" && p.Type == "text" && strings.TrimSpace(p.Text) != "":
+				plain = p.Text
+			case e.Type == "assistant" && p.Type == "tool_use" && p.Name == "SubagentHandback":
+				calls[p.ID] = p.Input.Message
+			case e.Type == "user" && p.Type == "tool_result" && p.ToolUseID != "" && !p.IsError:
+				var r struct{ Success bool }
+				if msg, ok := calls[p.ToolUseID]; ok && json.Unmarshal([]byte(textRaw(p.Content)), &r) == nil && r.Success {
+					reply = msg
+				}
 			}
 		}
 	}
-	return false
+	if run.status == "waiting" && strings.TrimSpace(reply) == "" {
+		return "", ""
+	}
+	if len(calls) == 0 {
+		reply = plain // 旧式正常结束，没有用交回工具
+	}
+	return "completed", reply
 }
 
 // Claude 失败时也会写 finished=true，取消时可能根本不写。Stop 和 wait 均以父会话通知为准。
@@ -590,7 +687,7 @@ func taskProblem(id, status string) string {
 }
 
 // 本轮 review 后派出的停下复核。运行中由等交回拦截，失败和取消不采信中断前的文字。
-func claudeList(transcript, sid, id, status string) string {
+func claudeList(transcript, sid, id, status, reply string) string {
 	if status == "" {
 		return ""
 	}
@@ -600,7 +697,6 @@ func claudeList(transcript, sid, id, status string) string {
 	if !claudeChecker(transcript, id) {
 		return "无法确认停下复核 " + id + " 的身份，请重派检查者。"
 	}
-	reply := agentReply(transcript, id)
 	verdict, _, _ := strings.Cut(strings.TrimSpace(reply), "\n")
 	verdict = strings.Trim(verdict, " *#\r")
 	switch verdict {
@@ -621,38 +717,20 @@ func claudeList(transcript, sid, id, status string) string {
 	return ""
 }
 
-// 子代理最后交回的正文：SubagentHandback 的 message；没有就取最后一段文字。
-func agentReply(transcript, id string) string {
-	b, err := os.ReadFile(filepath.Join(strings.TrimSuffix(transcript, ".jsonl"), "subagents", "agent-"+id+".jsonl"))
-	if err != nil {
-		return ""
-	}
-	reply := ""
-	for _, line := range strings.Split(string(b), "\n") {
-		var e record
-		if json.Unmarshal([]byte(line), &e) != nil || e.Type != "assistant" {
-			continue
-		}
-		var parts []struct {
-			Type, Text, Name string
-			Input            struct{ Message string }
-		}
-		json.Unmarshal(e.Message.Content, &parts)
-		for _, p := range parts {
-			if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
-				reply = p.Text
-			} else if p.Name == "SubagentHandback" && p.Input.Message != "" {
-				reply = p.Input.Message
-			}
-		}
-	}
-	return reply
+// 历史清单只认本会话 review 后的停下复核。
+type claudeReview struct {
+	tasks claudeTasks
+	agent string
 }
 
-// 历史清单只认本会话 review 后的停下复核。先在主记录中看到该任务完成，再读取子代理回信。
-type claudeReview struct {
-	reviewed bool
-	agent    string
+// waiting 之后可能只有子记录更新。到下一次输入、复核或快照末尾再核对。
+func (c claudeReview) reply(transcript, until string) string {
+	if c.agent == "" || !claudeChecker(transcript, c.agent) {
+		return ""
+	}
+	at, _ := time.Parse(time.RFC3339, until)
+	_, reply := c.tasks[c.agent].result(transcript, c.agent, at)
+	return reply
 }
 
 func (c *claudeReview) receive(e record, transcript, sid string) string {
@@ -664,25 +742,18 @@ func (c *claudeReview) receive(e record, transcript, sid string) string {
 		json.Unmarshal(e.Message.Content, &parts)
 		for _, p := range parts {
 			if p.Type == "tool_use" && claudeActs[p.Name] && isReview(p.Input.Command, sid) {
-				*c = claudeReview{reviewed: true}
+				reply := c.reply(transcript, e.Timestamp)
+				*c = claudeReview{tasks: claudeTasks{}}
+				return reply
 			}
 		}
 	}
-	if c.reviewed && e.Type == "user" {
-		var bg struct {
-			IsAsync         bool
-			Prompt, AgentID string
-		}
-		if json.Unmarshal(e.ToolUseResult, &bg) == nil && bg.IsAsync && strings.Contains(bg.Prompt, "停下复核") {
-			c.agent = bg.AgentID
-		}
-	}
-	if c.agent != "" {
-		if id, status := taskStatus(transcript, e); id == c.agent {
-			*c = claudeReview{}
-			if status == "completed" && claudeChecker(transcript, id) {
-				return agentReply(transcript, id)
-			}
+	if c.tasks != nil {
+		id, review := c.tasks.update(e, 0, time.Time{})
+		if review {
+			reply := c.reply(transcript, e.Timestamp)
+			c.agent = id
+			return reply
 		}
 	}
 	return ""
@@ -862,7 +933,7 @@ func waitCommand(exe, transcript string, ids ...string) string {
 }
 
 // 第一次读已有通知，再只读追加的记录。续跑同一 ID 时，旧通知失效。
-func readTaskUpdates(transcript string, r *bufio.Reader, states map[string]string, tail *[]byte) error {
+func readTaskUpdates(r *bufio.Reader, states claudeTasks, tail *[]byte) error {
 	for {
 		line, err := r.ReadBytes('\n')
 		if len(*tail) != 0 {
@@ -876,20 +947,14 @@ func readTaskUpdates(transcript string, r *bufio.Reader, states map[string]strin
 		if err != nil && err != io.EOF {
 			return err
 		}
-		if !bytes.Contains(line, []byte("task-notification")) && !bytes.Contains(line, []byte("TaskStop")) && !bytes.Contains(line, []byte("resumedAgentId")) {
+		if !bytes.Contains(line, []byte("task-notification")) && !bytes.Contains(line, []byte("TaskStop")) && !bytes.Contains(line, []byte("toolUseResult")) {
 			continue
 		}
 		var e record
 		if json.Unmarshal(line, &e) != nil || e.IsSidechain {
 			continue
 		}
-		if id, status := taskStatus(transcript, e); id != "" {
-			states[id] = status
-		}
-		var resume struct{ ResumedAgentID string }
-		if e.Type == "user" && json.Unmarshal(e.ToolUseResult, &resume) == nil {
-			delete(states, resume.ResumedAgentID)
-		}
+		states.update(e, 0, time.Time{})
 	}
 }
 
@@ -915,19 +980,23 @@ func waitAgents(args []string, out io.Writer) error {
 	}
 	defer f.Close()
 	r := bufio.NewReaderSize(f, 1<<20)
-	states := make(map[string]string)
+	states := claudeTasks{}
 	var tail []byte
 	deadline := time.Now().Add(waitMax)
 	for {
-		if err := readTaskUpdates(*transcript, r, states, &tail); err != nil {
+		if err := readTaskUpdates(r, states, &tail); err != nil {
 			return err
 		}
 		var left, problems []string
 		for _, id := range ids {
-			if problem := taskProblem(id, states[id]); problem != "" {
+			// waiting 后父会话可能不再写通知，每次轮询重查子记录。
+			status, reply := states[id].result(*transcript, id, time.Time{})
+			if problem := taskProblem(id, status); problem != "" {
 				problems = append(problems, problem)
-			} else if states[id] != "completed" {
+			} else if status != "completed" {
 				left = append(left, id)
+			} else if strings.TrimSpace(reply) == "" {
+				problems = append(problems, id+" 已结束，但未找到回信")
 			}
 		}
 		if len(problems) != 0 {
@@ -938,11 +1007,6 @@ func waitAgents(args []string, out io.Writer) error {
 			return fmt.Errorf("%s", msg)
 		}
 		if len(left) == 0 {
-			for _, id := range ids {
-				if strings.TrimSpace(agentReply(*transcript, id)) == "" {
-					return fmt.Errorf("%s 已结束，但未找到回信。请核对结果，必要时重派。", id)
-				}
-			}
 			fmt.Fprintln(out, "已交回："+strings.Join(ids, "、"))
 			return nil
 		}

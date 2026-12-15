@@ -419,6 +419,7 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 	// 交接登记和接任者实际开工可以先后颠倒。两者都到才撤掉待办。
 	node := idOf(name)
 	confirmed := false
+	var confirmErr error
 	err = editRestart(parent, func(rs []restartRecord) []restartRecord {
 		// 接任者开工前又中断时，用这次交接替换失效的上一次交接。
 		rs = slices.DeleteFunc(rs, func(r restartRecord) bool {
@@ -431,6 +432,9 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 			}
 			if next != "-" {
 				if slices.Contains(r.Started, next) {
+					if confirmErr = confirmSuccessor(thread, next); confirmErr != nil {
+						return rs
+					}
 					confirmed = true
 					return slices.Delete(rs, i, i+1)
 				}
@@ -447,6 +451,9 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 		}
 		return append(rs, r)
 	})
+	if confirmErr != nil {
+		return confirmErr
+	}
 	if err == nil && next == "-" {
 		fmt.Fprintf(out, "已记给协调它的会话 %s：它下一次调工具时收到提醒，替本会话开新会话接手。向用户报告前提已错，给出新会话第一条消息的原文。\n", parent)
 	} else if err == nil && confirmed {
@@ -840,7 +847,43 @@ const (
 	feedbackChanges               // 工具调用后
 )
 
-// 子会话报错结束后，主协调会话结束这一轮前拦一次（每个子会话的同一报错只拦一次，记在程序自己的文件里）。
+// 只有接任者本人更新对应节点才确认。仅有 .successor 也可能是旧版或登记中途退出。
+func confirmSuccessor(old, next string) error {
+	if !sessRE.MatchString(old) {
+		return errors.New("接手记录中的旧会话 ID 无效")
+	}
+	return writeFile(successorFile(old)+".started", []byte(next))
+}
+
+func childReport(parent, child string) (reply string, visible bool) {
+	if !sessRE.MatchString(child) || child == parent || codexArchived(child) {
+		return "", false
+	}
+	chain := successorChain("", child)
+	if len(chain) == 1 {
+		return latestChildReply(child), true
+	}
+	// 接任者可能在开工前又换人。沿链核对，同一会话再申请交接时待办仍优先。
+	var rs []restartRecord
+	raw, err := os.ReadFile(restartFile(parent))
+	if errors.Is(err, os.ErrNotExist) || err == nil && json.Unmarshal(raw, &rs) == nil {
+		for i, next := range chain[1:] {
+			old := chain[i]
+			if slices.ContainsFunc(rs, func(r restartRecord) bool { return r.Session == old }) {
+				break
+			}
+			if started, _ := os.ReadFile(successorFile(old) + ".started"); string(started) == next {
+				return "", false
+			}
+		}
+	}
+	if reply := latestChildReply(child); strings.HasPrefix(reply, "报错结束") {
+		return reply + "。已登记接任者 " + chain[len(chain)-1] + "，仅核对接手进度，不重复开会话", true
+	}
+	return "", false
+}
+
+// 子会话报错结束后，主协调会话结束这一轮前拦一次。恢复后复发再提醒。
 // 被音频卡死的子会话自己跑不了任何一轮，复查、停下、重开都触发不了，只有协调会话能处理。
 // 12-15 那台电脑两次：协调会话收到"报错结束"的注入后，一次 21 分钟没动，一次两轮答复都没提，接手的会话又因同一原因卡死（A20e，监控报）。
 func childErrorStop(sid string) string {
@@ -853,20 +896,22 @@ func childErrorStop(sid string) string {
 		json.Unmarshal(b, &seen)
 	}
 	var b strings.Builder
+	unassigned := false
 	for _, r := range readChildren(sid) {
-		if !sessRE.MatchString(r.Session) || r.Session == sid || successorOf("", r.Session) != "" || codexArchived(r.Session) {
+		reply, _ := childReport(sid, r.Session)
+		if !strings.HasPrefix(reply, "报错结束") {
 			continue
 		}
-		reply := latestChildReply(r.Session)
-		key := r.Session + " " + hashOf([]byte(reply))
-		if !strings.HasPrefix(reply, "报错结束") || seen[key] {
+		failure := callsBeforeError(r.Session)
+		key := r.Session + " " + hashOf([]byte(failure.at+" "+failure.kind))
+		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		fmt.Fprintf(&b, "- %s：%s\n", r.Session, reply)
-		_, msg, _ := strings.Cut(reply, "：")
-		if calls := callsBeforeError(r.Session, msg); len(calls) > 0 {
-			fmt.Fprintf(&b, "  它第一次报这个错以前最后调用的工具（此后每轮都是同一报错，只读最后几轮看不到这些）：\n  · %s\n", strings.Join(calls, "\n  · "))
+		unassigned = unassigned || successorOf("", r.Session) == ""
+		fmt.Fprintf(&b, "- %s：%s。%s\n", r.Session, reply, failure.at)
+		if len(failure.calls) > 0 {
+			fmt.Fprintf(&b, "  本次故障前最后调用的工具：\n  · %s\n", strings.Join(failure.calls, "\n  · "))
 		}
 	}
 	if b.Len() == 0 {
@@ -874,10 +919,12 @@ func childErrorStop(sid string) string {
 	}
 	data, _ := json.Marshal(seen)
 	writeFile(file, data)
-	return "[agent-hub 子会话报错] 你开的子会话这一轮报错结束、没有答复，它自己停不下也重开不了，只有你能处理：\n" + b.String() +
-		"结束这一轮以前：1. 在答复里告诉用户这个子会话报错停了，附报错原文。2. 用 read_thread 读它，从上面列的工具调用读起，查这个报错是怎么来的，把报错原文和起因追加到项目 .agent/lessons.md。" +
-		"3. 它连着几轮都是同一报错时，已经不能运行：按重开做法新开接手（独立会话有授权时用 create_thread，无授权时向用户报告），新会话第一条带上用户原话、节点路径、这条报错原文和起因，再运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id>。已经为它开过接手会话的，不再开，只运行这条 handoff 记下交接；查到的起因和接手会话第一条写的不一样时，用 send_message_to_thread 告诉接手会话。" +
-		"同一子会话的同一报错只拦这一次。"
+	b.WriteString("已经为它开过接手会话的，不再开。核实接任者是否已更新节点，按交接待办处理。不要转发工具参数或报错原文。")
+	if unassigned {
+		b.WriteString("尚未指定接任者的，用 read_thread 按行号查起因。告诉用户故障类别和影响，把类别和起因记入项目 .agent/lessons.md。" +
+			"反复报错且确实无法继续时按重开做法交接。独立会话有授权时用 create_thread，无授权时向用户报告。新会话第一条只给用户原话和节点路径。运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id>。")
+	}
+	return "[agent-hub 子会话报错] 请核对这些子会话的进度：\n" + b.String()
 }
 
 func childFeedback(sid string, mode feedbackMode) string {
@@ -904,11 +951,11 @@ func childFeedback(sid string, mode feedbackMode) string {
 		}
 	}
 	for _, r := range readChildren(sid) {
-		if !sessRE.MatchString(r.Session) || r.Session == sid || successorOf("", r.Session) != "" || codexArchived(r.Session) {
+		reply, visible := childReport(sid, r.Session)
+		if !visible {
 			continue
 		}
 		user := lastHook(r.Session, "UserPromptSubmit")
-		reply := latestChildReply(r.Session)
 		// Stop 先于 task_complete，不能用它的时间代替答复变化。普通工具活动也不重发。
 		if mode != feedbackSnapshot {
 			current[r.Session] = hashOf([]byte(fmt.Sprintln(r.Root, user, reply)))
@@ -1011,11 +1058,17 @@ func acknowledgeWork(root, id, thread string) error {
 		if sid == thread {
 			continue
 		}
+		var confirmErr error
 		err := editRestart(sid, func(rs []restartRecord) []restartRecord {
 			for i := range rs {
 				r := &rs[i]
 				if r.Session == thread || !r.matches(root, id) {
 					continue
+				}
+				if r.Next == thread {
+					if confirmErr = confirmSuccessor(r.Session, thread); confirmErr != nil {
+						return rs
+					}
 				}
 				if r.Next == "" && !slices.Contains(r.Started, thread) {
 					r.Started = append(r.Started, thread)
@@ -1025,6 +1078,9 @@ func acknowledgeWork(root, id, thread string) error {
 				return r.Next == thread && r.matches(root, id)
 			})
 		})
+		if confirmErr != nil {
+			return confirmErr
+		}
 		if err != nil {
 			return err
 		}
@@ -1347,7 +1403,7 @@ func codexReflection(root, sid, transcript string) string {
 		return ""
 	}
 	// 上一个核查还没交回时不再派：模型每次回复要等约 6 分钟，一次复查跑 70～80 分钟，叠派让主会话排队等一个多小时（那台电脑 12-15 监控报，A21a5d）。
-	// 核查挂死时不永远停：开始满 checkerStall 后照常派。
+	// 从最后一次进展起满 checkerStall 才再派，避免长任务还在工作时叠派。
 	if !checking.IsZero() && now().Sub(checking) < checkerStall {
 		return ""
 	}

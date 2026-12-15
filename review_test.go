@@ -498,3 +498,71 @@ func TestReviewCodexRelayedDedup(t *testing.T) {
 		t.Errorf("没标来源会话，或仍写主会话：%s", got)
 	}
 }
+
+// 原生 Node 工具把 [退出码, 标准输出] 写进 McpToolCall.result。
+// 同一份回信既要影响本轮 Stop，又要在下一轮材料中移除已做项。
+func TestWrappedCodexReview(t *testing.T) {
+	isolateReview(t)
+	sid := codexParentID
+	tr := codexTranscript(t, codexCorrection)
+	var output bytes.Buffer
+	if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &output); err != nil {
+		t.Fatal(err)
+	}
+	task := reviewTask(t, output.String())
+	name := "/root/" + task
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	quoted := "[\n  0,\n  '" + lines[0] + "\\n' +\n    '" + lines[1] + "\\n',\n  ''\n]"
+	code := "agent-hub review --tool codex --transcript log --session " + sid
+	event := func(item map[string]any) string {
+		b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}})
+		return string(b) + "\n"
+	}
+	wrapped := func(script, result string, failed bool) string {
+		return event(map[string]any{"type": "McpToolCall", "server": "node_repl", "tool": "js", "status": "completed",
+			"arguments": map[string]string{"code": script}, "result": map[string]any{"isError": failed, "content": []any{map[string]string{"type": "text", "text": result}}}})
+	}
+	activity := func(kind string) string {
+		return event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": kind, "agent_thread_id": "c1"})
+	}
+	reply := func(verdict string) string {
+		msg := "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n" + verdict
+		b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": name, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
+		return activity("started") + activity("completed") + string(b) + "\n"
+	}
+	before := codexCorrection + "\n" + event(map[string]any{"type": "FileChange"}) + event(map[string]any{"type": "SubAgentActivity", "kind": "completed", "agent_path": "/root/run"})
+	valid := wrapped(code, quoted, false)
+	done := reply("交付\n- 第 1 行：已做｜结果")
+	edit := event(map[string]any{"type": "FileChange"})
+	for _, tc := range []struct {
+		name, rows string
+		allow      bool
+	}{
+		{"confirmed", valid + done, true},
+		{"missing final", valid + activity("started") + activity("completed"), false},
+		{"after edit", valid + done + edit, false},
+		{"tool failed", wrapped(code, quoted, true) + done, false},
+		{"nonzero", wrapped(code, strings.Replace(quoted, "0,", "1,", 1), false) + done, false},
+		{"quoted", wrapped(code+quoted, quoted, false) + done, false},
+		{"wrong argument", wrapped("review --tool codex --transcript "+sid+".jsonl --session other", quoted, false) + done, false},
+		{"other session", wrapped(code, strings.ReplaceAll(quoted, sid, "another"), false) + done, false},
+		{"reused", valid + done + edit + valid + done, false},
+	} {
+		if err := os.WriteFile(tr, []byte(before+tc.rows), 0600); err != nil {
+			t.Fatal(err)
+		}
+		turn, _ := codexStopTurn(tr, sid, "")
+		allow := !turn.acted && turn.work == "" && turn.check.reason() == "" && turn.list == ""
+		if allow != tc.allow {
+			t.Errorf("%s allowed=%v, work=%q, review=%q", tc.name, allow, turn.work, turn.check.reason())
+		}
+	}
+	rows := before + valid + done + codexCorrection + "\n"
+	if err := os.WriteFile(tr, []byte(rows), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, must, _, err := reviewScan("codex", tr, sid)
+	if err != nil || len(must) != 1 || must[0] == 1 {
+		t.Fatalf("重复追问已完成项 %v %v", must, err)
+	}
+}

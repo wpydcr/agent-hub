@@ -112,7 +112,13 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 	var inputs []int
 	all, pending := map[int]bool{}, map[int]bool{}
 	var check stopCheck
+	seen := reviewPaths{}
 	var claude claudeReview
+	applyReply := func(reply string) {
+		if reply != "" {
+			checkList(reply, reviewInputs(inputs, start, pending), all, pending)
+		}
+	}
 	relaySeen := map[string]bool{} // 同一句每次投递都被抓，只在首次列（A21b5g2）
 	writeSource := func(lastLine int) {
 		if src == 0 {
@@ -206,6 +212,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 					}
 				}
 				if open != "" {
+					applyReply(claude.reply(transcript, e.Timestamp))
 					check, claude = stopCheck{}, claudeReview{}
 					human = human || !strings.Contains(kind, "委派")
 					inputs = append(inputs, n)
@@ -230,7 +237,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 					}
 					fmt.Fprintf(&records, "### 第 %d 行：助手可见原文\n\n%s\n\n", n, visible)
 				}
-				if selected := reviewToolRecord(tool, e, line, sid, &check); start > 0 && len(selected) > 0 {
+				if selected := reviewToolRecord(tool, e, line, sid, &check, seen); start > 0 && len(selected) > 0 {
 					fmt.Fprintf(&records, "### 第 %d 行\n\n本条结构化退出码：%s\n\n", n, reviewExitCode(selected))
 					// 缩进的原生 JSON 不会被工具输出中的 Markdown 围栏截断。
 					fmt.Fprintf(&records, "    %s\n\n", bytes.TrimRight(selected, "\r\n"))
@@ -245,9 +252,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 					}
 					check = stopCheck{}
 				}
-				if reply != "" {
-					checkList(reply, reviewInputs(inputs, start, pending), all, pending)
-				}
+				applyReply(reply)
 			}
 		}
 		if readErr != nil {
@@ -260,6 +265,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 	if start == 0 {
 		return fail(errors.New("未找到真实用户或已有 opener 确定的输入起点；未生成即时材料"))
 	}
+	applyReply(claude.reply(transcript, ""))
 	must := reviewInputs(inputs, start, pending)
 	writeSource(end)
 	boundary := fmt.Sprintf("快照末行：第 %d 行。原生会话后续追加不属于本次材料。\n", end)
@@ -348,7 +354,7 @@ func reviewVisibleText(tool string, e record) string {
 	return strings.Join(visible, "\n")
 }
 
-func reviewToolRecord(tool string, e record, line []byte, sid string, check *stopCheck) []byte {
+func reviewToolRecord(tool string, e record, line []byte, sid string, check *stopCheck, seen reviewPaths) []byte {
 	if tool == "codex" {
 		if e.Type == "response_item" {
 			switch e.Payload.Type {
@@ -363,9 +369,11 @@ func reviewToolRecord(tool string, e record, line []byte, sid string, check *sto
 			json.Unmarshal(line, &native)
 			item := native.Payload.Item
 			switch item.Type {
-			case "CommandExecution":
-				if reviewed, path := item.reviewResult(sid); reviewed {
+			case "CommandExecution", "McpToolCall":
+				if reviewed, path := seen.accept(item, sid); reviewed {
 					*check = stopCheck{path: path}
+				} else if item.Type == "McpToolCall" {
+					return nil
 				}
 			case "SubAgentActivity":
 				check.activity(item, e.Timestamp)

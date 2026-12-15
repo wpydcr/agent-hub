@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,10 +29,10 @@ type codexRecord struct {
 		Error                                      json.RawMessage
 		Item                                       struct {
 			Type, Status, Kind string
-			AgentPath    string `json:"agent_path"`
-			AgentThread  string `json:"agent_thread_id"`
-			ExitCode     *int `json:"exit_code"`
-			Changes      map[string]struct{ Type string }
+			AgentPath          string `json:"agent_path"`
+			AgentThread        string `json:"agent_thread_id"`
+			ExitCode           *int   `json:"exit_code"`
+			Changes            map[string]struct{ Type string }
 		}
 		Output   json.RawMessage
 		Content  []struct{ Type, Text string }
@@ -55,32 +57,40 @@ func (e codexRecord) assistantText() string {
 }
 
 // 续写分段按文件名中的启动时间排序。Windows 上追加写时文件修改时间可能不变。
-// 每个子会话只读最新一段末尾 256 KiB，摘录最多 180 字（均自定）。
-func latestChildReply(sid string) string {
+// 每个子会话只读最新一段末尾 256 KiB（自定）。
+func codexChildTail(sid string) []byte {
 	if !sessRE.MatchString(sid) {
-		return ""
+		return nil
 	}
 	files := codexRollouts(sid)
 	if len(files) == 0 {
-		return ""
+		return nil
 	}
 	sort.Strings(files)
 	f, err := os.Open(files[len(files)-1])
 	if err != nil {
-		return ""
+		return nil
 	}
 	defer f.Close()
 	size, err := f.Seek(0, io.SeekEnd)
 	if err != nil || size == 0 {
-		return ""
+		return nil
 	}
 	tail := make([]byte, min(size, 256<<10))
 	offset := size - int64(len(tail))
 	if _, err := f.ReadAt(tail, offset); err != nil {
-		return ""
+		return nil
 	}
 	if offset > 0 {
 		_, tail, _ = bytes.Cut(tail, []byte{'\n'}) // 首行可能从工具输出中间开始。
+	}
+	return tail
+}
+
+func latestChildReply(sid string) string {
+	tail := codexChildTail(sid)
+	if tail == nil {
+		return ""
 	}
 	// final_answer 可能在 Stop 被拦。倒查最近一次完成事件，只摘录它确认的同轮答复。
 	var completed, turn string
@@ -98,11 +108,8 @@ func latestChildReply(sid string) string {
 			case "task_started", "turn_aborted":
 				return "仍待回复"
 			case "task_complete":
-				// 这一轮报错结束、没有答复：标出报错原文，协调会话才看得出子会话停了，不是还在做。
-				// 12-15 那台电脑一个子会话上下文里的历史音频被模型拒收，此后每轮都 400 结束，协调会话只看到"仍待回复"，没发现（A20e，监控报）。
-				var fail struct{ Message string }
-				if completed == "" && p.LastAgentMessage == "" && json.Unmarshal(p.Error, &fail) == nil && fail.Message != "" {
-					return "报错结束，这一轮没有答复：" + cut(strings.Join(strings.Fields(fail.Message), " "), 300) // 截 300 字：自定，无出处
+				if kind := e.childErrorKind(); completed == "" && kind != "" {
+					return "报错结束，这一轮没有答复：" + kind
 				}
 				if completed != "" || p.LastAgentMessage == "" {
 					return "仍待回复"
@@ -236,11 +243,43 @@ func (e codexRecord) relaySource() string {
 	return "来源不明"
 }
 
-// 子会话第一次报出 msg 这条错以前最后 3 次工具调用。此后每轮都是同一报错，协调会话只读最后几轮看不到起因
-// （12-15 那台电脑读了 2 轮，把会话自己用工具读进录音判成请求里带了音频参数，监控报）。
-func callsBeforeError(sid, msg string) []string {
+var childHTTPStatus = regexp.MustCompile(`(?i)(?:^|\b(?:status(?: code)?|http|error)[: =]+)([45][0-9]{2})\b`)
+var childToolName = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,100}$`)
+
+// 报错正文也可能回显调用参数。只反馈类别，请求编号变化不代表故障变化。
+func (e codexRecord) childErrorKind() string {
+	var fail struct {
+		Message string
+		Info    json.RawMessage `json:"codex_error_info"`
+	}
+	if e.Payload.LastAgentMessage != "" || json.Unmarshal(e.Payload.Error, &fail) != nil || fail.Message == "" {
+		return ""
+	}
+	if strings.Contains(strings.ToLower(fail.Message), "audio input is not supported") {
+		return "模型不支持音频输入"
+	}
+	if m := childHTTPStatus.FindStringSubmatch(fail.Message); m != nil {
+		return "HTTP " + m[1]
+	}
+	var kind string
+	json.Unmarshal(fail.Info, &kind)
+	switch kind {
+	case "invalid_request", "context_window_exceeded", "usage_limit_exceeded", "server_overloaded", "unauthorized", "internal_server_error":
+		return kind
+	}
+	return "其他错误"
+}
+
+type childFailure struct {
+	at, kind string
+	calls    []string
+}
+
+// 找当前这一段连续故障的起点。恢复和复发可能都在两次 Stop 之间。
+func callsBeforeError(sid string) childFailure {
 	files := codexRollouts(sid)
 	sort.Strings(files)
+	var failure childFailure
 	var calls []string
 	for _, file := range files {
 		f, err := os.Open(file)
@@ -248,19 +287,26 @@ func callsBeforeError(sid, msg string) []string {
 			continue
 		}
 		r := bufio.NewReaderSize(f, 1<<20)
-		for {
+		for n := 1; ; n++ {
 			line, err := r.ReadBytes('\n')
 			var e codexRecord
-			var fail struct{ Message string }
-			if json.Unmarshal(line, &e) == nil {
+			if (bytes.Contains(line, []byte(`"task_complete"`)) || bytes.Contains(line, []byte(`_call"`))) && json.Unmarshal(line, &e) == nil {
 				p := e.Payload
+				at := fmt.Sprintf("%s 第 %d 行", filepath.Base(file), n)
 				switch {
 				case e.Type == "response_item" && (p.Type == "function_call" || p.Type == "custom_tool_call"):
-					calls = append(calls[max(0, len(calls)-2):], p.Name+" "+cut(strings.Join(strings.Fields(p.Arguments+p.Input), " "), 300)) // 截 300 字：自定，无出处
-				case e.Type == "event_msg" && p.Type == "task_complete" && json.Unmarshal(p.Error, &fail) == nil &&
-					cut(strings.Join(strings.Fields(fail.Message), " "), 300) == msg:
-					f.Close()
-					return calls
+					if !childToolName.MatchString(p.Name) {
+						p.Name = "未知工具"
+					}
+					calls = append(calls[max(0, len(calls)-2):], at+" "+p.Name)
+				case e.Type == "event_msg" && p.Type == "task_complete":
+					kind := e.childErrorKind()
+					if kind == "" {
+						failure = childFailure{}
+					} else if kind != failure.kind {
+						failure = childFailure{at, kind, calls}
+					}
+					calls = nil
 				}
 			}
 			if err != nil {
@@ -269,7 +315,7 @@ func callsBeforeError(sid, msg string) []string {
 		}
 		f.Close()
 	}
-	return nil
+	return failure
 }
 
 // 子会话的第一条任务（人打的字或主会话转来的 <input>），给协调清单认子会话用。
@@ -352,8 +398,7 @@ func readCodex(transcript string, visit func(codexRecord)) bool {
 // 最后一条定期反思注入之后，模型第一次发出条目（developer、user 消息和 *_output 以外的 response_item）的时间；
 // pending 表示还没发出。exec 内部的调用只记成 event_msg，不算（那台电脑 87d0 rollout，A21a5d）。
 // 读不出记录、找不到注入时都是零值，照常注入；未知的新条目类型也算发出，不会让反思静默停掉。
-// checking 是本会话派出、还没交回（completed、interrupted，或它自己的 rollout 报错结束）的核查里最近的开始时间；没有时为零值。
-// 取最近的，不取最早的：一个从没写 completed 的老核查会让最早时间永远超过 checkerStall，闸就永久失效（那台电脑 12-15，监控二分到 12-14 的一条 started）。
+// checking 是所有未结束核查中最近一次进展的时间。缺少进展时用启动时间。
 func codexReflectSeen(transcript string) (seen time.Time, pending bool, checking time.Time) {
 	type run struct {
 		at     time.Time
@@ -385,12 +430,43 @@ func codexReflectSeen(transcript string) (seen time.Time, pending bool, checking
 		}
 	})
 	for _, r := range running {
-		// 核查报错结束时父 rollout 不写收尾，只有它自己的 rollout 有带 error 的 task_complete（那台电脑 12-15 一次中途复查报 model at capacity，监控报）。
-		if r.at.After(checking) && !strings.HasPrefix(latestChildReply(r.thread), "报错结束") {
-			checking = r.at
+		if at := checkerProgress(r.thread, r.at); at.After(checking) {
+			checking = at
 		}
 	}
 	return
+}
+
+// 父会话可能漏记结束。倒查核查自己的记录，完成（含报错）或中断返回零值。
+// final_answer 仍可能被 Stop 拦截。只有模型和工具的实际进展能延长等待，token_count 不能。
+func checkerProgress(thread string, started time.Time) time.Time {
+	tail := codexChildTail(thread)
+	for len(tail) > 0 {
+		i := bytes.LastIndexByte(tail, '\n')
+		line := tail[i+1:]
+		tail = tail[:max(0, i)]
+		var e codexRecord
+		if json.Unmarshal(line, &e) != nil {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, e.Timestamp)
+		if err == nil && at.Before(started) {
+			break
+		}
+		p := &e.Payload
+		switch {
+		case e.Type == "event_msg" && (p.Type == "task_complete" || p.Type == "turn_aborted"):
+			return time.Time{}
+		case e.Type == "event_msg" && (p.Type == "task_started" || p.Type == "item_completed"),
+			e.Type == "response_item" && (p.Role == "assistant" || p.Type == "reasoning" ||
+				strings.HasSuffix(p.Type, "_call") || strings.HasSuffix(p.Type, "_output")):
+			if err != nil {
+				return started
+			}
+			return at
+		}
+	}
+	return started
 }
 
 func codexDigest(transcript string) string {

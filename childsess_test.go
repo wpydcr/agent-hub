@@ -107,6 +107,52 @@ func TestCodexArchived(t *testing.T) {
 	}
 }
 
+func TestChildErrorUntilTakeover(t *testing.T) {
+	csHome(t)
+	realPause := codexPause
+	codexPause = func(string, io.Writer) error { return nil }
+	defer func() { codexPause = realPause }()
+	root := t.TempDir()
+	mustRun(t, root, "init")
+	mustRun(t, root, "new", "-", "任务")
+	path := csRollout(t, csChild, true, csParent)
+	csHook(t, "PostToolUse", csChild, path, root)
+	const failed = `{"type":"event_msg","payload":{"type":"task_complete","error":{"message":"400"}}}`
+	if err := os.WriteFile(path, []byte(failed+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(successorFile(csChild), []byte(csChild2)); err != nil {
+		t.Fatal(err)
+	}
+	if got := childErrorStop(csParent); !strings.Contains(got, csChild2) || strings.Contains(got, "create_thread") {
+		t.Errorf("只有接任登记时漏报：%s", got)
+	}
+	mustRun(t, root, "handoff", "A", csChild2, "--thread", csChild)
+	t.Setenv("CODEX_THREAD_ID", csParent)
+	mustRun(t, root, "set", "A", "--summary", "协调")
+	if !strings.Contains(pendingRestart(csParent), csChild2) || !strings.Contains(childrenText(csParent), "报错结束") {
+		t.Error("接任者还没开工，待办或故障丢失")
+	}
+	t.Setenv("CODEX_THREAD_ID", csChild2)
+	mustRun(t, root, "set", "A", "--summary", "执行")
+	if pendingRestart(csParent) != "" || strings.Contains(childrenText(csParent), "报错结束") {
+		t.Error("接任者已开工，待办或故障仍在")
+	}
+	// 同一节点再次交接，先前的确认不能替新一任清除待办。
+	mustRun(t, root, "handoff", "A", csLate, "--thread", csChild)
+	csHook(t, "PostToolUse", csLate, csRollout(t, csLate, true, csParent), root)
+	mustRun(t, root, "handoff", "A", "-", "--thread", csLate)
+	t.Setenv("CODEX_THREAD_ID", csTop)
+	mustRun(t, root, "set", "A", "--summary", "先开工")
+	if !strings.Contains(childrenText(csParent), "报错结束") {
+		t.Error("尚未完成交接，旧故障已消失")
+	}
+	mustRun(t, root, "handoff", "A", csTop, "--thread", csLate)
+	if pendingRestart(csParent) != "" || strings.Contains(childrenText(csParent), "报错结束") {
+		t.Error("连续交接、先开工后登记，故障或待办未清")
+	}
+}
+
 func TestSpawnAgentRestartGoesToDirectParent(t *testing.T) {
 	csHome(t)
 	realPause := codexPause

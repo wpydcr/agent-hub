@@ -578,6 +578,7 @@ func TestWaitCommand(t *testing.T) {
 		code         int
 	}{
 		{"completed", "已交回", 0},
+		{"waiting", "已交回", 0},
 		{"failed", "失败", 1},
 		{"killed", "取消", 1},
 	} {
@@ -596,6 +597,9 @@ func TestWaitCommand(t *testing.T) {
 			tr := filepath.Join(dir, "s.jsonl")
 			meta := filepath.Join(sub, "agent-a1.meta.json")
 			write(tr, sU)
+			if tc.status == "waiting" {
+				write(tr, sU+`{"type":"queue-operation","operation":"enqueue","content":"<task-notification>\n<task-id>a1</task-id>\n<summary>Agent is waiting on its own background work</summary>\n</task-notification>"}`+"\n")
+			}
 			write(meta, `{"agentType":"agent-hub:checker","finished":false}`)
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
@@ -612,6 +616,14 @@ func TestWaitCommand(t *testing.T) {
 			case err := <-done:
 				t.Fatalf("终态到来前就退出：%v %s", err, &out)
 			case <-time.After(250 * time.Millisecond):
+			}
+			if tc.status == "waiting" {
+				// 父记录不再追加。已启动的 wait 仍须发现迟到的交回。
+				write(filepath.Join(sub, "agent-a1.jsonl"), claudeHandback("late", "完成", true))
+				if err := <-done; err != nil || !strings.Contains(out.String(), "已交回") {
+					t.Fatalf("迟到的交回：%v %s", err, &out)
+				}
+				return
 			}
 			if tc.status != "killed" {
 				write(filepath.Join(sub, "agent-a1.jsonl"), sDone)
@@ -630,6 +642,86 @@ func TestWaitCommand(t *testing.T) {
 				t.Fatalf("等待结果不符：%v %s", err, &out)
 			}
 		})
+	}
+}
+
+func claudeHandback(id, message string, success bool) string {
+	b, _ := json.Marshal(message)
+	return fmt.Sprintf(`{"type":"assistant","timestamp":"2026-12-15T10:00:02Z","message":{"content":[{"type":"tool_use","id":"%s","name":"SubagentHandback","input":{"message":%s}}]}}
+{"type":"user","timestamp":"2026-12-15T10:00:03Z","message":{"content":[{"type":"tool_result","tool_use_id":"%s","content":"{\"success\":%t}"}]}}
+`, id, b, id, success)
+}
+
+func TestClaudeHandback(t *testing.T) {
+	t.Setenv("AGENT_HUB_HOME", t.TempDir())
+	const sid = "test-handback"
+	tr := filepath.Join(t.TempDir(), sid+".jsonl")
+	sub := filepath.Join(strings.TrimSuffix(tr, ".jsonl"), "subagents")
+	if err := os.MkdirAll(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	child := filepath.Join(sub, "agent-a1.jsonl")
+	write(filepath.Join(sub, "agent-a1.meta.json"), `{"agentType":"agent-hub:checker"}`)
+	launch := sU + sReview(sid) + `{"type":"user","timestamp":"2026-12-15T10:00:01Z","message":{"content":[{"type":"tool_result","content":"x"}]},"toolUseResult":{"isAsync":true,"agentId":"a1","prompt":"停下复核"}}` + "\n"
+	waiting := `{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-15T10:00:04Z","content":"<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent is waiting on its own background work</summary>\n</task-notification>"}` + "\n"
+	resume := `{"type":"user","timestamp":"2026-12-15T10:00:05Z","message":{"content":[{"type":"tool_result","content":"x"}]},"toolUseResult":{"resumedAgentId":"a1"}}` + "\n"
+	again := launch + waiting + resume + strings.Replace(waiting, "04Z", "06Z", 1)
+	done := claudeHandback("a", "交付\n- 第 1 行：已做｜完成", true)
+	todo := claudeHandback("b", "继续\n- 第 1 行：未做｜补测", true)
+	failed := claudeHandback("c", "交付\n- 第 1 行：已做｜完成", false)
+	old, oldPoll := waitMax, waitPoll
+	waitMax, waitPoll = 50*time.Millisecond, 10*time.Millisecond
+	defer func() { waitMax, waitPoll = old, oldPoll }()
+	for _, tc := range []struct {
+		name, parent, log, gap string
+		wait                   bool
+	}{
+		{"旧交回", again, done, "", true},
+		{"调用早于续跑，结果在续跑后", again, strings.Replace(done, "03Z", "07Z", 1), "", true},
+		{"调用编号不符", launch + waiting, strings.Replace(done, "\"tool_use_id\":\"a\"", "\"tool_use_id\":\"x\"", 1), "", true},
+		{"失败不能覆盖成功", launch + waiting, todo + failed + sDone, "未做", false},
+		{"已完成也不采信失败", launch + handA, todo + failed, "未做", false},
+		{"续跑后成功", again, todo + strings.ReplaceAll(done, "10:00:", "10:01:"), "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(tr, tc.parent)
+			write(child, tc.log)
+			got := claudeStopTurn(tr, sid, "")
+			if (len(got.hub) != 0) != tc.wait || (got.list != "") != (tc.gap != "") || !strings.Contains(got.list, tc.gap) {
+				t.Errorf("hub=%v list=%q", got.hub, got.list)
+			}
+			err := waitAgents([]string{"--transcript", tr, "a1"}, &bytes.Buffer{})
+			if (err != nil) != tc.wait || err != nil && !strings.Contains(err.Error(), "超时") {
+				t.Errorf("wait=%v", err)
+			}
+		})
+	}
+	write(child, done)
+	for _, parent := range []string{launch, again} {
+		write(tr, parent)
+		if r := stopReason("claude", sid, tr, claudeStopTurn(tr, sid, "")); !strings.Contains(r, " wait ") {
+			t.Errorf("每次派发或续跑分别提醒：%q", r)
+		}
+	}
+	// 父记录只报 waiting。下一轮要采用迟到的成功交回，不能提前采用下一轮的交回。
+	next := `{"type":"user","timestamp":"2026-12-15T10:02:00Z","message":{"content":"下一件事"}}` + "\n"
+	write(tr, launch+waiting+next)
+	for _, tc := range []struct{ log, want string }{
+		{strings.ReplaceAll(done, "10:00:", "10:01:"), "[5]"},
+		{strings.ReplaceAll(done, "10:00:", "10:03:"), "[1 5]"},
+		{done + strings.ReplaceAll(todo, "10:00:", "10:01:"), "[1 5]"},
+	} {
+		write(child, tc.log)
+		_, _, must, _, err := reviewScan("claude", tr, sid)
+		if err != nil || fmt.Sprint(must) != tc.want {
+			t.Errorf("迟到交回，清单应为 %s，得到 %v %v", tc.want, must, err)
+		}
 	}
 }
 
@@ -717,8 +809,7 @@ func TestStopClaudeList(t *testing.T) {
 	launch := `{"type":"user","message":{"content":[{"type":"tool_result","content":"x"}]},"toolUseResult":{"isAsync":true,"agentId":"a1","prompt":"停下复核，摘要文件 x"}}` + "\n"
 	hand := `{"type":"user","isMeta":true,"message":{"content":"<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>"}}` + "\n"
 	reply := func(msg string) {
-		b, _ := json.Marshal(map[string]any{"type": "assistant", "message": map[string]any{"content": []any{map[string]any{"type": "tool_use", "name": "SubagentHandback", "input": map[string]string{"message": msg}}}}})
-		os.WriteFile(filepath.Join(sub, "agent-a1.jsonl"), append(b, '\n'), 0o666)
+		os.WriteFile(filepath.Join(sub, "agent-a1.jsonl"), []byte(claudeHandback("call", msg, true)), 0o666)
 	}
 	run := func(lines string) string {
 		os.WriteFile(tr, []byte(lines), 0o666)
@@ -879,8 +970,7 @@ func TestStopListCarriesOpen(t *testing.T) {
 	os.MkdirAll(sub, 0o777)
 	check := func(id, msg string) string {
 		os.WriteFile(filepath.Join(sub, "agent-"+id+".meta.json"), []byte(`{"agentType":"agent-hub:checker","finished":true}`), 0o666)
-		b, _ := json.Marshal(map[string]any{"type": "assistant", "message": map[string]any{"content": []any{map[string]any{"type": "tool_use", "name": "SubagentHandback", "input": map[string]string{"message": msg}}}}})
-		os.WriteFile(filepath.Join(sub, "agent-"+id+".jsonl"), append(b, '\n'), 0o666)
+		os.WriteFile(filepath.Join(sub, "agent-"+id+".jsonl"), []byte(claudeHandback("call", msg, true)), 0o666)
 		return sReview(sid) + sRes + sAgent +
 			`{"type":"user","message":{"content":[{"type":"tool_result","content":"x"}]},"toolUseResult":{"isAsync":true,"agentId":"` + id + `","prompt":"停下复核，摘要文件 x"}}` + "\n" +
 			`{"type":"user","isMeta":true,"message":{"content":"<task-notification>\n<task-id>` + id + `</task-id>\n<status>completed</status>\n</task-notification>"}}` + "\n" + sDone
