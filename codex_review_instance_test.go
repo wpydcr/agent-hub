@@ -156,6 +156,33 @@ func TestCodexReflectionNoStackDuringExec(t *testing.T) {
 	if codexReflection("", "stack", tr) == "" {
 		t.Fatal("模型看到上一条满 30 分钟后反思停了")
 	}
+	// 上一个核查还没交回时不再派；交回后照常；挂死满 checkerStall 后照常（那台电脑 12-15）。
+	activity := func(m int, name, kind string) string {
+		return `{"type":"event_msg","timestamp":"` + ts(m) + `","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","kind":"` + kind + `","agent_path":"/root/` + name + `"}}}`
+	}
+	add(`{"type":"response_item","timestamp":"`+ts(112)+`","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"[agent-hub 定期反思] 距上次反思已过 30 分钟。"}]}}`,
+		`{"type":"response_item","timestamp":"`+ts(113)+`","payload":{"type":"function_call","name":"spawn_agent","call_id":"c3"}}`,
+		activity(113, "agent_hub_checker_mid__a", "started"),
+		activity(114, "worker", "started")) // 普通子代理不挡
+	at(150)
+	if r := codexReflection("", "stack", tr); r != "" {
+		t.Fatal("上一个核查没交回又派了：", r)
+	}
+	add(activity(151, "agent_hub_checker_mid__a", "completed"))
+	if codexReflection("", "stack", tr) == "" {
+		t.Fatal("核查交回后反思停了")
+	}
+	add(`{"type":"response_item","timestamp":"`+ts(150)+`","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"[agent-hub 定期反思] 距上次反思已过 30 分钟。"}]}}`,
+		`{"type":"response_item","timestamp":"`+ts(151)+`","payload":{"type":"function_call","name":"spawn_agent","call_id":"c4"}}`,
+		activity(151, "agent_hub_checker_stop__b", "started"))
+	at(151 + int((checkerStall - time.Minute).Minutes()))
+	if r := codexReflection("", "stack", tr); r != "" {
+		t.Fatal("停下复核没交回又派了中途复查：", r)
+	}
+	at(151 + int((checkerStall + time.Minute).Minutes()))
+	if codexReflection("", "stack", tr) == "" {
+		t.Fatal("核查挂死满 checkerStall 后反思没恢复")
+	}
 }
 
 // 本轮交接过的旧会话不再注入中途复查；人在旧会话亲手打字后照常（A21b12a）

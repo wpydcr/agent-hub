@@ -1341,9 +1341,14 @@ func codexReflection(root, sid, transcript string) string {
 	}
 	// exec 长等时内部调用仍触发钩子，模型不采样，注入会叠起来，返回后一次派多个复查（那台电脑 12-13，A21a5d）。
 	// 间隔从模型看到上一条注入时起算；还没看到时只刷新摘要，不再注入。
-	seen, pending := codexReflectSeen(transcript)
+	seen, pending, checking := codexReflectSeen(transcript)
 	if now().Sub(seen) < reflectEvery {
 		writeFile(filepath.Join(hubHome(), "sessions", sid+".reflect"), []byte(seen.Format(time.RFC3339)))
+		return ""
+	}
+	// 上一个核查还没交回时不再派：模型每次回复要等约 6 分钟，一次复查跑 70～80 分钟，叠派让主会话排队等一个多小时（那台电脑 12-15 监控报，A21a5d）。
+	// 核查挂死时不永远停：开始满 checkerStall 后照常派。
+	if !checking.IsZero() && now().Sub(checking) < checkerStall {
 		return ""
 	}
 	// 本轮已交接给新会话：不再复查，否则拿暂停的旧 Goal 比用户后来的原话，又判重开（那台电脑 12-14 监控报，A21b12a）

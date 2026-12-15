@@ -26,7 +26,8 @@ type codexRecord struct {
 		LastAgentMessage                           string `json:"last_agent_message"`
 		Error                                      json.RawMessage
 		Item                                       struct {
-			Type, Status string
+			Type, Status, Kind string
+			AgentPath    string `json:"agent_path"`
 			ExitCode     *int `json:"exit_code"`
 			Changes      map[string]struct{ Type string }
 		}
@@ -337,7 +338,7 @@ func readCodex(transcript string, visit func(codexRecord)) bool {
 		var e codexRecord
 		if json.Unmarshal(line, &e) == nil && (e.Type == "response_item" ||
 			e.Type == "event_msg" && e.Payload.Type == "item_completed" &&
-				(e.Payload.Item.Type == "CommandExecution" || e.Payload.Item.Type == "FileChange")) {
+				(e.Payload.Item.Type == "CommandExecution" || e.Payload.Item.Type == "FileChange" || e.Payload.Item.Type == "SubAgentActivity")) {
 			e.Line = n
 			visit(e)
 		}
@@ -350,8 +351,19 @@ func readCodex(transcript string, visit func(codexRecord)) bool {
 // 最后一条定期反思注入之后，模型第一次发出条目（developer、user 消息和 *_output 以外的 response_item）的时间；
 // pending 表示还没发出。exec 内部的调用只记成 event_msg，不算（那台电脑 87d0 rollout，A21a5d）。
 // 读不出记录、找不到注入时都是零值，照常注入；未知的新条目类型也算发出，不会让反思静默停掉。
-func codexReflectSeen(transcript string) (seen time.Time, pending bool) {
+// checking 是本会话派出、还没交回（completed、interrupted）的核查里最早的开始时间；没有时为零值。
+func codexReflectSeen(transcript string) (seen time.Time, pending bool, checking time.Time) {
+	running := map[string]time.Time{}
 	readCodex(transcript, func(e codexRecord) {
+		if it := e.Payload.Item; e.Type == "event_msg" && it.Type == "SubAgentActivity" {
+			if role, _ := codexRole(it.AgentPath); role == "checker" {
+				if it.Kind == "started" {
+					running[it.AgentPath], _ = time.Parse(time.RFC3339, e.Timestamp)
+				} else if it.Kind == "completed" || it.Kind == "interrupted" {
+					delete(running, it.AgentPath)
+				}
+			}
+		}
 		switch {
 		case e.Type != "response_item" || strings.HasSuffix(e.Payload.Type, "_output") || e.Payload.Role == "user":
 		case e.Payload.Role == "developer":
@@ -365,6 +377,11 @@ func codexReflectSeen(transcript string) (seen time.Time, pending bool) {
 			pending = false
 		}
 	})
+	for _, t := range running {
+		if checking.IsZero() || t.Before(checking) {
+			checking = t
+		}
+	}
 	return
 }
 
