@@ -184,6 +184,23 @@ func TestCodexReflectionNoStackDuringExec(t *testing.T) {
 	if codexReflection("", "stack", tr) == "" {
 		t.Fatal("核查挂死满 checkerStall 后反思没恢复")
 	}
+	// 核查报错结束：父 rollout 只有 started，它自己的 rollout 最后是带 error 的 task_complete（那台电脑 12-15）。
+	const errThread = "00000000-0000-0000-0000-00000000e77c"
+	stall := 151 + int((checkerStall + time.Minute).Minutes())
+	add(`{"type":"response_item","timestamp":"`+ts(stall)+`","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"[agent-hub 定期反思] 距上次反思已过 30 分钟。"}]}}`,
+		`{"type":"response_item","timestamp":"`+ts(stall+1)+`","payload":{"type":"function_call","name":"spawn_agent","call_id":"c5"}}`,
+		`{"type":"event_msg","timestamp":"`+ts(stall+2)+`","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","kind":"started","agent_path":"/root/agent_hub_checker_mid__c","agent_thread_id":"`+errThread+`"}}}`)
+	at(stall + 40)
+	if r := codexReflection("", "stack", tr); r != "" {
+		t.Fatal("核查刚开始还没交回又派了：", r)
+	}
+	sub := filepath.Join(codexHome(), "sessions", "2026", "12", "13")
+	os.MkdirAll(sub, 0700)
+	os.WriteFile(filepath.Join(sub, "rollout-2026-12-13T05-00-00-"+errThread+".jsonl"),
+		[]byte(`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":null,"error":{"message":"Selected model is at capacity. Please try a different model.","codex_error_info":"server_overloaded"}}}`+"\n"), 0600)
+	if codexReflection("", "stack", tr) == "" {
+		t.Fatal("核查报错结束后反思仍被挡住")
+	}
 }
 
 // 本轮交接过的旧会话不再注入中途复查；人在旧会话亲手打字后照常（A21b12a）

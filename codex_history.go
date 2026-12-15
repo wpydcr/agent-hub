@@ -28,6 +28,7 @@ type codexRecord struct {
 		Item                                       struct {
 			Type, Status, Kind string
 			AgentPath    string `json:"agent_path"`
+			AgentThread  string `json:"agent_thread_id"`
 			ExitCode     *int `json:"exit_code"`
 			Changes      map[string]struct{ Type string }
 		}
@@ -351,15 +352,20 @@ func readCodex(transcript string, visit func(codexRecord)) bool {
 // 最后一条定期反思注入之后，模型第一次发出条目（developer、user 消息和 *_output 以外的 response_item）的时间；
 // pending 表示还没发出。exec 内部的调用只记成 event_msg，不算（那台电脑 87d0 rollout，A21a5d）。
 // 读不出记录、找不到注入时都是零值，照常注入；未知的新条目类型也算发出，不会让反思静默停掉。
-// checking 是本会话派出、还没交回（completed、interrupted）的核查里最近的开始时间；没有时为零值。
+// checking 是本会话派出、还没交回（completed、interrupted，或它自己的 rollout 报错结束）的核查里最近的开始时间；没有时为零值。
 // 取最近的，不取最早的：一个从没写 completed 的老核查会让最早时间永远超过 checkerStall，闸就永久失效（那台电脑 12-15，监控二分到 12-14 的一条 started）。
 func codexReflectSeen(transcript string) (seen time.Time, pending bool, checking time.Time) {
-	running := map[string]time.Time{}
+	type run struct {
+		at     time.Time
+		thread string
+	}
+	running := map[string]run{}
 	readCodex(transcript, func(e codexRecord) {
 		if it := e.Payload.Item; e.Type == "event_msg" && it.Type == "SubAgentActivity" {
 			if role, _ := codexRole(it.AgentPath); role == "checker" {
 				if it.Kind == "started" {
-					running[it.AgentPath], _ = time.Parse(time.RFC3339, e.Timestamp)
+					t, _ := time.Parse(time.RFC3339, e.Timestamp)
+					running[it.AgentPath] = run{t, it.AgentThread}
 				} else if it.Kind == "completed" || it.Kind == "interrupted" {
 					delete(running, it.AgentPath)
 				}
@@ -378,9 +384,10 @@ func codexReflectSeen(transcript string) (seen time.Time, pending bool, checking
 			pending = false
 		}
 	})
-	for _, t := range running {
-		if t.After(checking) {
-			checking = t
+	for _, r := range running {
+		// 核查报错结束时父 rollout 不写收尾，只有它自己的 rollout 有带 error 的 task_complete（那台电脑 12-15 一次中途复查报 model at capacity，监控报）。
+		if r.at.After(checking) && !strings.HasPrefix(latestChildReply(r.thread), "报错结束") {
+			checking = r.at
 		}
 	}
 	return
