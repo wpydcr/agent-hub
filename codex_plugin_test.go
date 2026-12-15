@@ -436,10 +436,40 @@ func TestHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out := mustRun(t, dir, "handoff", "A", "new-thread-3"); !strings.Contains(out, "已是暂停") || !strings.Contains(readFile(t, readme), "会话 "+self+" 前提已错，交给 new-thread-3") {
+	if out := mustRun(t, dir, "handoff", "A", "new-thread-3"); !strings.Contains(out, "已停着（paused）") || !strings.Contains(readFile(t, readme), "会话 "+self+" 前提已错，交给 new-thread-3") {
 		t.Errorf("自己已暂停后没记交接：%s", out)
 	}
 	t.Setenv("CODEX_THREAD_ID", "")
+
+	// 旧会话的 Goal 已是 blocked（卡死的子会话）：不再设 paused，照样记交接。
+	// 真实环境里桌面版占着它的写入，设 paused 会报错、交接整个失败；这里看状态没被改写。
+	call, stop, err = codexAppServer(30 * time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := call("thread/start", map[string]any{"cwd": home}, &r); err != nil {
+		t.Fatal(err)
+	}
+	stuck := r.Thread.ID
+	if err := call("thread/goal/set", map[string]any{"threadId": stuck, "objective": "卡死的子会话", "origin": "user"}, nil); err == nil {
+		err = call("thread/goal/set", map[string]any{"threadId": stuck, "status": "blocked", "origin": "user"}, nil)
+	}
+	stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := mustRun(t, dir, "handoff", "A", "new-thread-4", "--thread", stuck); !strings.Contains(out, "不用暂停") || !strings.Contains(readFile(t, readme), "会话 "+stuck+" 前提已错，交给 new-thread-4") {
+		t.Errorf("blocked 的旧会话没直接记交接：%s", out)
+	}
+	call, stop, err = codexAppServer(30 * time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = call("thread/goal/get", map[string]string{"threadId": stuck}, &g)
+	stop()
+	if err != nil || g.Goal.Status != "blocked" {
+		t.Errorf("blocked 的 Goal 被改写：%v %+v", err, g)
+	}
 
 	// 线程不存在、没给线程：报错，README 不动
 	before = readFile(t, readme)

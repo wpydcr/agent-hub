@@ -21,6 +21,7 @@ type codexRecord struct {
 	} `json:"metadata"`
 	Payload struct {
 		Type, Role, Author, Recipient, Name, Phase string
+		Arguments, Input                           string // 工具调用的参数：function_call 用 arguments，custom_tool_call 用 input
 		TurnID                                     string `json:"turn_id"`
 		LastAgentMessage                           string `json:"last_agent_message"`
 		Error                                      json.RawMessage
@@ -231,6 +232,42 @@ func (e codexRecord) relaySource() string {
 		return strings.TrimSpace(id)
 	}
 	return "来源不明"
+}
+
+// 子会话第一次报出 msg 这条错以前最后 3 次工具调用。此后每轮都是同一报错，协调会话只读最后几轮看不到起因
+// （12-15 那台电脑读了 2 轮，把会话自己用工具读进录音判成请求里带了音频参数，监控报）。
+func callsBeforeError(sid, msg string) []string {
+	files := codexRollouts(sid)
+	sort.Strings(files)
+	var calls []string
+	for _, file := range files {
+		f, err := os.Open(file)
+		if err != nil {
+			continue
+		}
+		r := bufio.NewReaderSize(f, 1<<20)
+		for {
+			line, err := r.ReadBytes('\n')
+			var e codexRecord
+			var fail struct{ Message string }
+			if json.Unmarshal(line, &e) == nil {
+				p := e.Payload
+				switch {
+				case e.Type == "response_item" && (p.Type == "function_call" || p.Type == "custom_tool_call"):
+					calls = append(calls[max(0, len(calls)-2):], p.Name+" "+cut(strings.Join(strings.Fields(p.Arguments+p.Input), " "), 300)) // 截 300 字：自定，无出处
+				case e.Type == "event_msg" && p.Type == "task_complete" && json.Unmarshal(p.Error, &fail) == nil &&
+					cut(strings.Join(strings.Fields(fail.Message), " "), 300) == msg:
+					f.Close()
+					return calls
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		f.Close()
+	}
+	return nil
 }
 
 // 子会话的第一条任务（人打的字或主会话转来的 <input>），给协调清单认子会话用。

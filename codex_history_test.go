@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -238,10 +239,17 @@ func TestChildErrorStop(t *testing.T) {
 		t.Fatalf("子会话没报错也拦：%s", got)
 	}
 	const failed = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t3","last_agent_message":null,"error":{"message":"Audio input is not supported by this model."}}}`
+	// 起因是第一次报错前的工具调用；之后的调用和重复的报错不算（只看最后一次报错前 → 红）
+	call := func(name, args string) string {
+		return `{"type":"response_item","payload":{"type":"function_call","name":"` + name + `","arguments":` + strconv.Quote(args) + `}}` + "\n"
+	}
 	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
-	f.WriteString(failed + "\n")
+	f.WriteString(call("shell", `{"cmd":"ls"}`) + call("video_view", `{"path":"a.wav","modalities":["audio"]}`) + failed + "\n" + call("read_file", `{"path":"b.txt"}`) + failed + "\n")
 	f.Close()
 	got := childErrorStop(csParent)
+	if !strings.Contains(got, "video_view") || !strings.Contains(got, "modalities") || strings.Contains(got, "read_file") {
+		t.Errorf("没列出第一次报错前的工具调用：%q", got)
+	}
 	if !strings.Contains(got, csChild) || !strings.Contains(got, "Audio input is not supported") || !strings.Contains(got, "告诉用户") || !strings.Contains(got, "lessons.md") || !strings.Contains(got, "已经为它开过接手会话的，不再开") {
 		t.Errorf("报错结束的子会话没拦：%q", got)
 	}

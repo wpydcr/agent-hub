@@ -511,8 +511,10 @@ var codexPause = func(thread string, out io.Writer) error {
 		return nil
 	}
 	fmt.Fprintf(out, "要暂停的 Goal（会话 %s）：\n状态：%s\n%s\n", thread, g.Goal.Status, g.Goal.Objective)
-	if g.Goal.Status == "paused" {
-		fmt.Fprintln(out, "已是暂停。")
+	// 只有 active 还在跑。blocked 等已停的不用再暂停：协调会话替卡死的子会话交接时，桌面版占着旧会话的写入，
+	// 设 paused 报"already has an active writer"，交接整个失败（12-15 那台电脑两次，两个 Goal 都是 blocked，监控报）。
+	if g.Goal.Status != "active" {
+		fmt.Fprintf(out, "已停着（%s），不用暂停。\n", g.Goal.Status)
 		return nil
 	}
 	// 本会话正在运行时，桌面版占着它的写入，独立 app-server 设不了（真实报错"already has an active writer"，A21a5c 12-12）
@@ -862,6 +864,10 @@ func childErrorStop(sid string) string {
 		}
 		seen[key] = true
 		fmt.Fprintf(&b, "- %s：%s\n", r.Session, reply)
+		_, msg, _ := strings.Cut(reply, "：")
+		if calls := callsBeforeError(r.Session, msg); len(calls) > 0 {
+			fmt.Fprintf(&b, "  它第一次报这个错以前最后调用的工具（此后每轮都是同一报错，只读最后几轮看不到这些）：\n  · %s\n", strings.Join(calls, "\n  · "))
+		}
 	}
 	if b.Len() == 0 {
 		return ""
@@ -869,7 +875,7 @@ func childErrorStop(sid string) string {
 	data, _ := json.Marshal(seen)
 	writeFile(file, data)
 	return "[agent-hub 子会话报错] 你开的子会话这一轮报错结束、没有答复，它自己停不下也重开不了，只有你能处理：\n" + b.String() +
-		"结束这一轮以前：1. 在答复里告诉用户这个子会话报错停了，附报错原文。2. 用 read_thread 读它，查这个报错是怎么来的，把报错原文和起因追加到项目 .agent/lessons.md。" +
+		"结束这一轮以前：1. 在答复里告诉用户这个子会话报错停了，附报错原文。2. 用 read_thread 读它，从上面列的工具调用读起，查这个报错是怎么来的，把报错原文和起因追加到项目 .agent/lessons.md。" +
 		"3. 它连着几轮都是同一报错时，已经不能运行：按重开做法新开接手（独立会话有授权时用 create_thread，无授权时向用户报告），新会话第一条带上用户原话、节点路径、这条报错原文和起因，再运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id>。已经为它开过接手会话的，不再开，只运行这条 handoff 记下交接；查到的起因和接手会话第一条写的不一样时，用 send_message_to_thread 告诉接手会话。" +
 		"同一子会话的同一报错只拦这一次。"
 }
