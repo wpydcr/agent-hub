@@ -173,6 +173,9 @@ func TestCodexTimedReflection(t *testing.T) {
 	if !strings.Contains(nativeContext(result), "agent_hub_checker_mid") {
 		t.Fatal(result)
 	}
+	if !strings.Contains(nativeContext(result), "先直接答复用户，不调 wait_agent 或 sleep 等它") { // A21a5e
+		t.Fatal("反思没叫会话先答用户再等复查：", result)
+	}
 	if nativeContext(nativeHook(t, root, "PostToolUse", map[string]any{"transcript_path": transcript})) != "" {
 		t.Fatal("同一到期提醒重复触发")
 	}

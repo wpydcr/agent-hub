@@ -1380,6 +1380,7 @@ func codexReflection(root, sid, transcript string) string {
 	if file == "" || pending {
 		return ""
 	}
-	dispatch := "用 spawn_agent 新建 task_name 为 " + codexCheckName("agent_hub_checker_mid") + "、fork_turns 为 none 的独立子代理做中途复查，不用 followup_task 复用旧核查"
+	// 派出后先答用户：那台电脑一次复查 25 分钟到近 3 小时，会话能答了却 sleep、wait_agent 等它，用户的问题等了 2 小时（12-15 监控报，A21a5e）。
+	dispatch := "用 spawn_agent 新建 task_name 为 " + codexCheckName("agent_hub_checker_mid") + "、fork_turns 为 none 的独立子代理做中途复查，不用 followup_task 复用旧核查（派出后不等它：用户有还没答的问题时，先直接答复用户，不调 wait_agent 或 sleep 等它）"
 	return fmt.Sprintf(reflectFor(childSession(transcript) && !codexSuccessor(root, sid), false), reflectMins, dispatch, codexCheckerPrompt("中途复查", file))
 }
