@@ -301,8 +301,8 @@ type codexStopItem struct {
 	Arguments, Result    json.RawMessage
 	Type                 string
 	Kind                 string
-	AgentPath            string `json:"agent_path"`
-	AgentThread          string `json:"agent_thread_id"`
+	AgentPath            string  `json:"agent_path"`
+	AgentThread          string  `json:"agent_thread_id"`
 	ExitCode             *int    `json:"exit_code"`
 	Output               *string `json:"aggregated_output"`
 }
@@ -462,7 +462,7 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 	seen := reviewPaths{}
 	var work string
 	edited := false // 复核派出以后改过文件
-	children := readChildren(sid)
+	children := reportingThreads(sid)
 	fh, err := os.Open(transcript)
 	if err != nil {
 		return t, false
@@ -791,7 +791,7 @@ func reviewInputs(inputs []int, start, ledger int, all map[int]bool, pending map
 
 var (
 	listRE = regexp.MustCompile(`(?m)^[ \t]*(?:[-*][ \t]*)?第[ \t]*(\d+)[ \t]*行[ \t]*[：:][ \t]*(已做|未做|做不到|用户说不做|已被取代|待用户)[ \t]*[｜|]([^\n]*)`)
-	lineRE = regexp.MustCompile(`^第\s*(\d+)\s*行`)
+	lineRE = regexp.MustCompile(`^第([\d、\s]+)行`)
 )
 
 // 一行标法哪里不合格。未做、待用户不在这里判。
@@ -804,12 +804,16 @@ func markGap(m []string, all map[int]bool) string {
 			return "第 " + m[1] + " 行" + m[2] + "但缺证据"
 		}
 	case "用户说不做", "已被取代":
-		ref, later := lineRE.FindStringSubmatch(evidence), 0
-		if ref != nil {
-			later, _ = strconv.Atoi(ref[1])
+		gap := "第 " + m[1] + " 行标" + m[2] + "，须引这条要求之后用户本人的输入行"
+		ref := lineRE.FindStringSubmatch(evidence)
+		if ref == nil {
+			return gap
 		}
-		if later <= n || !all[later] {
-			return "第 " + m[1] + " 行标" + m[2] + "，须引这条要求之后用户本人的输入行"
+		for part := range strings.SplitSeq(ref[1], "、") {
+			later, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil || later <= n || !all[later] {
+				return gap
+			}
 		}
 	}
 	return ""

@@ -685,6 +685,21 @@ func hasChild(rs []childRecord, sid string) bool {
 	return slices.ContainsFunc(rs, func(r childRecord) bool { return r.Session == sid })
 }
 
+// 各级子会话都向顶层汇报。只沿下级登记走，不能把上级的委派或别路的要求当成汇报。
+func reportingThreads(sid string) map[string]bool {
+	seen := make(map[string]bool)
+	queue := []string{sid}
+	for i := 0; i < len(queue); i++ {
+		for _, r := range readChildren(queue[i]) {
+			if r.Session != sid && !seen[r.Session] && sessRE.MatchString(r.Session) {
+				seen[r.Session] = true
+				queue = append(queue, r.Session)
+			}
+		}
+	}
+	return seen
+}
+
 // 现在登记着 child 的协调会话（重开后随 handoff 转到新会话）；没有返回空。
 func coordinatorOf(child string) string {
 	files, _ := filepath.Glob(childrenFile("*"))
@@ -974,13 +989,16 @@ func sendReminder(sid, tool string, input json.RawMessage) string {
 }
 
 func coordinatorContext(sid string) string {
-	id := mainThread(sid)
+	return coordinatorRole(sid, mainThread(sid), false)
+}
+
+func coordinatorRole(sid, id string, opened bool) string {
 	if id == "" {
 		return ""
 	}
 	link := mainLink(id)
 	if id == sid {
-		return "[agent-hub 主协调] 你是用户的统一入口 " + link + "。首次接手给出此链接，用 set_thread_title 在原题前加项目和“主协调”。\n" + coordinatorDuty + timerNotice(sid, false)
+		return "[agent-hub 主协调] 你是用户的统一入口 " + link + "。首次接手给出此链接，用 set_thread_title 在原题前加项目和“主协调”。\n" + coordinatorDuty + timerNotice(sid, opened)
 	}
 	if successorOf(sid) != "" {
 		chain := successorChain(sid)
@@ -990,8 +1008,8 @@ func coordinatorContext(sid string) string {
 		return "[agent-hub 已交接] 保留本会话供回溯。不要恢复已交出的任务。把现任入口原样给用户 " + link + "。\n"
 	}
 	text := "[agent-hub 子会话] 答复中原样附上 " + link + "。结果写回节点。按目标定汇报计划，到点、受阻、做完时用 send_message_to_thread 主动向主会话报进度、偏差和补救。没有用户许可的原话，改写进节点。不让用户传话。\n"
-	if len(readChildren(sid)) > 0 {
-		text += supervision + timerNotice(sid, false)
+	if opened || len(readChildren(sid)) > 0 {
+		text += supervision + timerNotice(sid, opened)
 	}
 	return text
 }
@@ -1361,12 +1379,25 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 
 // 有新登记、用户直接改口、子会话停下时，协调者下次使用工具就能看见。
 // 只去重提示。这个签名不表示接手成功，也不控制 Stop。
-func coordinationUpdate(sid string) string {
+func coordinationUpdate(sid, parent string, opened bool) string {
 	kids := childFeedback(sid, feedbackChanges)
-	if kids == "" || strings.HasPrefix(kids, childChanged) { // 岗位在第一次、会话开始和用户发话时已送
-		return kids
+	first := kids != "" && !strings.HasPrefix(kids, childChanged)
+	// 无人打字时，按实际发出的顶层入口去重。交接后直属上级可能没换。
+	if parent != "" {
+		id := mainThread(sid)
+		told := filepath.Join(hubHome(), "sessions", sid+".main")
+		old, _ := os.ReadFile(told)
+		if id != "" && (first || id != string(old)) {
+			writeFile(told, []byte(id))
+			return coordinatorRole(sid, id, opened) + kids
+		}
+	} else if first {
+		return coordinatorRole(sid, mainThread(sid), opened) + kids
 	}
-	return coordinatorContext(sid) + kids
+	if opened {
+		kids += timerNotice(sid, true)
+	}
+	return kids
 }
 
 // 程序自己的状态（~/.agent-hub/sessions/<协调它的会话>.restart.json），不写进人读的文件。
@@ -1578,9 +1609,9 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	main := ""
+	parent := ""
 	if event == "Stop" || event == "PostToolUse" {
-		main = codexRegisterChild(raw, cwd)
+		parent = codexRegisterChild(raw, cwd)
 	}
 	var input struct {
 		SessionID  string          `json:"session_id"`
@@ -1712,21 +1743,12 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		}
 		// 重开提醒不看本会话关联的项目和进行中节点：记录里带着节点所在的项目根（A21a5c1）
 		sent := sendReminder(input.SessionID, input.ToolName, input.ToolInput) // 要在清单更新以前：它看上一次记下的停没停
-		update := coordinationUpdate(input.SessionID)
-		// 没人打字的子会话启动时还没登记，只有这里能告诉它主会话是谁、要主动汇报。换了主会话再说一次。
-		told := filepath.Join(hubHome(), "sessions", input.SessionID+".main")
-		if main != "" {
-			main = mainThread(input.SessionID)
-		}
-		if old, _ := os.ReadFile(told); main != "" && string(old) != main {
-			writeFile(told, []byte(main))
-			if duty := coordinatorContext(input.SessionID); !strings.Contains(update, duty) {
-				update = duty + update
+		opened := strings.HasSuffix(input.ToolName, "create_thread")
+		update := coordinationUpdate(input.SessionID, parent, opened)
+		if !opened {
+			if n := timerOnce(input.SessionID, event); strings.Contains(n, "automation_update") && !strings.Contains(update, n) {
+				update += n // 只送要建的；该删的等结束一轮再说。第一次送岗位时已带着
 			}
-		} else if strings.HasSuffix(input.ToolName, "create_thread") { // 新会话还没登记，主会话可能派完就结束
-			update += timerNotice(input.SessionID, true)
-		} else if n := timerOnce(input.SessionID, event); strings.Contains(n, "automation_update") && !strings.Contains(update, n) {
-			update += n // 只送要建的；该删的等结束一轮再说。第一次送岗位时已带着
 		}
 		return context(restartNotice(input.SessionID) + sent + update + s)
 	default:

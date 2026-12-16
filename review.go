@@ -130,7 +130,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 	if err != nil {
 		return fail(err)
 	}
-	children := readChildren(sid)
+	children := reportingThreads(sid)
 	defer f.Close()
 	stat, err := f.Stat()
 	if err != nil {

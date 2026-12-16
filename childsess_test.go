@@ -496,7 +496,7 @@ func TestStopFeedbackPerTurn(t *testing.T) {
 	start := make(chan struct{})
 	results := make(chan string, n)
 	for range n {
-		go func() { <-start; results <- coordinationUpdate(csParent) }()
+		go func() { <-start; results <- coordinationUpdate(csParent, "", false) }()
 	}
 	close(start)
 	var count int
@@ -915,6 +915,9 @@ func TestFollowUpIsNotRequest(t *testing.T) {
 		opens           bool
 	}{
 		{"子会话汇报", relay(csChild, "第三章写完，晚十分钟"), "晚十分钟", false},
+		{"下级报告进展", relay(csChild2, "第三章已审校"), "第三章已审校", false},
+		{"下级网页进展", relay(csChild2, "首页已排版"), "首页已排版", false},
+		{"独立报告要求", relay(csLate, "补上第四章"), "补上第四章", true},
 		{"兜底提醒", beat(timerMark + "核各路有没有跑偏"), "核各路有没有跑偏", false},
 		{"别的会话的要求", relay(csLate, "改成三栏"), "改成三栏", true},
 		{"别的定时任务", beat("每天核对订单"), "每天核对订单", true},
@@ -923,6 +926,7 @@ func TestFollowUpIsNotRequest(t *testing.T) {
 		csHome(t)
 		os.MkdirAll(filepath.Dir(childrenFile(csParent)), 0o777)
 		writeFile(childrenFile(csParent), []byte(jsonBody([]childRecord{{Session: csChild}})))
+		writeFile(childrenFile(csChild), []byte(jsonBody([]childRecord{{Session: csChild2}})))
 		_, _, must, _, err := reviewScan("codex", tr, csParent)
 		if err != nil || slices.Contains(must, 4) != tc.opens || !tc.opens && !slices.Contains(must, 2) {
 			t.Errorf("%s：清单 %v %v", tc.name, must, err)
@@ -933,5 +937,34 @@ func TestFollowUpIsNotRequest(t *testing.T) {
 		if got := codexDigest(tr, csParent); strings.Contains(got, tc.text) != tc.opens || !strings.Contains(got, "改成两栏") {
 			t.Errorf("%s：中途复查摘要 %s", tc.name, got)
 		}
+	}
+}
+
+func TestNestedCoordinatorHandoff(t *testing.T) {
+	csHome(t)
+	realPause := codexPause
+	codexPause = func(string, io.Writer) error { return nil }
+	defer func() { codexPause = realPause }()
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	mustRun(t, dir, "new", "-", "分支")
+	csRollout(t, csTop, false, "")
+	parent := csRollout(t, csParent, true, csTop)
+	leaf := csRollout(t, csChild, true, csParent)
+	var out bytes.Buffer
+	raw := jsonBody(map[string]string{"cwd": dir, "session_id": csParent, "transcript_path": parent, "tool_name": "mcp__codex_app__create_thread"})
+	if err := codexHook("PostToolUse", strings.NewReader(raw), dir, &out); err != nil || !strings.Contains(out.String(), mainLink(csTop)) || strings.Count(out.String(), "automation_update") != 1 {
+		t.Errorf("首次工具应同时收到主会话入口和一次定时提醒：%s %v", out.String(), err)
+	}
+	if got := csHook(t, "PostToolUse", csChild, leaf, dir); !strings.Contains(got, mainLink(csTop)) {
+		t.Fatalf("第一次汇报入口有误：%s", got)
+	}
+	csRollout(t, csNewTop, true, csTop)
+	mustRun(t, dir, "handoff", "A", csNewTop, "--thread", csTop)
+	if got := csHook(t, "PostToolUse", csChild, leaf, dir); !strings.Contains(got, mainLink(csNewTop)) || strings.Contains(got, mainLink(csTop)) {
+		t.Errorf("直接上级没变，主会话已交接，汇报入口没更新：%s", got)
+	}
+	if got := csHook(t, "PostToolUse", csChild, leaf, dir); strings.Contains(got, mainLink(csNewTop)) {
+		t.Errorf("入口没变又提示：%s", got)
 	}
 }
