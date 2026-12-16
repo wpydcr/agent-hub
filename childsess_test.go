@@ -385,3 +385,40 @@ func TestChildReflectText(t *testing.T) {
 		}
 	}
 }
+
+// A20e3：停了的子会话写"已停 N 分钟"并要求判达标；在跑的不写。去掉 childFeedback 的 stopped → 红。
+// 判定要求只随刚停下的那一次提示发，不进复查读的清单，也不重发。
+func TestStoppedChildMarked(t *testing.T) {
+	csHome(t)
+	before := now
+	defer func() { now = before }()
+	now = func() time.Time { return time.Date(2026, 12, 15, 21, 18, 0, 0, time.UTC) }
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	csRollout(t, csParent, false, "")
+	tr := csRollout(t, csChild, true, csParent)
+	csHook(t, "Stop", csChild, tr, dir)
+	b, _ := json.Marshal(hookSeen{Time: time.Date(2026, 12, 15, 20, 16, 0, 0, time.UTC)})
+	writeFile(hookSeenFile(csChild, "Stop"), b)
+	const duty = "写完就派人接着做"
+	trP := codexRollouts(csParent)[0]
+	csHook(t, "PostToolUse", csParent, trP, dir)
+	if p := childrenText(csParent); !strings.Contains(p, "仍待回复") || strings.Contains(p, "已停") || strings.Contains(p, duty) {
+		t.Errorf("在跑的子会话写成已停：%s", p)
+	}
+	f, err := os.OpenFile(tr, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(`{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"t1"}}` + "\n")
+	f.Close()
+	if p := childrenText(csParent); !strings.Contains(p, "，已停 62 分钟，被中断") || strings.Contains(p, duty) {
+		t.Errorf("复查读的清单没写停了多久，或带了派人的要求：%s", p)
+	}
+	if p := csHook(t, "PostToolUse", csParent, trP, dir); !strings.Contains(p, "，已停 62 分钟") || !strings.Contains(p, duty) {
+		t.Errorf("子会话刚停下，没要求判达标：%s", p)
+	}
+	if p := csHook(t, "UserPromptSubmit", csParent, trP, dir); !strings.Contains(p, "，已停 62 分钟") || strings.Contains(p, duty) {
+		t.Errorf("早就停下的子会话又要求判达标：%s", p)
+	}
+}

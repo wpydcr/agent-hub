@@ -71,7 +71,7 @@ func TestLatestChildReply(t *testing.T) {
 	check(path, draft, "仍待回复")
 	check(path, draft+"\n"+answer, "仍待回复")
 	check(path, draft+"\n"+answer+"\n"+tail, want)
-	check(path, finished+"\n"+abort, "仍待回复")
+	check(path, finished+"\n"+abort, "被中断，这一轮没有答复")
 	// 报错只反馈类别。原文可能带工具参数。
 	const failed = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t3","last_agent_message":null,"error":{"message":"Audio input is not supported by this model.","codex_error_info":"invalid_request"}}}`
 	check(path, finished+"\n"+start+"\n"+failed, "报错结束，这一轮没有答复：模型不支持音频输入")

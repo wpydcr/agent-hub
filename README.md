@@ -105,7 +105,7 @@ The final review still runs. It includes excerpts and log line numbers for check
 
 Each host manages Ponytail separately. Updates can lag upstream commits.
 
-- In Claude Code, [enable auto-update](https://code.claude.com/docs/en/plugins/install#keep-plugins-updated) for the agent-hub marketplace in `/plugin`. To update manually, run `claude plugin update agent-hub@agent-hub` and `claude plugin update ponytail@agent-hub`. Run `/reload-plugins` or start a new session. Claude Code can reuse cached files until the author changes the plugin version.
+- In Claude Code, [enable auto-update](https://code.claude.com/docs/en/plugins/install#keep-plugins-updated) for the agent-hub marketplace in `/plugin`. To update manually, run `claude plugin update agent-hub@agent-hub` and `claude plugin update ponytail@agent-hub`. If you installed Ponytail from another marketplace, use its original plugin ID. Run `/reload-plugins` or start a new session. Claude Code can reuse cached files until the author changes the plugin version.
 - In Codex, run `codex plugin marketplace upgrade agent-hub`. If you're upgrading from a release without Ponytail or only Ponytail changed, run `codex plugin add ponytail@agent-hub`, then open a new thread. If you installed Ponytail from another marketplace, use its original plugin ID.
 
 The agent-hub hook commands in `~/.codex/hooks.json` stay trusted across updates and reinstalls. Codex may ask you to trust Ponytail's own hooks again.

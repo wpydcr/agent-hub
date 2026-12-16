@@ -936,12 +936,11 @@ func childFeedback(sid string, mode feedbackMode) string {
 	var previous map[string]string
 	if mode != feedbackSnapshot {
 		before, _ = os.ReadFile(file)
-		if mode == feedbackChanges {
-			json.Unmarshal(before, &previous) // 旧版整组签名无法分路，首次重新提示。
-		}
+		json.Unmarshal(before, &previous) // 旧版整组签名无法分路，首次重新提示。
 	}
 	current := make(map[string]string)
 	var b strings.Builder
+	stopped := false // 有上次提示以后才停下的子会话
 	tasks := make(map[string]string)
 	var all []string
 	for _, r := range readChildren(sid) {
@@ -959,7 +958,7 @@ func childFeedback(sid string, mode feedbackMode) string {
 		// Stop 先于 task_complete，不能用它的时间代替答复变化。普通工具活动也不重发。
 		if mode != feedbackSnapshot {
 			current[r.Session] = hashOf([]byte(fmt.Sprintln(r.Root, user, reply)))
-			if current[r.Session] == previous[r.Session] {
+			if mode == feedbackChanges && current[r.Session] == previous[r.Session] {
 				continue
 			}
 		}
@@ -987,6 +986,14 @@ func childFeedback(sid string, mode feedbackMode) string {
 		if r.Root != "" {
 			fmt.Fprintf(&b, "，项目 %s", r.Root)
 		}
+		// 只写最近活动时刻，看不出它已经停了：那台电脑一个子会话没达标就结束，协调会话把它移出轮询，近 7 小时没人接着做（12-16 监控报，A20e3）。
+		if reply != "" && reply != "仍待回复" {
+			stopped = stopped || mode != feedbackSnapshot && current[r.Session] != previous[r.Session]
+			b.WriteString("，已停")
+			if !last.IsZero() {
+				fmt.Fprintf(&b, " %d 分钟", int(now().Sub(last).Minutes()))
+			}
+		}
 		if reply != "" {
 			fmt.Fprintf(&b, "，%s", reply)
 		}
@@ -999,6 +1006,9 @@ func childFeedback(sid string, mode feedbackMode) string {
 	}
 	if b.Len() == 0 {
 		return ""
+	}
+	if stopped { // 复查和停下复核只读清单，不给这个动作；早就停下的不重发。
+		b.WriteString("刚停下的子会话没有人在做了。现在给每个写一行：会话｜用户要的（引原话）｜实测结果｜达标、未达标或待用户。未达标的，写完就派人接着做，不要只把它移出轮询。被中断或等答复的，先用 read_thread 看是不是用户叫停的。\n")
 	}
 	if mode == feedbackChanges && len(previous) > 0 {
 		return "[agent-hub 协调] 以下只列有变化的子会话。跟进未完项，核对用户直接打字的内容后再分工。\n" + b.String()

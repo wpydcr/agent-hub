@@ -105,8 +105,10 @@ func latestChildReply(sid string) string {
 		p := &e.Payload
 		if e.Type == "event_msg" {
 			switch p.Type {
-			case "task_started", "turn_aborted":
+			case "task_started":
 				return "仍待回复"
+			case "turn_aborted": // 写"仍待回复"会读成还在做（A20e3）
+				return "被中断，这一轮没有答复"
 			case "task_complete":
 				if kind := e.childErrorKind(); completed == "" && kind != "" {
 					return "报错结束，这一轮没有答复：" + kind
