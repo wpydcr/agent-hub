@@ -126,6 +126,24 @@ func successorScenario(t *testing.T, withFile bool) {
 	}
 }
 
+func TestReplacedChildHasOwnEntry(t *testing.T) {
+	csHome(t)
+	if err := editList(childrenFile(csParent), func([]childRecord) []childRecord {
+		return []childRecord{{Session: csChild2}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for old, next := range map[string]string{csChild: csLate, csLate: csChild2} {
+		if err := writeFile(successorFile(old), []byte(next)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := coordinatorContext(csChild)
+	if !strings.Contains(got, "thread://"+csChild2+"?hostId=local") || !strings.Contains(got, mainLink(csParent)) || strings.Contains(got, csLate) {
+		t.Fatalf("旧子会话应给出最终执行者和主会话两个入口：%s", got)
+	}
+}
+
 func TestMainContactAfterHandoff(t *testing.T) {
 	csHome(t)
 	pause := codexPause

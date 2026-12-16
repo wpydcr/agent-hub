@@ -309,6 +309,40 @@ var codexGoal = func(thread string) string {
 	return "状态：" + r.Goal.Status + "\n\n" + r.Goal.Objective
 }
 
+// 只延续已登记的主会话入口。用户主动分过组的接任者不移动。
+// 只查未归档的双方。旧宿主缺少分组接口时，不影响任务交接。
+func inheritMainSection(old, next string) error {
+	call, stop, err := codexAppServer(3 * time.Second)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	var list struct {
+		Data []struct {
+			ID      string
+			Section *struct{ ID string }
+		}
+	}
+	params := map[string]any{"includedThreadIds": []string{old, next}, "archived": false, "useStateDbOnly": true}
+	if err := call("thread/list", params, &list); err != nil {
+		return err
+	}
+	var section string
+	var ungrouped bool
+	for _, t := range list.Data {
+		if t.ID == old && t.Section != nil {
+			section = t.Section.ID
+		}
+		if t.ID == next && t.Section == nil {
+			ungrouped = true
+		}
+	}
+	if section == "" || !ungrouped {
+		return nil
+	}
+	return call("thread/section/move", map[string]string{"threadId": next, "sectionId": section, "beforeThreadId": old}, nil)
+}
+
 // handoff（A21a5c）：会话前提已错、新会话已接手时，暂停旧会话的原生 Goal，在节点"## 处理流程"记交接，开它的会话按节点找到新会话。
 // 别的会话的 Goal 由程序从会话外设 paused（续跑指令不让会话自己暂停）。本会话正在运行，桌面版占着写入，程序设不了：
 // 要它先用原生 update_goal 暂停（codexPause）；没有用户消息时它照不照做没样本，不照做时这里报错、看得见。
@@ -376,6 +410,7 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "已在 %s 记下交接。\n", filepath.Join(nodesDir(root), name, "README.md"))
+	wasMain := next != "-" && mainThread(thread) == thread
 	// 旧会话协调的子会话随交接转给新会话（A20e）
 	if moved := readChildren(thread); next != "-" && len(moved) > 0 {
 		err := editList(childrenFile(next), func(rs []childRecord) []childRecord {
@@ -464,6 +499,11 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 		fmt.Fprintf(out, "已登记接任会话 %s，待它在项目 %s 更新节点 %s 后确认接手。\n", next, root, node)
 	}
 	if err == nil && next != "-" {
+		if wasMain && mainThread(next) == next {
+			if e := inheritMainSection(thread, next); e != nil {
+				fmt.Fprintln(out, "侧边栏分组未能同步。请核对接任主会话的入口。交接记录已保存。", e)
+			}
+		}
 		fmt.Fprintf(out, "agent-hub handoff: %s -> %s\n", thread, next)
 	}
 	return err
@@ -719,6 +759,10 @@ func coordinatorContext(sid string) string {
 		return "[agent-hub 主协调] 你是用户的统一入口 " + link + "。首次接手时在答复中给出此链接。宿主允许时用 set_thread_title 在原题前标明项目和“主协调”，保留原题。\n"
 	}
 	if successorOf("", sid) != "" {
+		chain := successorChain("", sid)
+		if next := chain[len(chain)-1]; next != id && next != sid && !codexArchived(next) {
+			link = "[打开接任会话](thread://" + next + "?hostId=local) · " + link
+		}
 		return "[agent-hub 已交接] 保留本会话供回溯。不要恢复已交出的任务。把现任入口原样给用户 " + link + "。\n"
 	}
 	return "[agent-hub 子会话] 在给用户的答复中原样附上 " + link + "。把结果和阻塞写回节点，由主会话跟进，不让用户传话。\n" + childWaitGuide

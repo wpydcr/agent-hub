@@ -332,6 +332,55 @@ func TestCodexGoalForDigest(t *testing.T) {
 	}
 }
 
+func TestHandoffSidebar(t *testing.T) {
+	if _, err := exec.LookPath("codex"); err != nil {
+		t.Skip("PATH 上没有 codex")
+	}
+	home := csHome(t)
+	for _, key := range []string{"APPDATA", "LOCALAPPDATA"} {
+		t.Setenv(key, filepath.Join(home, key))
+	}
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	mustRun(t, dir, "new", "-", "侧边栏")
+	connect := func() (func(string, any, any), func()) {
+		call, stop, err := codexAppServer(30 * time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func(method string, params, result any) {
+			if err := call(method, params, result); err != nil {
+				t.Fatal(err)
+			}
+		}, stop
+	}
+	run, stop := connect()
+	var group struct{ Section struct{ ID string } }
+	run("threadSection/create", map[string]string{"name": "协调"}, &group)
+	start := func() string {
+		var r struct{ Thread struct{ ID string } }
+		run("thread/start", map[string]string{"cwd": dir}, &r)
+		run("thread/goal/set", map[string]string{"threadId": r.Thread.ID, "objective": "交接", "origin": "user"}, nil)
+		return r.Thread.ID
+	}
+	old, next := start(), start()
+	if err := editList(childrenFile(old), func([]childRecord) []childRecord {
+		return []childRecord{{Session: csChild, Root: dir}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run("thread/section/move", map[string]string{"threadId": old, "sectionId": group.Section.ID}, nil)
+	stop()
+	mustRun(t, dir, "handoff", "A", next, "--thread", old)
+	run, stop = connect()
+	defer stop()
+	var list struct{ Data []struct{ ID string } }
+	run("thread/list", map[string]any{"sectionId": group.Section.ID, "archived": false}, &list)
+	if len(list.Data) != 2 || list.Data[0].ID != next || list.Data[1].ID != old {
+		t.Fatalf("接任者没有排在原分组的旧会话前面：%v", list.Data)
+	}
+}
+
 // A21a5c：前提已错的会话交给新会话时，handoff 暂停旧会话的 Goal，在节点处理流程记交接。真实 app-server、隔离 CODEX_HOME。
 func TestHandoff(t *testing.T) {
 	if _, err := exec.LookPath("codex"); err != nil {
