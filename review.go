@@ -148,6 +148,13 @@ func reviewScan(tool, transcript, sid string) (string, string, string, []int, ma
 			ledger = slices.Max(slices.Collect(maps.Keys(known)))
 		}
 	}
+	// Codex 桌面已弹给用户、没有答复封套的提问（A21b12f）。不随新输入清空。
+	type openAsk struct {
+		id    string
+		line  int
+		title string
+	}
+	var asks []openAsk
 	relaySeen := map[string]bool{} // 同一句每次投递都被抓，只在首次列（A21b5g2）
 	writeSource := func(lastLine int) {
 		if src == 0 {
@@ -200,6 +207,11 @@ func reviewScan(tool, transcript, sid string) (string, string, string, []int, ma
 						} else if open != "" {
 							direct = true
 							open = c.userTextRaw()
+							for _, a := range codexAnswers(open) {
+								if strings.TrimSpace(a.Answer) != "" {
+									asks = slices.DeleteFunc(asks, func(q openAsk) bool { return q.id == fmt.Sprint(a.CallID, a.Index) })
+								}
+							}
 						}
 					} else if e.Payload.Type == "function_call_output" {
 						// 主会话用 create_thread、send_message_to_thread 转来的消息（A20e）：只收这类转话的子会话原先找不到起点。
@@ -222,6 +234,21 @@ func reviewScan(tool, transcript, sid string) (string, string, string, []int, ma
 								}
 								open += fmt.Sprintf("\n\n平台投递时从发送方会话 %s 抓取的用户原话，不晚于 %s 说的（不是本线程里人打的字；投递之后的指令和变更可能缺失）", from, c.Timestamp) + list
 							}
+						}
+					}
+				} else if tool == "codex" && e.Type == "event_msg" && e.Payload.Type == "item_completed" {
+					var shown struct {
+						Payload struct {
+							Item struct {
+								Type, ID, Delivery string
+								Questions          []struct{ Title string }
+							}
+						}
+					}
+					json.Unmarshal(line, &shown)
+					if item := shown.Payload.Item; item.Type == "AgentMessage" && item.Delivery == "async" {
+						for i, q := range item.Questions {
+							asks = append(asks, openAsk{fmt.Sprint(item.ID, i), n, strings.Join(strings.Fields(q.Title), " ")})
 						}
 					}
 				} else if tool == "claude" && e.Type == "user" {
@@ -330,8 +357,31 @@ func reviewScan(tool, transcript, sid string) (string, string, string, []int, ma
 	if last != "" {
 		last += "上次标了未做、这次改标已做的，写出上次以后的哪条新证据补上了它说缺的东西，或上次哪处事实看错了；两样都没有，仍标未做。\n\n"
 	}
-	list := "## 停下复核清单要逐条交代的输入\n\n第 " + strings.ReplaceAll(strings.Trim(fmt.Sprint(must), "[]"), " ", "、") + " 行（原文见来源索引）。\n\n" + carried + last + listFormat
+	// 提问原来只埋在长记录里，复核没看到，把要用户放行才能测的要求标成已做（A21b12f）。
+	// 只说没有封套，不说用户没答：用户常另外打字答。
+	open := ""
+	for _, q := range asks {
+		var later []int
+		for _, n := range inputs {
+			if n > q.line && all[n] {
+				later = append(later, n)
+			}
+		}
+		said := "之后用户没说过话"
+		if len(later) > 0 {
+			said = "之后用户打的字在第 " + lineList(later) + " 行"
+		}
+		open += fmt.Sprintf("- 第 %d 行问：%s（%s）\n", q.line, q.title, said)
+	}
+	if open != "" {
+		open = "已弹给用户、没有提问框答复的提问：\n" + open + "先看提问之后用户打的字，答过的按那句核。没答、又确实要用户同意或提供才能做的，它管到的输入标待用户，缺口写\"第 N 行的提问未答\"；那条输入不在上面清单里（以前标过已做）的，也补写一行。代理自己能做的，标未做。不靠这个答复、结果已有证据做成的，照标已做。\n\n"
+	}
+	list := "## 停下复核清单要逐条交代的输入\n\n第 " + lineList(must) + " 行（原文见来源索引）。\n\n" + carried + last + open + listFormat
 	return boundary + list + checkIndex + fmt.Sprintf("最近输入之后的原生范围：第 %d–%d 行。以下保留助手可见原文、工具参数、结果及源行。完整原要求见来源索引。成败不按输出关键词推断；退出码只代表该命令，不能证明用户结果。\n\n## 最近输入之后的原生记录\n\n%s", start, end, &records) + latest, sourceIndex, stallText(must, pending, undone), must, all, nil
+}
+
+func lineList(lines []int) string {
+	return strings.ReplaceAll(strings.Trim(fmt.Sprint(lines), "[]"), " ", "、")
 }
 
 // Claude SubagentStart，只注册给 agent-hub:checker（hooks.json 的 matcher）。

@@ -1100,6 +1100,11 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 	if body, _, _, _, _, err := reviewScan("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、11 行") || !strings.Contains(body, "- 第 1 行上次标未做｜其余几轮没查\n") {
 		t.Errorf("误标已做后又标未做的行应留在清单：%v %.400s", err, body)
 	}
+	// 已销的行被补标待用户（它要的同意还没答），下一份清单要再列（A21b12f）。
+	os.WriteFile(tr, []byte(round(round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜验收记录")+later, "提问\n- 第 6 行：已做｜长测报告\n- 第 1 行：待用户｜第 2 行的提问未答")+later), 0600)
+	if body, _, _, _, _, err := reviewScan("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、11 行") {
+		t.Errorf("补标待用户的已销行应重新列出：%v %.400s", err, body)
+	}
 	// 用户连着说两句，第一句没等到复核，起点就移走了：第一句仍要列，交代过才离开（A21b12e）。转来的话不这样留。
 	for _, tc := range []struct{ input, want string }{{later, "第 6、7 行"}, {relay, "第 7 行"}} {
 		os.WriteFile(tr, []byte(round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜验收记录")+tc.input+later), 0600)

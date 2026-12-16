@@ -566,3 +566,54 @@ func TestWrappedCodexReview(t *testing.T) {
 		t.Fatalf("重复追问已完成项 %v %v", must, err)
 	}
 }
+
+// 已弹给用户、没有答复封套的提问列在复核清单旁（A21b12f）。封套可以同时答几次提问，一次提问也可以只答一半。
+func TestCodexOpenQuestions(t *testing.T) {
+	isolateReview(t)
+	ask := func(id string, titles ...string) string {
+		var qs []any
+		for _, title := range titles {
+			qs = append(qs, map[string]any{"title": title, "options": nil})
+		}
+		b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": map[string]any{"type": "AgentMessage", "id": id, "delivery": "async", "questions": qs}}})
+		return string(b) + "\n"
+	}
+	// 每项是 编号、序号、答复。
+	reply := func(answers ...[3]string) string {
+		var list []any
+		for _, a := range answers {
+			list = append(list, map[string]string{"questionItemId": `["request_user_input_async","` + a[0] + `",` + a[1] + `]`, "question": "问", "answer": a[2]})
+		}
+		b, _ := json.Marshal(list)
+		text, _ := json.Marshal("<send_user_message_question_reply>\n" + string(b) + "\n</send_user_message_question_reply>\n")
+		return strings.Replace(codexCorrection, `"没做完你为什么停下来？？？\n"`, string(text), 1) + "\n"
+	}
+	typed := codexCorrection + "\n"
+	const head = "没有提问框答复的提问"
+	for _, tc := range []struct {
+		name, rows string
+		want       []string
+		not        string
+	}{
+		{"没答", typed + ask("c1", "能放开\n防火墙吗？"), []string{"- 第 2 行问：能放开 防火墙吗？（之后用户没说过话）\n"}, ""},
+		{"后来打字，提问仍列", typed + ask("c1", "甲？") + typed + typed, []string{"- 第 2 行问：甲？（之后用户打的字在第 3、4 行）\n"}, ""},
+		{"已答", typed + ask("c1", "甲？") + reply([3]string{"c1", "0", "可以"}), nil, head},
+		{"空答复不算答", typed + ask("c1", "甲？") + reply([3]string{"c1", "0", " "}), []string{"第 2 行问：甲？"}, ""},
+		{"一个封套答两次", typed + ask("c1", "甲？") + ask("c2", "乙？") + reply([3]string{"c1", "0", "可以"}, [3]string{"c2", "0", "可以"}), nil, head},
+		{"一次两问只答一个", typed + ask("c1", "甲？", "乙？") + reply([3]string{"c1", "1", "可以"}), []string{"第 2 行问：甲？"}, "乙？（"},
+		{"只有调用、没弹出", typed + codexAsyncQuestion + "\n", nil, head},
+		{"同步的助手消息", typed + strings.Replace(ask("c1", "甲？"), `"async"`, `"sync"`, 1), nil, head},
+	} {
+		tr := codexTranscript(t, strings.TrimSuffix(tc.rows, "\n"))
+		body, _, err := reviewEvidence("codex", tr)
+		list, _, _ := strings.Cut(body, "交回时第一行仍写决定")
+		if err != nil || tc.not != "" && strings.Contains(list, tc.not) {
+			t.Errorf("%s：不该有 %q：%v %s", tc.name, tc.not, err, list)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(list, want) {
+				t.Errorf("%s：缺 %q：%s", tc.name, want, list)
+			}
+		}
+	}
+}

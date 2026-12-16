@@ -131,6 +131,29 @@ func confirmGoal(args []string, root string, out io.Writer) error {
 	return nil
 }
 
+type codexAnswer struct {
+	QuestionItemID           string `json:"questionItemId"`
+	CallID, Question, Answer string
+	Index                    int
+}
+
+// Codex 桌面的问答封套。一个封套可以同时答几次提问。格式不对时返回空。
+func codexAnswers(body string) (answers []codexAnswer) {
+	const start, end = "<send_user_message_question_reply>", "</send_user_message_question_reply>"
+	body = strings.TrimSpace(body)
+	if !strings.HasPrefix(body, start) || !strings.HasSuffix(body, end) || json.Unmarshal([]byte(strings.TrimSuffix(strings.TrimPrefix(body, start), end)), &answers) != nil {
+		return nil
+	}
+	for i := range answers {
+		name := ""
+		id := []any{&name, &answers[i].CallID, &answers[i].Index}
+		if json.Unmarshal([]byte(answers[i].QuestionItemID), &id) != nil || len(id) != 3 || name != "request_user_input_async" {
+			return nil
+		}
+	}
+	return answers
+}
+
 // 按已知平台结构取证。不用同意词表，不要求目标全文复述。
 func goalEvidence(tool string, question, reply []byte) (q, a string, err error) {
 	invalid := errors.New("来源无效：需要助手展示/提问记录，以及其后真实用户答复；原生提问框还须对应同一次提问")
@@ -164,23 +187,8 @@ func goalEvidence(tool string, question, reply []byte) (q, a string, err error) 
 			if json.Unmarshal([]byte(native.Payload.Arguments), &args) != nil {
 				return "", "", invalid
 			}
-			body := ar.userText()
-			const start, end = "<send_user_message_question_reply>", "</send_user_message_question_reply>"
-			if !strings.HasPrefix(body, start) || !strings.HasSuffix(body, end) {
-				return "", "", invalid
-			}
-			var answers []struct {
-				QuestionItemID   string `json:"questionItemId"`
-				Question, Answer string
-			}
-			if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(body, start), end))), &answers) != nil {
-				return "", "", invalid
-			}
-			for _, answer := range answers {
-				var id []json.RawMessage
-				var name, callID string
-				var index int
-				if json.Unmarshal([]byte(answer.QuestionItemID), &id) != nil || len(id) != 3 || json.Unmarshal(id[0], &name) != nil || json.Unmarshal(id[1], &callID) != nil || json.Unmarshal(id[2], &index) != nil || name != native.Payload.Name || callID != native.Payload.CallID || index < 0 || index >= len(args.Questions) || args.Questions[index].Title != answer.Question || strings.TrimSpace(answer.Question) == "" || strings.TrimSpace(answer.Answer) == "" {
+			for _, answer := range codexAnswers(ar.userText()) {
+				if answer.CallID != native.Payload.CallID || answer.Index < 0 || answer.Index >= len(args.Questions) || args.Questions[answer.Index].Title != answer.Question || strings.TrimSpace(answer.Question) == "" || strings.TrimSpace(answer.Answer) == "" {
 					return "", "", invalid
 				}
 				q += answer.Question + "\n"
