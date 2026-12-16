@@ -311,6 +311,15 @@ var codexGoal = func(thread string) string {
 
 // 只延续已登记的主会话入口。用户主动分过组的接任者不移动。
 // 只查未归档的双方。旧宿主缺少分组接口时，不影响任务交接。
+func syncMainSection(old, next string, out io.Writer) {
+	if successorOf("", old) != next || mainThread(next) != next {
+		return
+	}
+	if err := inheritMainSection(old, next); err != nil {
+		fmt.Fprintln(out, "侧边栏分组未能同步。请核对接任主会话的入口。交接记录已保存。", err)
+	}
+}
+
 func inheritMainSection(old, next string) error {
 	call, stop, err := codexAppServer(3 * time.Second)
 	if err != nil {
@@ -328,19 +337,29 @@ func inheritMainSection(old, next string) error {
 		return err
 	}
 	var section string
-	var ungrouped bool
+	var found, ungrouped bool
 	for _, t := range list.Data {
 		if t.ID == old && t.Section != nil {
 			section = t.Section.ID
 		}
-		if t.ID == next && t.Section == nil {
-			ungrouped = true
+		if t.ID == next {
+			found, ungrouped = true, t.Section == nil
 		}
 	}
-	if section == "" || !ungrouped {
+	if section == "" || !found {
 		return nil
 	}
-	return call("thread/section/move", map[string]string{"threadId": next, "sectionId": section, "beforeThreadId": old}, nil)
+	if ungrouped {
+		if err := call("thread/section/move", map[string]string{"threadId": next, "sectionId": section, "beforeThreadId": old}, nil); err != nil {
+			return err
+		}
+	}
+	// Codex 内置置顶区的固定 ID。不能按名字移除用户同名分组中的会话。
+	const pinned = "01984de2-8f74-7c91-a3b2-5c5e937cf318"
+	if section == pinned {
+		return call("thread/section/move", map[string]any{"threadId": old, "sectionId": nil}, nil)
+	}
+	return nil
 }
 
 // handoff（A21a5c）：会话前提已错、新会话已接手时，暂停旧会话的原生 Goal，在节点"## 处理流程"记交接，开它的会话按节点找到新会话。
@@ -479,10 +498,11 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 					r.Notified = false
 				}
 				r.Next = next
+				r.Main = r.Main || wasMain
 			}
 			return rs
 		}
-		r := restartRecord{Session: thread, Node: node, Root: root}
+		r := restartRecord{Session: thread, Node: node, Root: root, Main: wasMain}
 		if next != "-" {
 			r.Next = next
 		}
@@ -499,10 +519,8 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 		fmt.Fprintf(out, "已登记接任会话 %s，待它在项目 %s 更新节点 %s 后确认接手。\n", next, root, node)
 	}
 	if err == nil && next != "-" {
-		if wasMain && mainThread(next) == next {
-			if e := inheritMainSection(thread, next); e != nil {
-				fmt.Fprintln(out, "侧边栏分组未能同步。请核对接任主会话的入口。交接记录已保存。", e)
-			}
+		if confirmed && wasMain {
+			syncMainSection(thread, next, out)
 		}
 		fmt.Fprintf(out, "agent-hub handoff: %s -> %s\n", thread, next)
 	}
@@ -1149,6 +1167,7 @@ type restartRecord struct {
 	Next                string
 	Started             []string // 请求发出后、指定接任者前，在这个节点开工的线程。
 	Notified            bool
+	Main                bool `json:",omitempty"` // 登记时是主协调。迁移子会话后不能再从前任反查。
 }
 
 func (r restartRecord) matches(root, id string) bool {
@@ -1186,6 +1205,7 @@ func acknowledgeWork(root, id, thread string) error {
 			continue
 		}
 		var confirmErr error
+		var previousMain string
 		err := editRestart(sid, func(rs []restartRecord) []restartRecord {
 			for i := range rs {
 				r := &rs[i]
@@ -1195,6 +1215,9 @@ func acknowledgeWork(root, id, thread string) error {
 				if r.Next == thread {
 					if confirmErr = confirmSuccessor(r.Session, thread); confirmErr != nil {
 						return rs
+					}
+					if r.Main {
+						previousMain = r.Session
 					}
 				}
 				if r.Next == "" && !slices.Contains(r.Started, thread) {
@@ -1210,6 +1233,9 @@ func acknowledgeWork(root, id, thread string) error {
 		}
 		if err != nil {
 			return err
+		}
+		if previousMain != "" {
+			syncMainSection(previousMain, thread, os.Stderr)
 		}
 	}
 	return nil

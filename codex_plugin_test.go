@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -348,6 +349,8 @@ func TestHandoffSidebar(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		stop = sync.OnceFunc(stop)
+		t.Cleanup(stop)
 		return func(method string, params, result any) {
 			if err := call(method, params, result); err != nil {
 				t.Fatal(err)
@@ -363,7 +366,18 @@ func TestHandoffSidebar(t *testing.T) {
 		run("thread/goal/set", map[string]string{"threadId": r.Thread.ID, "objective": "交接", "origin": "user"}, nil)
 		return r.Thread.ID
 	}
-	old, next := start(), start()
+	old, next, last := start(), start(), start()
+	var sections struct{ Data []struct{ ID, Name string } }
+	run("threadSection/list", map[string]any{}, &sections)
+	var pin string
+	for _, section := range sections.Data {
+		if section.Name == "Pinned" {
+			pin = section.ID
+		}
+	}
+	if pin == "" {
+		t.Fatal("缺少原生置顶区")
+	}
 	if err := editList(childrenFile(old), func([]childRecord) []childRecord {
 		return []childRecord{{Session: csChild, Root: dir}}
 	}); err != nil {
@@ -372,12 +386,38 @@ func TestHandoffSidebar(t *testing.T) {
 	run("thread/section/move", map[string]string{"threadId": old, "sectionId": group.Section.ID}, nil)
 	stop()
 	mustRun(t, dir, "handoff", "A", next, "--thread", old)
+	t.Setenv("CODEX_THREAD_ID", next)
+	mustRun(t, dir, "set", "A", "--summary", "接手")
 	run, stop = connect()
-	defer stop()
 	var list struct{ Data []struct{ ID string } }
 	run("thread/list", map[string]any{"sectionId": group.Section.ID, "archived": false}, &list)
 	if len(list.Data) != 2 || list.Data[0].ID != next || list.Data[1].ID != old {
 		t.Fatalf("接任者没有排在原分组的旧会话前面：%v", list.Data)
+	}
+	run("thread/section/move", map[string]string{"threadId": next, "sectionId": pin}, nil)
+	stop()
+	checkPin := func(want string) {
+		t.Helper()
+		read, closeServer := connect()
+		defer closeServer()
+		var pins struct{ Data []struct{ ID string } }
+		read("thread/list", map[string]any{"sectionId": pin, "archived": false}, &pins)
+		if len(pins.Data) != 1 || pins.Data[0].ID != want {
+			t.Fatalf("置顶应只有 %s，实际 %v", want, pins.Data)
+		}
+	}
+	t.Setenv("CODEX_THREAD_ID", "")
+	mustRun(t, dir, "handoff", "A", last, "--thread", next)
+	checkPin(next)
+	t.Setenv("CODEX_THREAD_ID", last)
+	mustRun(t, dir, "set", "A", "--summary", "再次接手")
+	checkPin(last)
+	read, closeServer := connect()
+	defer closeServer()
+	var active struct{ Data []struct{ ID string } }
+	read("thread/list", map[string]any{"archived": false, "includedThreadIds": []string{old, next, last}}, &active)
+	if len(active.Data) != 3 {
+		t.Fatalf("交接后旧会话应仍可回查：%v", active.Data)
 	}
 }
 
