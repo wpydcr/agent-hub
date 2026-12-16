@@ -1337,7 +1337,7 @@ func TestStuckLedger(t *testing.T) {
 		t.Setenv("AGENT_HUB_HOME", t.TempDir())
 		f := filepath.Join(hubHome(), "sessions", csChild+".review.md")
 		os.MkdirAll(filepath.Dir(f), 0o777)
-		writeFile(f, []byte("## 清单\n\n"+got+"## 后面一节\n\n别的内容\n"))
+		writeFile(f, []byte(listFormat+got+"## 后面一节\n\n别的内容\n"))
 		if mid := lastStuck(csChild); !strings.Contains(mid, tc.want[0]) || strings.Contains(mid, "别的内容") {
 			t.Errorf("%s：中途复查没带这一节，或带了别的：%s", tc.name, mid)
 		}

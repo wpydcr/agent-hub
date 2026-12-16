@@ -795,25 +795,32 @@ func rememberSaid(sid, text string) {
 }
 
 // 用户在同一主会话名下别的会话（主会话、前任、其他子会话，含已归档的）说的话，按时间排。没有同组会话的为空。
-// 从最上层往下收成员，不逐个会话往上找：40 组、360 个会话时后者要 2 秒。
+// 交接登记可能早于接任者的首次登记。沿交接和委派双向查找，只读本组的留言。
 func groupSaid(sid string) string {
-	before := map[string][]string{} // 接任者 → 前任
+	links := map[string][]string{}
+	link := func(a, b string) {
+		if sessRE.MatchString(a) && sessRE.MatchString(b) {
+			links[a] = append(links[a], b)
+			links[b] = append(links[b], a)
+		}
+	}
 	files, _ := filepath.Glob(successorFile("*"))
 	for _, f := range files {
 		old := strings.TrimSuffix(filepath.Base(f), ".successor")
-		if next := successorOf("", old); next != "" {
-			before[next] = append(before[next], old)
+		link(old, successorOf("", old))
+	}
+	files, _ = filepath.Glob(childrenFile("*"))
+	for _, f := range files {
+		parent := strings.TrimSuffix(filepath.Base(f), ".children.json")
+		for _, c := range readChildren(parent) {
+			link(parent, c.Session)
 		}
 	}
-	group := []string{groupTop(sid)}
+	group := []string{sid}
 	var all []saidRecord
 	for i := 0; i < len(group); i++ {
 		id := group[i]
-		next := before[id]
-		for _, c := range readChildren(id) {
-			next = append(next, c.Session)
-		}
-		for _, n := range next {
+		for _, n := range links[id] {
 			if !slices.Contains(group, n) {
 				group = append(group, n)
 			}
@@ -834,9 +841,9 @@ func groupSaid(sid string) string {
 	}
 	slices.SortStableFunc(all, func(a, b saidRecord) int { return a.Time.Compare(b.Time) })
 	var b strings.Builder
-	fmt.Fprintf(&b, "\n## 用户在同组别的会话说的话\n\n共 %d 条，列最近 12 条，全部在 %s。和用户在本会话说的话一起按时间比，同一件事以最后一句为准。只用来核本会话这件事有没有被他改口、叫停或批评而会话没照做；说别的事的不管，不写进清单。\n", len(all), saidFile("*"))
+	fmt.Fprintf(&b, "\n## 用户在同组别的会话说的话\n\n共 %d 条，列最近 12 条。只查同目录所列会话号的 .said.jsonl。与本会话按时间核对改口、叫停或批评。同一件事以最后一句为准。其他事不写进清单。\n", len(all))
 	for _, r := range all[max(0, len(all)-12):] { // 12 条：自定，无出处
-		fmt.Fprintf(&b, "- %sZ 会话 %s：%s\n", r.Time.UTC().Format(timeFmt), r.From, r.Text)
+		fmt.Fprintf(&b, "- %s 会话 %s：%s\n", r.Time.UTC().Format(time.RFC3339Nano), r.From, r.Text)
 	}
 	return b.String()
 }
@@ -848,10 +855,11 @@ func mainLink(id string) string {
 // 主会话按"名下有子会话"认定，用户没有一句话任命它，委托和 Goal 又都是动手的话。原来只告诉它是统一入口，
 // 它就自己重算子会话的数据，再把算出的细节一条条发给正在跑的子会话，用户三次骂它搞不清定位（A20e5）。
 // 主会话的提示、中途复查和停下复核材料共用这一份，免得复核又叫它去核数据。
-const coordinatorDuty = "岗位：监督和协调。交给子会话的事由那一路做、那一路核，委托和 Goal 里写的也一样，你盯着它做到。不改它的产物，不重做它的分析和核对，不替它选做法。有疑点派独立检查者核，只收结论和出处。没交出去的事照常自己做。\n" +
-	"汇报：先给用户计划：每路做到什么、预计何时、多久报一次。到点报计划、实际、差多少、怎么补，用用户看得懂的话。有子会话受阻时，告诉用户原因和预计恢复时间。\n" +
-	"盯：没按计划走、停了没人接、卡死、反复试没进展。让那一路或接任者解决，核实已动手。一路的有用经验，等另一路交回再转。\n" +
-	"发话：看进度用 read_thread。子会话在跑时，只发用户的新话、计划或分工的变动；它在等答复、卡死或明显跑题时也发。\n"
+const supervision = "岗位：监督和协调。委派后由子会话执行和核对，包括委托和 Goal 中的工作。不改其产物，不重算，不替它决策。疑点派独立检查者核，只收结论和出处。未委派的事自己做。\n" +
+	"偏离计划、停工、卡死或反复无进展时，让该路或接任者解决，核实已动手。跨路经验等对方交回再转。\n" +
+	"用 read_thread 看进度。运行中只转用户新话或计划、分工变化。等答复、卡死或跑题时也可联系。\n"
+
+const coordinatorDuty = supervision + "先报各路目标、预计完成时间和汇报间隔。按时用白话对照计划报进度、偏差和补救。受阻时说明原因和预计恢复时间。\n"
 
 // 中途复查怎样按岗位判。只随有子会话的会话的材料送，普通会话不多读。
 const coordinatorCheck = "本会话名下有子会话。交给子会话的事按岗位判，没交出去的照旧判。主会话替子会话干活，或给在跑的子会话发了岗位以外的话，第 1 项成立；委托和 Goal 里让它动手的话不是例外，也不算第 5 项的冲突。还没给用户计划，或到点没汇报，第 3 项成立。用户说它不该管具体工作、它还在管的，先判停下报告；下一次复查仍在管，才按第 4 项判重开。动作只写：报计划和偏差，让哪一路或接任者做什么，派谁核。\n"
@@ -880,7 +888,7 @@ func sendReminder(sid, tool string, input json.RawMessage) string {
 		json.Unmarshal(b, &seen)
 	}
 	_, event, _ := strings.Cut(seen[in.ThreadID], ":")
-	if reply, ok := childReport(sid, in.ThreadID); !ok || reply.event != "" || event != "" || lastHook(sid, "UserPromptSubmit").After(last) {
+	if reply, ok := childReport(sid, in.ThreadID); !ok || !reply.running || event != "" || lastHook(sid, "UserPromptSubmit").After(last) {
 		return ""
 	}
 	return "[agent-hub 发话] 你刚给正在跑的子会话 " + in.ThreadID + " 发了话，程序没看到用户有新话。每发一条都会打断它。不属于岗位里能发的几种，就等它交回。不用再发消息收回这一条。\n"
@@ -902,7 +910,11 @@ func coordinatorContext(sid string) string {
 		}
 		return "[agent-hub 已交接] 保留本会话供回溯。不要恢复已交出的任务。把现任入口原样给用户 " + link + "。\n"
 	}
-	return "[agent-hub 子会话] 在给用户的答复中原样附上 " + link + "。把结果和阻塞写回节点，由主会话跟进，不让用户传话。\n"
+	text := "[agent-hub 子会话] 答复中原样附上 " + link + "。结果和阻塞写回节点，主会话跟进，不让用户传话。\n"
+	if len(readChildren(sid)) > 0 {
+		text += supervision
+	}
+	return text
 }
 
 func sameProjectRoot(left, right string) bool {
@@ -1148,6 +1160,7 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 	current := make(map[string]string)
 	var b strings.Builder
 	var stopped []string
+	var userHint string
 	children := readChildren(sid)
 	tasks := make(map[string]string)
 	var all []string
@@ -1201,6 +1214,7 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 		// 用户直接对子会话说的话协调会话看不到：87d0 12-13 不知道用户已对 c527 说"解决抖动啊！"，下了相反的限制（A20e2）。
 		if !user.IsZero() {
 			fmt.Fprintf(&b, "，用户最近直接打字 %sZ", user.UTC().Format(timeFmt))
+			userHint = "标了用户直接打字的，分工前先读那句话。\n"
 		}
 		if r.Root != "" {
 			fmt.Fprintf(&b, "，项目 %s", r.Root)
@@ -1232,9 +1246,9 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 		fmt.Fprintf(&b, "刚停下的子会话：%s。用 read_thread 核实用户是否叫停、是否已有人接手，读它自己的停下复核判词；没有判词或与用户原话对不上的，派独立检查者核。没做成、没人接、用户也没叫停的，派人接着做，核实已接手。待用户只用于缺用户独有的事实、材料或确认。\n", strings.Join(stopped, "、"))
 	}
 	if mode == feedbackChanges && len(previous) > 0 {
-		return childChanged + b.String()
+		return childChanged + userHint + b.String()
 	}
-	return "[agent-hub 协调] 你开的子会话（标了\"用户最近直接打字\"的，分工前先读那句话）：\n" + b.String()
+	return "[agent-hub 协调] 你开的子会话：\n" + userHint + b.String()
 }
 
 // 有新登记、用户直接改口、子会话停下时，协调者下次使用工具就能看见。
@@ -1463,12 +1477,12 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		return stopHook("codex", raw, cwd, out)
 	}
 	var input struct {
-		SessionID  string `json:"session_id"`
-		AgentID    string `json:"agent_id"`
-		Transcript string `json:"transcript_path"`
-		ToolName   string `json:"tool_name"`
+		SessionID  string          `json:"session_id"`
+		AgentID    string          `json:"agent_id"`
+		Transcript string          `json:"transcript_path"`
+		ToolName   string          `json:"tool_name"`
 		ToolInput  json.RawMessage `json:"tool_input"`
-		Prompt     string `json:"prompt"`
+		Prompt     string          `json:"prompt"`
 	}
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return fmt.Errorf("Codex 钩子输入：%w", err)

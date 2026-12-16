@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -370,6 +371,21 @@ func TestReviewSurvivesDueReflection(t *testing.T) {
 	}
 }
 
+func TestQuotedStuckHeading(t *testing.T) {
+	for _, sample := range []string{"报告里的旧清单", "网页中的示例"} {
+		tr := codexTranscript(t, codexCorrection, jsonBody(map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]string{"type": "output_text", "text": stuckHead + "\n" + sample}}}}))
+		if err := review([]string{"--tool", "codex", "--session", csParent, "--transcript", tr}, "", io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(readFile(t, filepath.Join(hubHome(), "sessions", csParent+".review.md")), sample) {
+			t.Fatal("复核材料漏了原文")
+		}
+		if got := lastStuck(csParent); got != "" {
+			t.Errorf("正文成了未做清单：%s", got)
+		}
+	}
+}
+
 // 手机发来的消息排队记录没有正文，钩子运行时 user 记录还没写进会话记录，摘要漏了它（A21b5g，a14b3501:10725→10730）。
 // checker 启动时这条消息已在记录里，摘要要按启动时的记录重写。
 func TestCheckerStartRefreshesDigest(t *testing.T) {
@@ -381,14 +397,20 @@ func TestCheckerStartRefreshesDigest(t *testing.T) {
 	os.WriteFile(tr, []byte(old), 0o600)
 	dg := filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", sid+".digest.md")
 	os.MkdirAll(filepath.Dir(dg), 0o777)
-	os.WriteFile(dg, []byte(digest(tr)), 0o666) // 提示钩子运行时生成的摘要
+	gaps := map[int][]string{1: strings.Fields("说明不全 仍缺出处 缺第二章 缺第三章 未核数值 未核日期 图表缺失 仍缺结论")}
+	reviewFile := filepath.Join(filepath.Dir(dg), sid+".review.md")
+	writeFile(reviewFile, []byte(listFormat+stuckText([]int{1}, map[int]string{1: "未做｜仍缺结论"}, gaps)))
+	writeFile(filepath.Join(filepath.Dir(dg), sid+".reflect"), []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)))
+	if reflection(sid, tr) == "" || !strings.Contains(readFile(t, dg), "缺第三章 → 未核数值") {
+		t.Fatal("中途复查没有收到缺口")
+	}
 	os.WriteFile(tr, []byte(old+`{"type":"user","timestamp":"2026-12-10T19:42:59Z","message":{"content":"还发现一个极其严重的问题"},"origin":{"kind":"human"}}`+"\n"), 0o600)
 	in := `{"session_id":"` + sid + `","transcript_path":` + strconv.Quote(tr) + `,"agent_type":"agent-hub:checker","hook_event_name":"SubagentStart"}`
 	if err := checkerStart(strings.NewReader(in), &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := readFile(t, dg); !strings.Contains(got, "还发现一个极其严重的问题") {
-		t.Errorf("checker 启动后摘要仍缺触发复查的消息：%s", got)
+	if got := readFile(t, dg); !strings.Contains(got, "缺第三章 → 未核数值") || !strings.Contains(got, "还发现一个极其严重的问题") {
+		t.Errorf("checker 启动后丢失历次缺口或触发消息：%s", got)
 	}
 }
 

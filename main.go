@@ -1029,6 +1029,10 @@ func reflectDue(sid string) bool {
 	return err == nil && now().Sub(t) >= reflectEvery
 }
 
+func writeDigest(file, sid, summary string) error {
+	return writeFile(file, []byte(summary+lastStuck(sid)))
+}
+
 // 读记录可能很慢，放在锁外。并发钩子写摘要前再查一次，写成功才开始下个间隔。
 func saveReflection(sid, summary string) (string, error) {
 	base := filepath.Join(hubHome(), "sessions", sid)
@@ -1038,7 +1042,7 @@ func saveReflection(sid, summary string) (string, error) {
 			return nil
 		}
 		file = base + ".digest.md"
-		if err := writeFile(file, []byte(summary+lastStuck(sid))); err != nil {
+		if err := writeDigest(file, sid, summary); err != nil {
 			return err
 		}
 		return writeFile(base+".reflect", []byte(now().Format(time.RFC3339)))

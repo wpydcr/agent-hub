@@ -105,14 +105,16 @@ func stuckText(must []int, pending map[int]string, gaps map[int][]string) string
 	if s == "" {
 		return ""
 	}
-	return stuckHead + "\n" + s + "对照历次缺口和节点记录，写明试过几次、留下几次、离用户要的近了没有。没有更近的，动作写换路线：先找别的做法或现成的东西，在同样条件下比过，选定再做，不再接着改同一处。交给子会话的，让那一路换。在稳步接近的、用户点名要这么做的、只是在等交回而没有新尝试的，照常继续。\n\n"
+	return stuckHead + "\n" + s + "对照记录，写清尝试和保留次数、离目标是否更近。没进展时，动作写换路线。先找现成或其他做法，同条件比较再选。已分派的让该路换。稳步接近、用户指定做法或只在等交回时照常继续。\n\n"
 }
 
 // 中途复查用上次停下复核留下的同一节，不重扫记录。
 func lastStuck(sid string) string {
 	b, _ := os.ReadFile(filepath.Join(hubHome(), "sessions", sid+".review.md"))
-	_, s, ok := strings.Cut(string(b), stuckHead)
-	if !ok {
+	// 只认清单紧接的程序段。助手答复里也可能引用同名标题。
+	_, rest, ok := strings.Cut(string(b), listFormat)
+	s, found := strings.CutPrefix(rest, stuckHead)
+	if !ok || !found {
 		return ""
 	}
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n\n")
@@ -438,7 +440,7 @@ func checkerStart(in io.Reader, out io.Writer) error {
 		dg := filepath.Join(hubHome(), "sessions", h.SessionID+".digest.md")
 		if _, err := os.Stat(dg); err == nil {
 			if d := digest(h.Transcript); d != "" {
-				os.WriteFile(dg, []byte(d), 0o666)
+				writeDigest(dg, h.SessionID, d)
 			}
 		}
 	}

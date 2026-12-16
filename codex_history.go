@@ -91,6 +91,7 @@ func codexChildTail(sid string) []byte {
 type childReply struct {
 	text     string
 	progress string // 本轮已发出的进度。只供协调，不算答复或停工。
+	running  bool   // 只认本轮开始或进度。没有可转发的答复不代表仍在运行。
 	event    string // 原生结束事件的签名。没有结束事件时为空。
 	at       time.Time
 	assigned bool // 已指定接任者，等接手确认
@@ -112,6 +113,7 @@ func latestChildReply(sid string) childReply {
 	waiting := childReply{text: "仍待回复"}
 	var end codexRecord
 	var completed string
+	pastInput := false
 	for len(tail) > 0 {
 		i := bytes.LastIndexByte(tail, '\n')
 		line := tail[i+1:]
@@ -124,14 +126,15 @@ func latestChildReply(sid string) childReply {
 		if e.Type == "event_msg" {
 			switch p.Type {
 			case "task_started":
+				waiting.running = completed == ""
 				return waiting
 			case "turn_aborted":
-				if completed != "" {
+				if pastInput || completed != "" {
 					return waiting
 				}
 				return e.stoppedReply("被中断，这一轮没有答复")
 			case "task_complete":
-				if completed != "" {
+				if pastInput || completed != "" {
 					return waiting
 				}
 				if kind := e.childErrorKind(); kind != "" {
@@ -144,15 +147,18 @@ func latestChildReply(sid string) childReply {
 			}
 			continue
 		}
-		if e.Type != "response_item" {
+		if pastInput || e.Type != "response_item" {
 			continue
 		}
 		if e.opensRound() || p.Role == "user" && len(p.Content) > 0 && strings.HasPrefix(p.Content[0].Text, `<hook_prompt hook_run_id="stop:`) {
-			return waiting
+			// 开始事件常在输入之前。越过输入只查运行状态，不取旧答复。
+			pastInput = true
+			continue
 		}
 		// 只取本轮最近的进度。不能跨轮读取，不能把进度当成交付。
 		if completed == "" && p.Phase == "commentary" && p.Status == "completed" && p.Recipient == "" {
 			if s := e.assistantText(); s != "" {
+				waiting.running = true
 				waiting.progress = cut(strings.Join(strings.Fields(s), " "), 180)
 				return waiting
 			}
@@ -268,7 +274,7 @@ func (e codexRecord) relayed() (input string, users []string) {
 
 // 用户引用别的会话时，平台在原话前包一段说明和会话编号。不去掉，它先占掉截断的字数，用户的话反被截掉（A21a5b1）。
 func myRequest(s string) string {
-	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(strings.TrimSpace(s), "\r\n", "\n")
 	if _, rest, ok := strings.Cut(s, "\n## My request:\n"); ok && strings.HasPrefix(s, "## Referenced chats with Codex:") {
 		return strings.TrimSpace(rest)
 	}

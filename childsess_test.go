@@ -275,7 +275,7 @@ func TestCodexChildrenRegistry(t *testing.T) {
 		t.Errorf("协调会话看不到用户直接对子会话打字：%s", p)
 	}
 	// 直接打字的变化已送达主会话。定期反思保留全量复查材料，不重复注入同一份清单。
-	if got := csHook(t, "PostToolUse", csParent, trP, dir); !strings.Contains(got, csChild) || !strings.Contains(got, "用户最近直接打字 2026-12-12T12:06Z") {
+	if got := csHook(t, "PostToolUse", csParent, trP, dir); !strings.Contains(got, csChild) || !strings.Contains(got, "用户最近直接打字 2026-12-12T12:06Z") || !strings.Contains(got, "分工前先读那句话") {
 		t.Fatalf("用户直接打字的变化未送达：%s", got)
 	}
 	mustRun(t, dir, "set", "A", "--status", "进行中")
@@ -556,6 +556,23 @@ func TestChildProgressFeedback(t *testing.T) {
 	}
 }
 
+func TestNestedCoordination(t *testing.T) {
+	csHome(t)
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	mid := csRollout(t, csChild, true, csParent)
+	csHook(t, "PostToolUse", csChild, mid, dir)
+	leaf := csRollout(t, csChild2, true, csChild)
+	csHook(t, "PostToolUse", csChild2, leaf, dir)
+	got := csHook(t, "SessionStart", csChild, mid, dir)
+	if !strings.Contains(got, mainLink(csParent)) || !strings.Contains(got, "岗位：监督和协调") || strings.Contains(got, "[agent-hub 主协调]") {
+		t.Errorf("中间层应协调下级并保留顶层入口：%s", got[:min(len(got), 650)])
+	}
+	if strings.Contains(csHook(t, "SessionStart", csChild2, leaf, dir), "[agent-hub 主协调]") {
+		t.Fatal("末级被当成主入口")
+	}
+}
+
 // 主会话按"名下有子会话"收到岗位（A20e5）。给正在跑的子会话发话、用户又没有新话时，当场提醒；
 // 用户刚说过话、子会话停着、发给别的会话、调别的工具，都不提醒。只提醒，不拦。
 func TestCoordinatorDuty(t *testing.T) {
@@ -596,6 +613,7 @@ func TestCoordinatorDuty(t *testing.T) {
 	}
 	const tool = "mcp__codex_app__send_message_to_thread"
 	emit(running)
+	emit(`{"type":"response_item","payload":{"type":"function_call_output","name":"send_message_to_thread","output":"<input>核对</input>"}}`)
 	user()
 	for _, tc := range []struct {
 		name, tool, to string
@@ -613,6 +631,7 @@ func TestCoordinatorDuty(t *testing.T) {
 			emit(running)
 		}, false},
 		{"开跑以后又发", tool, csChild, nil, true},
+		{"结束但没有最终文字", tool, csChild, func() { emit(`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":null}}`) }, false},
 	} {
 		if tc.before != nil {
 			tc.before()
@@ -688,5 +707,28 @@ func TestGroupSaid(t *testing.T) {
 	csHook(t, "PostToolUse", csChild, logs[csChild], dir)
 	if s := readFile(t, filepath.Join(hubHome(), "sessions", csChild+".digest.md")); !strings.Contains(s, "先交第二章") {
 		t.Errorf("中途复查的摘要没带：%s", s)
+	}
+}
+
+func TestGroupSaidDuringHandoff(t *testing.T) {
+	csHome(t)
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	mustRun(t, dir, "new", "-", "交接")
+	for _, id := range []string{csChild, csChild2} {
+		csHook(t, "PostToolUse", id, csRollout(t, id, true, csParent), dir)
+	}
+	mustRun(t, dir, "handoff", "A", csLate, "--thread", csChild)
+	old := now
+	defer func() { now = old }()
+	now = func() time.Time { return time.Date(2026, 12, 12, 12, 5, 47, 0, time.UTC) }
+	rememberSaid(csLate, "## Referenced chats with Codex:\r\n"+strings.Repeat("引用", 200)+"\r\n## My request:\r\n先恢复订单查询")
+	rememberSaid(csChild2, "报告改成两章")
+	rememberSaid(csTop, "其他组")
+	for id, want := range map[string]string{csParent: "先恢复订单查询", csChild2: "先恢复订单查询", csLate: "报告改成两章"} {
+		s := groupSaid(id)
+		if !strings.Contains(s, want) || !strings.Contains(s, "12:05:47") || strings.Contains(s, "其他组") || strings.Contains(s, "*.said.jsonl") || strings.Contains(s, "引用") {
+			t.Errorf("%s 拿到的更正或范围有误：%s", id, s)
+		}
 	}
 }
