@@ -34,6 +34,8 @@ var claudeActs = map[string]bool{"Bash": true, "PowerShell": true, "Edit": true,
 const (
 	stopAskText = "这一轮你在结尾向用户提了问题。先不等用户回答。"
 	stopActText = "这一轮你改了文件或跑了命令，之后没有跑交付前复核。"
+	// 接在 stopLaterText 前面：复核派出以后动过手，可能已经做完，也可能只做了一件（A21b2c1f）
+	stopActedText = "复核派出以后你动过手。未做的都已做完，就现在运行下面的 review 命令复核；还有没做的，"
 	// 只剩"继续做"的理由（复核判继续、清单有未做）时不叫立刻复核：96c3 被拦 3 秒后没做事就重派了一次（A21b2c1e）
 	stopLaterText = "现在不要重派复核。" + continueOrder + "写节点、报阶段结论都不算做成。未做项处理完后，再在 %s 运行 `%s` 复核；确实做不下去，写明卡点和缺什么再结束。"
 	listTodo      = "停下复核的清单标了未做：" // 只有未做时用它开头；漏列、引错行、待用户判交付或阻塞是复核本身无效，要立刻重做
@@ -44,6 +46,7 @@ type stopTurn struct {
 	round   int // 本轮起点在会话记录里的行号；0 表示没找到起点
 	ask     bool
 	acted   bool
+	actedAt int // 最后一次动手的行号
 	waiting bool
 	hub     []string // Claude：本轮派出、还没交回的 agent-hub 子代理（A21a12）
 	check   stopCheck
@@ -97,6 +100,7 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 		Ask, Act, Work, Restart    bool
 		Pending, Invalid, Continue bool
 		Hub, List                  bool
+		Later                      int // 只叫继续做时，已动手到的行号
 	}
 	var s stopState
 	if b, err := os.ReadFile(f); err == nil {
@@ -148,8 +152,14 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	if t.ask && !s.Ask {
 		s.Ask, text, now = true, text+stopAskText, true
 	}
-	if t.acted && !s.Act {
-		s.Act, text, now = true, text+stopActText, true
+	if t.acted && !s.Act && t.actedAt > s.Later {
+		// 照"继续"的判词做事必然动手。并进来就一律叫它立刻重派，越照做越空转。
+		// 没做完就接着做，做完了才复核；之后又动了手，再停时照旧要求复核（A21b2c1f）。
+		if text != "" && !now && !t.ask {
+			s.Later, text = t.actedAt, text+stopActedText
+		} else {
+			s.Act, text, now = true, text+stopActText, true
+		}
 	}
 	if text == "" {
 		return ""
@@ -219,7 +229,7 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 						say, ask, wrapped = "", "", false
 						// 等本会话复核交回的 wait 不算动手，否则每轮"review、派复核、wait"后都多拦一次（A21a12）
 						if claudeActs[p.Name] && !isWait(p.Input.Command, sid) {
-							t.acted = !isReview(p.Input.Command, sid)
+							t.acted, t.actedAt = !isReview(p.Input.Command, sid), n
 							if !t.acted {
 								reviewed = n
 							}
@@ -454,6 +464,7 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 	var check stopCheck
 	seen := reviewPaths{}
 	var work string
+	edited := false // 复核派出以后改过文件
 	fh, err := os.Open(transcript)
 	if err != nil {
 		return t, false
@@ -481,9 +492,15 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 					if c.opensRound() {
 						t.round, t.acted, t.handoff = n, false, false
 						check = stopCheck{}
-						work = ""
+						work, edited = "", false
 					}
+					first := check.verdict == ""
 					check.receive(c)
+					// 等判词时跑的命令（记笔记、清临时文件）不算照判词做的事：判"继续"本来就没做完，
+					// 算进去就会被叫去重派、review 也不沿用刚到的判词（A21b2c1f）。判交付照旧算。
+					if first && check.verdict == "继续" && !edited {
+						t.acted = false
+					}
 				}
 			case e.Type == "event_msg" && e.Payload.Type == "item_completed":
 				switch e.Payload.Item.Type {
@@ -499,12 +516,12 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 						}
 						t.handoff = item.ownHandoff(sid)
 					}
-					t.acted = !reviewed
+					t.acted, t.actedAt = !reviewed, n
 					// 命令和编辑会使放行失效，但不能撤销检查者要求的工作。
 					// 只有新的有效复核才能替换上次决定及待核对的执行记录。
 					if reviewed {
 						check = stopCheck{path: path}
-						work = ""
+						work, edited = "", false
 					}
 				case "SubAgentActivity":
 					item := e.Payload.Item
@@ -518,7 +535,7 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 					check.activity(item, e.Timestamp)
 				case "FileChange":
 					t.handoff = false
-					t.acted = true
+					t.acted, t.actedAt, edited = true, n, true
 				}
 			}
 		}

@@ -410,6 +410,15 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 				if !strings.Contains(reason, "本次独立检查要求继续") {
 					t.Errorf("命令或编辑覆盖了决定：%q", reason)
 				}
+				// 照判词动了手：先叫它接着做，不叫立刻重派；没再动手就放行，又动了手才要求复核（A21b2c1f）。
+				checkContinueOrder(t, reason)
+				if strings.Contains(reason, "现在在") || !strings.Contains(reason, stopActedText+"现在不要重派复核") {
+					t.Errorf("照判词动手后叫会话立刻重派复核：%q", reason)
+				}
+				check("", active, false)
+				if reason := check(action+"\n", active, true); !strings.Contains(reason, "现在在") {
+					t.Errorf("接着做完再停，没要求复核：%q", reason)
+				}
 				check("", active, false)
 				check(next, active, false)
 				t.Setenv("AGENT_HUB_HOME", t.TempDir())
@@ -417,6 +426,14 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 				check(action+"\n", false, true)
 				check(next, active, false)
 				check(action+"\n", active, true)
+				// 等判词时动了手：判继续只叫接着做，判交付照旧叫立刻复核（A21b2c1f）。
+				for verdict, now := range map[string]bool{"继续": false, "交付": true} {
+					t.Setenv("AGENT_HUB_HOME", t.TempDir())
+					rows = codexCorrection + "\n"
+					if reason := check(prepare+"\n"+done+action+"\n"+result(name, "FINAL_ANSWER", verdict)+"\n", active, true); strings.Contains(reason, "现在在") != now {
+						t.Errorf("等判词时动了手，判%s：%q", verdict, reason)
+					}
+				}
 			}
 		})
 	}
@@ -847,6 +864,23 @@ func TestStopClaudeList(t *testing.T) {
 	if r := stopReason("claude", sid, tr, turn); r != "" {
 		t.Fatalf("清单一轮只拦一次：%q", r)
 	}
+	// 照判词动了手也先叫它接着做，又动了手才要求复核（A21b2c1f）。
+	os.RemoveAll(filepath.Join(hubHome(), "sessions"))
+	for i, want := range []string{stopActedText + "现在不要重派", "", "现在在"} {
+		if i != 1 {
+			full += sBash + sRes + sDone
+		}
+		os.WriteFile(tr, []byte(full), 0o666)
+		if r := stopReason("claude", sid, tr, claudeStopTurn(tr, sid, "")); (r == "") != (want == "") || !strings.Contains(r, want) {
+			t.Fatalf("动手后第 %d 次停，要 %q：%q", i+1, want, r)
+		}
+	}
+	// 本轮已因提问拦过，又带着提问停：照旧立刻复核。
+	os.RemoveAll(filepath.Join(hubHome(), "sessions"))
+	stopReason("claude", sid, tr, stopTurn{round: 1, ask: true})
+	if r := stopReason("claude", sid, tr, stopTurn{round: 1, ask: true, acted: true, actedAt: 9, list: listTodo + "第 1 行未做。"}); !strings.Contains(r, "现在在") {
+		t.Fatalf("又提问应叫立刻复核：%q", r)
+	}
 	if got := run(sU + sReview(sid) + sRes + sDone); !strings.Contains(got, "没有派停下复核") {
 		t.Fatalf("跑了 review 没派复核应拦：%q", got)
 	}
@@ -958,6 +992,16 @@ func TestReviewReusesRecentContinue(t *testing.T) {
 		if got := run(rows+event(item)+"\n", "2026-12-14T22:58:33Z"); !strings.Contains(got, "task_name") {
 			t.Fatalf("有新动作 %v 却沿用旧复核：%s", item, got)
 		}
+	}
+	// 等判词时跑的命令不算新动作，照样沿用；改了文件就派新复核（A21b2c1f）。
+	waited := func(item map[string]any) string {
+		return strings.Replace(rows, string(b)+"\n", event(item)+"\n"+string(b)+"\n", 1)
+	}
+	if got := run(waited(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": "cleaned"}), "2026-12-14T22:58:33Z"); strings.Contains(got, "task_name") {
+		t.Fatalf("等判词时跑了命令，判继续后应沿用：%s", got)
+	}
+	if got := run(waited(map[string]any{"type": "FileChange"}), "2026-12-14T22:58:33Z"); !strings.Contains(got, "task_name") {
+		t.Fatalf("等判词时改了文件，应派新复核：%s", got)
 	}
 	if got := run(rows, "2026-12-14T23:20:00Z"); !strings.Contains(got, "task_name") {
 		t.Fatalf("过了期限应派新复核：%s", got)
