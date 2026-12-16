@@ -257,6 +257,13 @@ func (e codexRecord) scheduled() (string, string) {
 	return id, task
 }
 
+// 子会话的汇报和主会话自己的兜底提醒：都为原来的要求服务，不是新要求，不开新一轮（A20e6）。
+// ponytail: 同一会话另有别的定时任务、那一轮结束后再来汇报时，复核范围仍停在那个定时任务；真遇到再切回。
+func (e codexRecord) followUp(children []childRecord) bool {
+	_, task := e.scheduled()
+	return strings.HasPrefix(task, timerMark) || e.Payload.Type == "function_call_output" && hasChild(children, e.relaySource())
+}
+
 // 本轮起点：本地输入、原生委派、主会话转话或定时任务。
 // 只收转话的子会话原先认不出起点：Stop 放行、review 没材料（另一台电脑 12-12 一个只收转话的子会话）。
 func (e codexRecord) opensRound() bool {
@@ -491,7 +498,8 @@ func checkerProgress(thread string, started time.Time) time.Time {
 	return started
 }
 
-func codexDigest(transcript string) string {
+func codexDigest(transcript, sid string) string {
+	children := readChildren(sid)
 	var users, delegated, says, relayed []string
 	var userLines, delegateLines []int
 	var commands, files []string
@@ -519,6 +527,9 @@ func codexDigest(transcript string) string {
 				files = append(files[max(0, len(files)-3):], entry)
 			}
 			return
+		}
+		if e.followUp(children) {
+			return // 子会话的进度另列在子会话清单里
 		}
 		if id, task := e.scheduled(); id != "" {
 			scheduled = fmt.Sprintf("第 %d 行 %s 定时任务\n%s", e.Line, e.Timestamp, task)

@@ -262,7 +262,7 @@ func TestCodexDigestDelegationKeepsHumanWindow(t *testing.T) {
 	for range 7 {
 		rows = append(rows, codexNativeDelegation)
 	}
-	got := codexDigest(goalTranscript(t, rows...))
+	got := codexDigest(goalTranscript(t, rows...), "")
 	for _, want := range []string{"给网页加一个按状态筛选节点", "## 原生委派来源", "第 2 行", "第 8 行"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("委派不能挤掉人类原话或开场委派来源 %q", want)

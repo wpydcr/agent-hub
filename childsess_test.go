@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -802,6 +804,116 @@ func TestGroupSaidDuringHandoff(t *testing.T) {
 		s := groupSaid(id)
 		if !strings.Contains(s, want) || !strings.Contains(s, "12:05:47") || strings.Contains(s, "其他组") || strings.Contains(s, "*.said.jsonl") || strings.Contains(s, "引用") {
 			t.Errorf("%s 拿到的更正或范围有误：%s", id, s)
+		}
+	}
+}
+
+// A20e6：有子会话在跑、又没有宿主的定时提醒时，要主会话建一个；建好以后不再出现。子会话都停了还开着，提一次。
+func TestTimerNotice(t *testing.T) {
+	csHome(t)
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	child := csRollout(t, csChild, true, csParent)
+	parent := csRollout(t, csParent, false, "")
+	emit := func(line string) {
+		f, _ := os.OpenFile(child, os.O_APPEND|os.O_WRONLY, 0o600)
+		f.WriteString(line + "\n")
+		f.Close()
+	}
+	toml := func(kind, status, target, prompt string) {
+		d := filepath.Join(os.Getenv("CODEX_HOME"), "automations", "a")
+		os.MkdirAll(d, 0o777)
+		os.WriteFile(filepath.Join(d, "automation.toml"), []byte(fmt.Sprintf("version = 1\nkind = %q\nname = \"检查\"\nprompt = %q\nstatus = %q\ntarget_thread_id = %q\n", kind, prompt, status, target)), 0o600)
+	}
+	if got := timerStop(csParent); got != "" {
+		t.Fatalf("没有子会话也要定时提醒：%s", got)
+	}
+	var opened bytes.Buffer
+	if err := codexHook("PostToolUse", strings.NewReader(jsonBody(map[string]string{"cwd": dir, "session_id": csParent, "transcript_path": parent, "tool_name": "mcp__codex_app__create_thread"})), dir, &opened); err != nil || !strings.Contains(opened.String(), "automation_update") {
+		t.Errorf("刚开出子会话、还没登记时没提醒：%s %v", opened.String(), err)
+	}
+	// 没人打字的子会话，登记那一刻拿到主会话入口和主动汇报的要求，只给一次。
+	if got := csHook(t, "PostToolUse", csChild, child, dir); !strings.Contains(got, mainLink(csParent)) || !strings.Contains(got, "主动向主会话报") {
+		t.Errorf("子会话没收到汇报要求：%s", got)
+	}
+	if got := csHook(t, "PostToolUse", csChild, child, dir); strings.Contains(got, "主动向主会话报") {
+		t.Errorf("汇报要求每次工具都送：%s", got)
+	}
+	os.Remove(filepath.Join(hubHome(), "sessions", csChild+".main"))
+	if got := csHook(t, "PostToolUse", csChild, child, dir); !strings.Contains(got, "主动向主会话报") {
+		t.Errorf("升级前已登记的子会话没收到：%s", got)
+	}
+	if got := csHook(t, "UserPromptSubmit", csParent, parent, dir); !strings.Contains(got, "automation_update") {
+		t.Errorf("没提醒建定时：%s", got)
+	}
+	for _, bad := range [][4]string{{"cron", "ACTIVE", csParent}, {"heartbeat", "PAUSED", csParent}, {"heartbeat", "ACTIVE", csChild2}, {"heartbeat", "ACTIVE", csParent, "每天核对订单"}} {
+		toml(bad[0], bad[1], bad[2], cmp.Or(bad[3], timerMark+"核进度"))
+		if got := timerNotice(csParent, false); !strings.Contains(got, "automation_update") {
+			t.Errorf("%v 不算本会话的定时提醒：%s", bad, got)
+		}
+	}
+	var out bytes.Buffer
+	if err := codexHook("Stop", strings.NewReader(jsonBody(map[string]string{"cwd": dir, "session_id": csParent, "transcript_path": parent})), dir, &out); err != nil || !strings.Contains(out.String(), "automation_update") {
+		t.Errorf("结束一轮时没拦：%s %v", out.String(), err)
+	}
+	if got := timerStop(csParent); got != "" {
+		t.Errorf("同一种情况拦了两次：%s", got)
+	}
+	toml("heartbeat", "ACTIVE", csParent, timerMark+"核进度")
+	if got := csHook(t, "UserPromptSubmit", csParent, parent, dir); strings.Contains(got, "定时兜底") {
+		t.Errorf("建好了还提醒：%s", got)
+	}
+	timerStop(csParent)
+	emit(`{"timestamp":"2026-12-12T12:09:59Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"做完了"}]}}`)
+	emit(`{"timestamp":"2026-12-12T12:10:00Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"做完了"}}`)
+	if got := timerStop(csParent); !strings.Contains(got, "就删掉它") {
+		t.Errorf("子会话都停了，没提醒删定时：%s", got)
+	}
+	// 子会话交接走以后，旧主会话自己的提醒也要删。
+	os.Remove(childrenFile(csParent))
+	writeFile(filepath.Join(hubHome(), "sessions", csParent+".timer"), nil)
+	if got := timerStop(csParent); !strings.Contains(got, "就删掉它") {
+		t.Errorf("子会话转走后没提醒删定时：%s", got)
+	}
+	toml("heartbeat", "ACTIVE", csParent, "每周账目")
+	if got := timerNotice(csParent, false); got != "" {
+		t.Errorf("要删用户自己的定时提醒：%s", got)
+	}
+}
+
+// A20e6：子会话发来的汇报、主会话自己的兜底提醒都不是新要求：不进清单，不当委派，不清掉"动了手"。别的会话转来的和别的定时任务照旧。
+func TestFollowUpIsNotRequest(t *testing.T) {
+	relay := func(from, text string) string {
+		return jsonBody(map[string]any{"timestamp": "2026-12-12T12:20:00Z", "type": "response_item", "payload": map[string]any{"type": "function_call_output", "name": "send_message_to_thread",
+			"output": "<codex_delegation> <source_thread_id>" + from + "</source_thread_id> <input>" + text + "</input> </codex_delegation>"}})
+	}
+	beat := func(text string) string {
+		return jsonBody(map[string]any{"timestamp": "2026-12-12T12:20:00Z", "type": "response_item", "payload": map[string]any{"type": "function_call_output", "namespace": "agent", "name": "automation_run",
+			"output": "<heartbeat>\n<automation_id>a</automation_id>\n<instructions>" + text + "</instructions>\n</heartbeat>"}})
+	}
+	edit := `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","status":"completed","changes":{"a.md":{"type":"update"}}}}}`
+	for _, tc := range []struct {
+		name, row, text string
+		opens           bool
+	}{
+		{"子会话汇报", relay(csChild, "第三章写完，晚十分钟"), "晚十分钟", false},
+		{"兜底提醒", beat(timerMark + "核各路有没有跑偏"), "核各路有没有跑偏", false},
+		{"别的会话的要求", relay(csLate, "改成三栏"), "改成三栏", true},
+		{"别的定时任务", beat("每天核对订单"), "每天核对订单", true},
+	} {
+		tr := codexTranscript(t, codexCorrection, relay(csTop, "改成两栏"), edit, tc.row)
+		csHome(t)
+		os.MkdirAll(filepath.Dir(childrenFile(csParent)), 0o777)
+		writeFile(childrenFile(csParent), []byte(jsonBody([]childRecord{{Session: csChild}})))
+		_, _, must, _, err := reviewScan("codex", tr, csParent)
+		if err != nil || slices.Contains(must, 4) != tc.opens || !tc.opens && !slices.Contains(must, 2) {
+			t.Errorf("%s：清单 %v %v", tc.name, must, err)
+		}
+		if st, _ := codexTurnState(tr, csParent); st.acted == tc.opens {
+			t.Errorf("%s：动了手 %v", tc.name, st.acted)
+		}
+		if got := codexDigest(tr, csParent); strings.Contains(got, tc.text) != tc.opens || !strings.Contains(got, "改成两栏") {
+			t.Errorf("%s：中途复查摘要 %s", tc.name, got)
 		}
 	}
 }

@@ -100,7 +100,7 @@ func TestCodexDigestRealMessages(t *testing.T) {
 	now = func() time.Time { return time.Date(2026, 12, 4, 12, 4, 13, 983000000, time.UTC) }
 	t.Cleanup(func() { now = before })
 	f := codexTranscript(t, codexRules, codexCLIUser, codexAgent, codexAssistant, codexCorrection, codexCorrection)
-	got := codexDigest(f)
+	got := codexDigest(f, "")
 	for _, want := range []string{"# 中途复查摘要", "距用户上一条消息：1 分钟", "给网页加一个按状态筛选节点的下拉框", "## 助手最近说的话", "我会使用 agent-reach 的 Exa 网页搜索核实这个简称。"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("摘要缺少 %q：%s", want, got)
@@ -116,7 +116,7 @@ func TestCodexDigestRealMessages(t *testing.T) {
 
 func TestCodexDigestQuestionReply(t *testing.T) {
 	f := codexTranscript(t, codexAsyncQuestion, codexQuestionUI, codexQuestionAccepted, codexAssistant, codexQuestionReply)
-	got := codexDigest(f)
+	got := codexDigest(f, "")
 	if !strings.Contains(got, `"answer":"[https://example.org/xyz/](https://example.org/xyz/)"`) {
 		t.Fatalf("摘要丢失提问框回答：%s", got)
 	}
@@ -131,7 +131,7 @@ func TestCodexDigestNativeActions(t *testing.T) {
 		`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"验证全部成功，没有改文件。"}]}}`,
 		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["-EncodedCommand","QkFTRTY0"],"status":"completed","aggregated_output":"exit_code: 0"}}}`,
 		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","exit_code":0}}}`)
-	got := codexDigest(f)
+	got := codexDigest(f, "")
 	for _, want := range []string{f, "验证全部成功，没有改文件。", "第 3 行 命令 退出码 7", "第 4 行 文件 completed", "update", "src/main.go", "第 6 行 命令 退出码未知", "第 7 行 命令 退出码 0"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("缺少 %q：%s", want, got)
@@ -149,7 +149,7 @@ func TestCodexDigestBoundedActions(t *testing.T) {
 	for range 100 {
 		rows = append(rows, reviewCommandResult)
 	}
-	got := codexDigest(codexTranscript(t, rows...))
+	got := codexDigest(codexTranscript(t, rows...), "")
 	if !strings.Contains(got, "第 1 行 文件 failed") || !strings.Contains(got, "第 101 行 命令") || strings.Contains(got, "第 2 行 命令") {
 		t.Fatalf("命令应截尾并保留独立的文件记录：%s", got)
 	}
@@ -165,7 +165,7 @@ func TestCodexDigestKeepsRecentMessages(t *testing.T) {
 	for range digestSays + 1 {
 		rows = append(rows, codexAssistant)
 	}
-	got := codexDigest(codexTranscript(t, rows...))
+	got := codexDigest(codexTranscript(t, rows...), "")
 	if !strings.Contains(got, "给网页加一个按状态筛选节点的下拉框") || strings.Count(got, "没做完你为什么停下来？？？") != digestUsers || strings.Count(got, "我会使用 agent-reach") != digestSays {
 		t.Fatalf("摘要窗口不正确：%s", got)
 	}
@@ -179,7 +179,7 @@ func TestCodexDigestInputLines(t *testing.T) {
 	for range digestUsers {
 		rows = append(rows, codexCorrection)
 	}
-	got := codexDigest(codexTranscript(t, rows...))
+	got := codexDigest(codexTranscript(t, rows...), "")
 	if strings.Contains(got, "只准本机使用") {
 		t.Fatal("不应把窗口外的正文塞回摘要")
 	}
@@ -222,7 +222,7 @@ func TestCodexDigestRelayedUserMessages(t *testing.T) {
 		codexRelay("response_item", "create_thread", "主会话写的第一条委托", first),
 		codexRelay("event_msg", "send_message_to_thread", "事件里的副本", "user: 事件副本里的话"),
 		codexRelay("response_item", "send_message_to_thread", "主会话写的纠正", second))
-	got := codexDigest(f)
+	got := codexDigest(f, "")
 	sec := "## 别的会话转来的用户原话"
 	if !strings.Contains(got, sec) || strings.Count(got, "只做网页筛选，先别管导出") != 1 || !strings.Contains(got, "范围改了：只要下拉框\n第二行也是用户的话") {
 		t.Errorf("没收齐转来的用户原话，或没去重：%s", got)

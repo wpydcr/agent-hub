@@ -462,6 +462,7 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 	seen := reviewPaths{}
 	var work string
 	edited := false // 复核派出以后改过文件
+	children := readChildren(sid)
 	fh, err := os.Open(transcript)
 	if err != nil {
 		return t, false
@@ -486,7 +487,7 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 				var c codexRecord
 				if json.Unmarshal(line, &c) == nil {
 					c.Line = n
-					if c.opensRound() {
+					if c.opensRound() && !c.followUp(children) {
 						t.round, t.acted, t.handoff = n, false, false
 						check = stopCheck{}
 						work, edited = "", false
@@ -937,9 +938,7 @@ func stopHook(tool string, raw []byte, _ string, out io.Writer) error {
 			reason = stopReason(tool, input.SessionID, input.Transcript, t)
 			// 并到别的拦截理由后面，不只在没别的理由时才查：协调会话几乎每轮都被停下复核拦，
 			// 只在空理由时查就一直触发不了（12-15 那台电脑 f1d19ac 验收，监控报）。
-			if e := childErrorStop(input.SessionID); e != "" {
-				reason = strings.TrimSpace(reason + "\n\n" + e)
-			}
+			reason = strings.TrimSpace(reason + "\n\n" + childErrorStop(input.SessionID) + "\n\n" + timerStop(input.SessionID))
 		}
 	}
 	if reason == "" {

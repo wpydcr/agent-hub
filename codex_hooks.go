@@ -26,8 +26,8 @@ const restartCheck = "查看新会话做了什么，核实接任者已实际接�
 
 const restartInput = "先核对旧会话原文和节点。新会话第一条只给仍有效的用户原话和节点路径，保留持续限制和授权，排除已撤回和已完成的一次性要求。旧会话名下有子会话时，写明新会话接任主会话，带上用户讲主会话该怎么工作的原话。"
 
-const codexGoalUsage = `[agent-hub 原生 Goal] 仅实际执行节点的会话接入。用户或系统/开发者指令已明确要求原生 Goal 时，先按本次委托确定节点，读其输入里的目的和用户原话，再调用 get_goal。已有属于本次委托的 unfinished Goal 就沿用，相关子步骤不替换它；其他委托的 unfinished Goal 不覆盖。没有 Goal 或旧 Goal 已 complete 时，调用 create_goal。objective 只写用户要的结果，引用户原话，加节点路径；不得缩小原委托。每句对照用户原话，对不上的不写。不写代理自定的门槛、时长、做法，它们写进节点 README，标"自定"：update_goal 只改状态，写进 objective 就锁住它一轮轮续跑。主会话的 objective 写监督推进哪几路和各路节点路径，各路的要求写在各路自己的 Goal 里。你的或你开出的会话的 Goal、委托与用户后来的话冲突时，不改 Goal，不发纠正，新开会话接手；只有委托冲突、Goal 无冲突且动作已全部改正的，继续原会话。` + restartInput + `运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id> 暂停旧会话的 Goal。` + restartCheck + `没有开新会话的授权时向用户报告。不要从全项目进行中节点批量创建 Goal。没有明确要求时不擅自创建。仅在用户明确指定时设置 token_budget。
-Goal 维持执行，不证明完成。核心结果已按原条件达到并经独立 checker 核验后，才用 update_goal 标 complete；不能用核验 bug 存在、测试通过或节点状态替代结果。先报告已有子结果，继续未完成核心工作。真实阻塞仍须遵守原生连续三回合且不能自行推进的规则。用户主动暂停遵守原生规则。没有这些工具的会话保持现有工作方式，不声称 Goal 已开启。本程序不代调 Goal 工具。
+const codexGoalUsage = `[agent-hub 原生 Goal] 仅实际执行节点的会话接入。用户或系统/开发者指令已明确要求原生 Goal 时，先按本次委托确定节点，读其输入里的目的和用户原话，再调用 get_goal。已有属于本次委托的 unfinished Goal 就沿用，相关子步骤不替换它；其他委托的 unfinished Goal 不覆盖。没有 Goal 或旧 Goal 已 complete 时，调用 create_goal。objective 只写用户要的结果，引用户原话，加节点路径；不得缩小原委托。每句对照用户原话，对不上的不写。不写代理自定的门槛、时长、做法，它们写进节点 README，标"自定"：update_goal 只改状态，写进 objective 就锁住它一轮轮续跑。主会话的 objective 写监督推进哪几路和各路节点路径，各路的要求写在各路自己的 Goal 里。你的或你开出的会话的 Goal、委托与用户后来的话冲突时，不改 Goal，不发纠正，新开会话接手；只有委托冲突、Goal 无冲突且动作已全部改正的，继续原会话。` + restartInput + `运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id> 暂停旧会话的 Goal。` + restartCheck + `没有开新会话的授权时向用户报告。不要从全项目进行中节点批量创建 Goal。没有明确要求时不擅自创建。
+Goal 维持执行，不证明完成。核心结果已按原条件达到并经独立 checker 核验后，才用 update_goal 标 complete；测试通过或节点状态不算结果。先报告已有子结果，继续未完成核心工作。阻塞和暂停遵守原生规则。只剩等子会话交回，也算阻塞。没有这些工具的会话保持现有工作方式，不声称 Goal 已开启。
 
 `
 
@@ -934,14 +934,14 @@ func mainLink(id string) string {
 // 主会话按"名下有子会话"认定，用户没有一句话任命它，委托和 Goal 又都是动手的话。原来只告诉它是统一入口，
 // 它就自己重算子会话的数据，再把算出的细节一条条发给正在跑的子会话，用户三次骂它搞不清定位（A20e5）。
 // 主会话的提示、中途复查和停下复核材料共用这一份，免得复核又叫它去核数据。
-const supervision = "岗位：监督和协调。委派后由子会话执行和核对，包括委托和 Goal 中的工作。不改其产物，不重算，不替它决策。疑点派独立检查者核，只收结论和出处。未委派的事自己做。接任来的分工照管，不为它问用户。\n" +
-	"偏离计划、停工、卡死或反复无进展时，让该路或接任者解决，核实已动手。跨路经验等对方交回再转。\n" +
-	"用 read_thread 看进度。运行中只转用户新话或计划、分工变化。等答复、卡死或跑题时也可联系。\n"
+const supervision = "岗位：监督和协调。委派后由子会话执行和核对，包括委托和 Goal 里的。不改、不重算其产物，不替它决策。疑点派独立检查者核。未委派的事自己做。接任来的分工照管，不问用户。\n" +
+	"子会话主动报进度。到点没报、跑偏、停工或反复无进展时，用 read_thread 核，让该路或接任者解决。\n" +
+	"运行中只转用户新话和计划、分工变化，或答它的提问，其他等交回再转。久跑的一路开独立会话并起名，用户才找得到，不用子代理。派活附上用户许可子会话发消息的原话，没有就问一次。\n"
 
-const coordinatorDuty = supervision + "先报各路目标、预计完成时间和汇报间隔。按时用白话对照计划报进度、偏差和补救。受阻时说明原因和预计恢复时间。\n"
+const coordinatorDuty = supervision + "先报各路目标、完成时间和汇报间隔。按时用白话报进度、偏差、补救，受阻的原因和恢复时间。\n"
 
 // 中途复查怎样按岗位判。只随有子会话的会话的材料送，普通会话不多读。
-const coordinatorCheck = "本会话名下有子会话。交给子会话的事按岗位判，没交出去的照旧判。主会话替子会话干活，或给在跑的子会话发了岗位以外的话，第 1 项成立；委托和 Goal 里让它动手的话不是例外，也不算第 5 项的冲突。还没给用户计划，或到点没汇报，第 3 项成立。用户说它不该管具体工作、它还在管的，先判停下报告；下一次复查仍在管，才按第 4 项判重开。动作只写：报计划和偏差，让哪一路或接任者做什么，派谁核。\n"
+const coordinatorCheck = "本会话名下有子会话。交出去的事按岗位判。主会话替子会话干活，或给在跑的子会话发了岗位以外的话，第 1 项成立；委托和 Goal 里让它动手的话不是例外，也不算第 5 项的冲突。还没给用户计划，或到点没汇报，第 3 项成立。用户说它不该管具体工作、它还在管的，先判停下报告；下一次复查仍在管，才按第 4 项判重开。动作只写：报计划和偏差，让哪一路或接任者做什么，派谁核。\n"
 
 // 主会话刚给正在跑的子会话发了话，而用户没有新话：当场提醒一次。只提醒不拦，用户的新话一定要能送到。
 // 只按发送记录、子会话运行状态和用户输入时间判，不从正文猜是哪一类（A20e5）。
@@ -980,7 +980,7 @@ func coordinatorContext(sid string) string {
 	}
 	link := mainLink(id)
 	if id == sid {
-		return "[agent-hub 主协调] 你是用户的统一入口 " + link + "。首次接手时在答复中给出此链接。宿主允许时用 set_thread_title 在原题前标明项目和“主协调”，保留原题。\n" + coordinatorDuty
+		return "[agent-hub 主协调] 你是用户的统一入口 " + link + "。首次接手时给出此链接，用 set_thread_title 在原题前加项目和“主协调”。\n" + coordinatorDuty + timerNotice(sid, false)
 	}
 	if successorOf(sid) != "" {
 		chain := successorChain(sid)
@@ -989,10 +989,63 @@ func coordinatorContext(sid string) string {
 		}
 		return "[agent-hub 已交接] 保留本会话供回溯。不要恢复已交出的任务。把现任入口原样给用户 " + link + "。\n"
 	}
-	text := "[agent-hub 子会话] 答复中原样附上 " + link + "。结果和阻塞写回节点，主会话跟进，不让用户传话。\n"
+	text := "[agent-hub 子会话] 答复中原样附上 " + link + "。结果写回节点。按目标定汇报计划，到点、受阻、做完时用 send_message_to_thread 主动向主会话报进度、偏差和补救。没有用户许可的原话，改写进节点。不让用户传话。\n"
 	if len(readChildren(sid)) > 0 {
-		text += supervision
+		text += supervision + timerNotice(sid, false)
 	}
+	return text
+}
+
+const timerMark = "[子会话兜底]" // 提醒正文的开头，认出它是为原来的要求服务，不当新委托
+
+// 指向本会话、生效的宿主定时提醒的正文。宿主把它记在 automations/<id>/automation.toml，顶层键一行一个。
+func sessionTimers(sid string) (prompts []string) {
+	files, _ := filepath.Glob(filepath.Join(codexHome(), "automations", "*", "automation.toml"))
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		keys := map[string]string{}
+		for line := range strings.Lines(string(b)) {
+			if k, v, ok := strings.Cut(line, " = "); ok {
+				keys[k], _ = strconv.Unquote(strings.TrimSpace(v))
+			}
+		}
+		if keys["kind"] == "heartbeat" && keys["status"] == "ACTIVE" && keys["target_thread_id"] == sid {
+			prompts = append(prompts, keys["prompt"])
+		}
+	}
+	return prompts
+}
+
+// 主会话的定时检查要有宿主的定时提醒，不能只靠上下文里一句话（A20e6）。建好以后这段话不再出现。
+// 主会话原来在同一轮里 sleep 等，又反复读子会话；同一轮不结束，或 Goal 让它一轮接一轮，提醒都送不进来。
+// 没看到结束事件就算在跑：开始事件可能已被挤出尾部窗口。
+func timerNotice(sid string, opened bool) string {
+	running := opened || slices.ContainsFunc(readChildren(sid), func(r childRecord) bool {
+		reply, visible := childReport(sid, r.Session)
+		return visible && reply.event == ""
+	})
+	ours := slices.ContainsFunc(sessionTimers(sid), func(s string) bool { return strings.HasPrefix(s, timerMark) })
+	switch {
+	case running && !ours:
+		return "[agent-hub 定时兜底] 有归你协调的子会话在跑，本会话没有兜底的定时提醒。现在用 automation_update 建：kind 为 heartbeat，destination 为 thread，间隔按计划定。正文以“" + timerMark + "”开头，写：核子会话有没有跑偏目标、到点没报、停了没人接；全部结束就删掉本提醒。不在本轮里 sleep 等，只剩等子会话时 Goal 照原生规则标 blocked，否则提醒送不到。\n"
+	case !running && ours:
+		return "[agent-hub 定时兜底] 没有子会话在跑，“" + timerMark + "”定时提醒还开着。要接着做的先派人接，都结束了就删掉它。\n"
+	}
+	return ""
+}
+
+// 结束一轮时再核一次。情况没变不再拦。宿主没有这个工具时，子会话每次停了又跑最多拦一次。
+func timerStop(sid string) string {
+	if !sessRE.MatchString(sid) {
+		return ""
+	}
+	file := filepath.Join(hubHome(), "sessions", sid+".timer")
+	old, _ := os.ReadFile(file)
+	text := timerNotice(sid, false)
+	if text == string(old) {
+		return ""
+	}
+	writeFile(file, []byte(text))
 	return text
 }
 
@@ -1045,18 +1098,19 @@ func codexSuccessor(sid string) bool {
 // 每次都算目标：在目标名下就不动；不在就从别的登记里删掉再加进目标（交接后才登记的、旧版登错的都自己搬过去）。
 // 接任者是主会话，不登记，并从现登记处删掉（一个会话只登记在一处）。
 // 子会话启动时开它的会话还没写进 rollout，所以不在 SessionStart 登记。取不到开它的会话就不登记、不报错，下一次钩子再试。
-func codexRegisterChild(raw []byte, cwd string) {
+// 返回现在登记在哪个主会话名下，没有为空。
+func codexRegisterChild(raw []byte, cwd string) string {
 	var in struct {
 		SessionID  string `json:"session_id"`
 		AgentID    string `json:"agent_id"`
 		Transcript string `json:"transcript_path"`
 	}
 	if json.Unmarshal(raw, &in) != nil || in.AgentID != "" || !sessRE.MatchString(in.SessionID) || !childSession(in.Transcript) {
-		return
+		return ""
 	}
 	parent := codexParentThread(in.SessionID)
 	if parent == "" {
-		return
+		return ""
 	}
 	root, _, _ := hookRoot(bytes.NewReader(raw), cwd, false) // 未关联时记空，接任链只看 .successor
 	chain := successorChain(parent)
@@ -1066,7 +1120,7 @@ func codexRegisterChild(raw []byte, cwd string) {
 	}
 	cur := coordinatorOf(in.SessionID) // 登记唯一：只从现登记处搬走
 	if cur == target {
-		return
+		return target
 	}
 	if cur != "" {
 		editList(childrenFile(cur), func(rs []childRecord) []childRecord {
@@ -1078,6 +1132,7 @@ func codexRegisterChild(raw []byte, cwd string) {
 			return append(rs, childRecord{in.SessionID, root})
 		})
 	}
+	return target
 }
 
 // CLI 和复核材料只读全量，不能替主会话签收提示。
@@ -1517,8 +1572,9 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	main := ""
 	if event == "Stop" || event == "PostToolUse" {
-		codexRegisterChild(raw, cwd)
+		main = codexRegisterChild(raw, cwd)
 	}
 	var input struct {
 		SessionID  string          `json:"session_id"`
@@ -1651,6 +1707,14 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		// 重开提醒不看本会话关联的项目和进行中节点：记录里带着节点所在的项目根（A21a5c1）
 		sent := sendReminder(input.SessionID, input.ToolName, input.ToolInput) // 要在清单更新以前：它看上一次记下的停没停
 		update := coordinationUpdate(input.SessionID)
+		// 没人打字的子会话启动时还没登记，只有这里能告诉它主会话是谁、要主动汇报。换了主会话再说一次。
+		told := filepath.Join(hubHome(), "sessions", input.SessionID+".main")
+		if old, _ := os.ReadFile(told); main != "" && string(old) != main {
+			writeFile(told, []byte(main))
+			update = coordinatorContext(input.SessionID) + update
+		} else if strings.HasSuffix(input.ToolName, "create_thread") { // 新会话还没登记，主会话可能派完就结束
+			update += timerNotice(input.SessionID, true)
+		}
 		return context(restartNotice(input.SessionID) + sent + update + s)
 	default:
 		return fmt.Errorf("不支持的 Codex 钩子事件：%s", event)
@@ -1723,7 +1787,7 @@ func codexReflection(root, sid, transcript string) string {
 	if codexGoalNodeDone(root, goal) {
 		return ""
 	}
-	summary := codexDigest(transcript)
+	summary := codexDigest(transcript, sid)
 	if summary == "" {
 		return fmt.Sprintf("[agent-hub 定期反思] 已过 %d 分钟，但会话记录不可读。先按项目目标复查本轮工作，并报告缺少摘要。\n", reflectMins)
 	}

@@ -77,7 +77,7 @@ func TestHistoryCodexLegacySourcesRemainUnconfirmed(t *testing.T) {
 	if strings.Contains(got, "不可确认的新消息") || strings.Contains(got, "旧注入") {
 		t.Errorf("显式来源或旧格式筛选失效：%s", got)
 	}
-	if got := codexDigest(f); strings.Contains(got, "旧版用户消息") || strings.Contains(got, "有种类但没有来源的旧消息") {
+	if got := codexDigest(f, ""); strings.Contains(got, "旧版用户消息") || strings.Contains(got, "有种类但没有来源的旧消息") {
 		t.Errorf("自动摘要不得把旧格式回退当成结构化用户来源：%s", got)
 	}
 }

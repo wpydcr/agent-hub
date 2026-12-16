@@ -130,6 +130,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 	if err != nil {
 		return fail(err)
 	}
+	children := readChildren(sid)
 	defer f.Close()
 	stat, err := f.Stat()
 	if err != nil {
@@ -241,7 +242,9 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 					} else if e.Payload.Type == "function_call_output" {
 						// 主会话用 create_thread、send_message_to_thread 转来的消息（A20e）：只收这类转话的子会话原先找不到起点。
 						// 带抓取的用户原话时 kind 不含"委派"，human 为真，不出"本会话没有人类原话出处"。
-						if job, open = c.scheduled(); job != "" {
+						if c.followUp(children) {
+							// 不列进清单，本轮仍从最近一条要求算起。
+						} else if job, open = c.scheduled(); job != "" {
 							kind = "定时任务（委派来源）"
 						} else if input, users := c.relayed(); input != "" || len(users) > 0 {
 							from := c.relaySource()

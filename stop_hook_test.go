@@ -1467,7 +1467,7 @@ func TestScheduledReviewBoundary(t *testing.T) {
 		base := round(codexCorrection+"\n", "提问\n- 第 1 行：待用户｜缺原件")
 		log := base + auto
 		check(log, "[6]")
-		if turn, _ := codexTurnState(tr, sid); turn.round != 6 || !strings.Contains(codexDigest(tr), task) {
+		if turn, _ := codexTurnState(tr, sid); turn.round != 6 || !strings.Contains(codexDigest(tr, sid), task) {
 			t.Fatalf("定时任务未成为本轮委派：%d", turn.round)
 		}
 		for _, tc := range []struct {
