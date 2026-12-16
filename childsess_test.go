@@ -398,7 +398,7 @@ func TestStoppedChildMarked(t *testing.T) {
 	csRollout(t, csParent, false, "")
 	tr := csRollout(t, csChild, true, csParent)
 	csHook(t, "Stop", csChild, tr, dir)
-	b, _ := json.Marshal(hookSeen{Time: time.Date(2026, 12, 15, 20, 16, 0, 0, time.UTC)})
+	b, _ := json.Marshal(hookSeen{Time: time.Date(2026, 12, 15, 19, 10, 0, 0, time.UTC)})
 	writeFile(hookSeenFile(csChild, "Stop"), b)
 	const duty = "写完就派人接着做"
 	trP := codexRollouts(csParent)[0]
@@ -410,7 +410,7 @@ func TestStoppedChildMarked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.WriteString(`{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"t1"}}` + "\n")
+	f.WriteString(`{"type":"event_msg","timestamp":"2026-12-15T20:16:00Z","payload":{"type":"turn_aborted","turn_id":"t1"}}` + "\n")
 	f.Close()
 	if p := childrenText(csParent); !strings.Contains(p, "，已停 62 分钟，被中断") || strings.Contains(p, duty) {
 		t.Errorf("复查读的清单没写停了多久，或带了派人的要求：%s", p)
@@ -420,5 +420,86 @@ func TestStoppedChildMarked(t *testing.T) {
 	}
 	if p := csHook(t, "UserPromptSubmit", csParent, trP, dir); !strings.Contains(p, "，已停 62 分钟") || strings.Contains(p, duty) {
 		t.Errorf("早就停下的子会话又要求判达标：%s", p)
+	}
+}
+
+// 原生 task_complete / turn_aborted 能在两次协调者调用之间到达，期间没有 UserPromptSubmit。
+func TestStopFeedbackPerTurn(t *testing.T) {
+	csHome(t)
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	parent := csRollout(t, csParent, false, "")
+	logs := map[string]string{}
+	for _, id := range []string{csChild, csChild2, csLate} {
+		logs[id] = csRollout(t, id, true, csParent)
+		csHook(t, "PostToolUse", id, logs[id], dir)
+	}
+	emit := func(id string, lines ...string) {
+		t.Helper()
+		file, err := os.OpenFile(logs[id], os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		if _, err := file.WriteString(strings.Join(lines, "\n") + "\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	abort := func(turn string) string {
+		return fmt.Sprintf(`{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":%q}}`, turn)
+	}
+	same := func(turn string) {
+		emit(csChild, `{"type":"event_msg","payload":{"type":"task_started"}}`,
+			`{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"done"}]}}`,
+			fmt.Sprintf(`{"type":"event_msg","payload":{"type":"task_complete","turn_id":%q,"last_agent_message":"done"}}`, turn))
+	}
+	send := func() string { return csHook(t, "PostToolUse", csParent, parent, dir) }
+	emit(csChild2, abort("old"))
+	send()
+	emit(csChild, abort("a"))
+	mixed := csHook(t, "UserPromptSubmit", csParent, parent, dir)
+	if !strings.Contains(mixed, "本次需要判定结果的子会话为 "+csChild+"。") || !strings.Contains(mixed, csChild2) || !strings.Contains(mixed, csLate) || strings.Contains(mixed, "分钟，被中断") || !strings.Contains(mixed, "仍待回复") {
+		t.Error("未单独标明需要跟进的会话", mixed)
+	}
+	input := jsonBody(map[string]string{"cwd": dir, "session_id": csChild, "transcript_path": logs[csChild]})
+	if err := codexHookSeen("UserPromptSubmit", strings.NewReader(input), dir, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := send(); !strings.Contains(got, csChild) || strings.Contains(got, "未达标") {
+		t.Error("直接打字应通知主会话，不能把同一次中断当成新停工", got)
+	}
+	emit(csChild, abort("b"))
+	if !strings.Contains(send(), "被中断") {
+		t.Error("第二次中断被吞")
+	}
+	same("c")
+	send()
+	same("d")
+	if !strings.Contains(send(), "done") || strings.Contains(send(), csChild) {
+		t.Error("相同答复的新一轮必须送达一次")
+	}
+	if err := writeFile(successorFile(csChild2), []byte(csLate)); err != nil {
+		t.Fatal(err)
+	}
+	emit(csChild2, `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"x","error":{"message":"400"}}}`)
+	if got := send(); !strings.Contains(got, "已登记接任者") || strings.Contains(got, "未达标") {
+		t.Error("已有接任者时又要求派人", got)
+	}
+	emit(csChild, abort("e"))
+	const n = 8
+	start := make(chan struct{})
+	results := make(chan string, n)
+	for range n {
+		go func() { <-start; results <- coordinationUpdate(csParent) }()
+	}
+	close(start)
+	var count int
+	for range n {
+		if strings.Contains(<-results, "未达标") {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("同一结束事件并发提醒 %d 次", count)
 	}
 }

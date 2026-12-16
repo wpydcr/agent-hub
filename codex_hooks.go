@@ -855,9 +855,9 @@ func confirmSuccessor(old, next string) error {
 	return writeFile(successorFile(old)+".started", []byte(next))
 }
 
-func childReport(parent, child string) (reply string, visible bool) {
+func childReport(parent, child string) (reply childReply, visible bool) {
 	if !sessRE.MatchString(child) || child == parent || codexArchived(child) {
-		return "", false
+		return childReply{}, false
 	}
 	chain := successorChain("", child)
 	if len(chain) == 1 {
@@ -873,14 +873,16 @@ func childReport(parent, child string) (reply string, visible bool) {
 				break
 			}
 			if started, _ := os.ReadFile(successorFile(old) + ".started"); string(started) == next {
-				return "", false
+				return childReply{}, false
 			}
 		}
 	}
-	if reply := latestChildReply(child); strings.HasPrefix(reply, "报错结束") {
-		return reply + "。已登记接任者 " + chain[len(chain)-1] + "，仅核对接手进度，不重复开会话", true
+	if reply := latestChildReply(child); strings.HasPrefix(reply.text, "报错结束") {
+		reply.assigned = true
+		reply.text += "。已登记接任者 " + chain[len(chain)-1] + "，仅核对接手进度，不重复开会话"
+		return reply, true
 	}
-	return "", false
+	return childReply{}, false
 }
 
 // 子会话报错结束后，主协调会话结束这一轮前拦一次。恢复后复发再提醒。
@@ -899,7 +901,7 @@ func childErrorStop(sid string) string {
 	unassigned := false
 	for _, r := range readChildren(sid) {
 		reply, _ := childReport(sid, r.Session)
-		if !strings.HasPrefix(reply, "报错结束") {
+		if !strings.HasPrefix(reply.text, "报错结束") {
 			continue
 		}
 		failure := callsBeforeError(r.Session)
@@ -908,8 +910,8 @@ func childErrorStop(sid string) string {
 			continue
 		}
 		seen[key] = true
-		unassigned = unassigned || successorOf("", r.Session) == ""
-		fmt.Fprintf(&b, "- %s：%s。%s\n", r.Session, reply, failure.at)
+		unassigned = unassigned || !reply.assigned
+		fmt.Fprintf(&b, "- %s：%s。%s\n", r.Session, reply.text, failure.at)
 		if len(failure.calls) > 0 {
 			fmt.Fprintf(&b, "  本次故障前最后调用的工具：\n  · %s\n", strings.Join(failure.calls, "\n  · "))
 		}
@@ -932,6 +934,26 @@ func childFeedback(sid string, mode feedbackMode) string {
 		return ""
 	}
 	file := filepath.Join(hubHome(), "sessions", sid+".feedback")
+	if mode == feedbackSnapshot {
+		return renderChildFeedback(sid, mode, file)
+	}
+	// 并发工具会同时结束。读、判断、写签收记录必须在同一把锁里。
+	if _, err := os.Stat(childrenFile(sid)); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
+			return ""
+		}
+	}
+	var text string
+	if err := withFileLock(file+".lock", func() error {
+		text = renderChildFeedback(sid, mode, file)
+		return nil
+	}); err != nil {
+		return "[agent-hub 协调] 暂时无法核对子会话进度：" + err.Error() + "\n"
+	}
+	return text
+}
+
+func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 	var before []byte
 	var previous map[string]string
 	if mode != feedbackSnapshot {
@@ -940,16 +962,17 @@ func childFeedback(sid string, mode feedbackMode) string {
 	}
 	current := make(map[string]string)
 	var b strings.Builder
-	stopped := false // 有上次提示以后才停下的子会话
+	var stopped []string
+	children := readChildren(sid)
 	tasks := make(map[string]string)
 	var all []string
-	for _, r := range readChildren(sid) {
+	for _, r := range children {
 		if t := childTask(r.Session); t != "" && sessRE.MatchString(r.Session) && !codexArchived(r.Session) {
 			tasks[r.Session] = t
 			all = append(all, t)
 		}
 	}
-	for _, r := range readChildren(sid) {
+	for _, r := range children {
 		reply, visible := childReport(sid, r.Session)
 		if !visible {
 			continue
@@ -957,9 +980,17 @@ func childFeedback(sid string, mode feedbackMode) string {
 		user := lastHook(r.Session, "UserPromptSubmit")
 		// Stop 先于 task_complete，不能用它的时间代替答复变化。普通工具活动也不重发。
 		if mode != feedbackSnapshot {
-			current[r.Session] = hashOf([]byte(fmt.Sprintln(r.Root, user, reply)))
-			if mode == feedbackChanges && current[r.Session] == previous[r.Session] {
+			// 展示变化与新停工分开判断。直接打字和接任登记都会改展示，不代表又停了一次。
+			display := hashOf([]byte(fmt.Sprintln(r.Root, user, reply.text)))
+			old, lastEvent, hasEvent := strings.Cut(previous[r.Session], ":")
+			current[r.Session] = display + ":" + reply.event
+			// 升级时旧版只有展示签名，原样不重复派发。
+			same := old == display && (!hasEvent || lastEvent == reply.event)
+			if mode == feedbackChanges && same {
 				continue
+			}
+			if reply.event != "" && !reply.assigned && !same && lastEvent != reply.event {
+				stopped = append(stopped, r.Session)
 			}
 		}
 		// 取本程序钩子记录里的时间，不取 rollout 修改时间：Windows 上 Codex 一直开着 rollout 追加写，
@@ -969,6 +1000,9 @@ func childFeedback(sid string, mode feedbackMode) string {
 			if t := lastHook(r.Session, e.name); t.After(last) {
 				last = t
 			}
+		}
+		if reply.at.After(last) {
+			last = reply.at
 		}
 		when := "钩子没运行过"
 		if !last.IsZero() {
@@ -987,15 +1021,14 @@ func childFeedback(sid string, mode feedbackMode) string {
 			fmt.Fprintf(&b, "，项目 %s", r.Root)
 		}
 		// 只写最近活动时刻，看不出它已经停了：那台电脑一个子会话没达标就结束，协调会话把它移出轮询，近 7 小时没人接着做（12-16 监控报，A20e3）。
-		if reply != "" && reply != "仍待回复" {
-			stopped = stopped || mode != feedbackSnapshot && current[r.Session] != previous[r.Session]
+		if reply.event != "" {
 			b.WriteString("，已停")
-			if !last.IsZero() {
-				fmt.Fprintf(&b, " %d 分钟", int(now().Sub(last).Minutes()))
+			if !reply.at.IsZero() && !reply.at.After(now()) {
+				fmt.Fprintf(&b, " %d 分钟", int(now().Sub(reply.at).Minutes()))
 			}
 		}
-		if reply != "" {
-			fmt.Fprintf(&b, "，%s", reply)
+		if reply.text != "" {
+			fmt.Fprintf(&b, "，%s", reply.text)
 		}
 		b.WriteString("\n")
 	}
@@ -1007,8 +1040,8 @@ func childFeedback(sid string, mode feedbackMode) string {
 	if b.Len() == 0 {
 		return ""
 	}
-	if stopped { // 复查和停下复核只读清单，不给这个动作；早就停下的不重发。
-		b.WriteString("刚停下的子会话没有人在做了。现在给每个写一行：会话｜用户要的（引原话）｜实测结果｜达标、未达标或待用户。未达标的，写完就派人接着做，不要只把它移出轮询。被中断或等答复的，先用 read_thread 看是不是用户叫停的。\n")
+	if len(stopped) > 0 { // 复查和停下复核只读清单，不给这个动作；早就停下的不重发。
+		fmt.Fprintf(&b, "本次需要判定结果的子会话为 %s。先用 read_thread 核实用户是否叫停、是否已有人接手。逐一写明会话、用户原话、实测结果和结论（达标、未达标或待用户）。用户叫停、正在等用户或已有接任者的，不另派人。其余未达标的，写完就派人接着做，核实实际接手和写回。\n", strings.Join(stopped, "、"))
 	}
 	if mode == feedbackChanges && len(previous) > 0 {
 		return "[agent-hub 协调] 以下只列有变化的子会话。跟进未完项，核对用户直接打字的内容后再分工。\n" + b.String()

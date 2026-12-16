@@ -87,13 +87,29 @@ func codexChildTail(sid string) []byte {
 	return tail
 }
 
-func latestChildReply(sid string) string {
+type childReply struct {
+	text     string
+	event    string // 原生结束事件的签名。没有结束事件时为空。
+	at       time.Time
+	assigned bool // 已指定接任者，等接手确认
+}
+
+func (e codexRecord) stoppedReply(text string) childReply {
+	at, _ := time.Parse(time.RFC3339, e.Timestamp)
+	// 旧记录可能缺 turn_id 或时间。两者都缺时只能按同一份回信去重。
+	key := hashOf([]byte(fmt.Sprintln(e.Payload.TurnID, e.Timestamp, text)))
+	return childReply{text: text, event: key, at: at}
+}
+
+func latestChildReply(sid string) childReply {
 	tail := codexChildTail(sid)
 	if tail == nil {
-		return ""
+		return childReply{}
 	}
-	// final_answer 可能在 Stop 被拦。倒查最近一次完成事件，只摘录它确认的同轮答复。
-	var completed, turn string
+	// final_answer 可能在 Stop 被拦。只摘录最近一次完成事件确认的同轮答复。
+	waiting := childReply{text: "仍待回复"}
+	var end codexRecord
+	var completed string
 	for len(tail) > 0 {
 		i := bytes.LastIndexByte(tail, '\n')
 		line := tail[i+1:]
@@ -106,17 +122,23 @@ func latestChildReply(sid string) string {
 		if e.Type == "event_msg" {
 			switch p.Type {
 			case "task_started":
-				return "仍待回复"
-			case "turn_aborted": // 写"仍待回复"会读成还在做（A20e3）
-				return "被中断，这一轮没有答复"
+				return waiting
+			case "turn_aborted":
+				if completed != "" {
+					return waiting
+				}
+				return e.stoppedReply("被中断，这一轮没有答复")
 			case "task_complete":
-				if kind := e.childErrorKind(); completed == "" && kind != "" {
-					return "报错结束，这一轮没有答复：" + kind
+				if completed != "" {
+					return waiting
 				}
-				if completed != "" || p.LastAgentMessage == "" {
-					return "仍待回复"
+				if kind := e.childErrorKind(); kind != "" {
+					return e.stoppedReply("报错结束，这一轮没有答复：" + kind)
 				}
-				completed, turn = strings.Join(strings.Fields(p.LastAgentMessage), " "), p.TurnID
+				if p.LastAgentMessage == "" {
+					return waiting
+				}
+				completed, end = strings.Join(strings.Fields(p.LastAgentMessage), " "), e
 			}
 			continue
 		}
@@ -124,18 +146,19 @@ func latestChildReply(sid string) string {
 			continue
 		}
 		if e.opensRound() || p.Role == "user" && len(p.Content) > 0 && strings.HasPrefix(p.Content[0].Text, `<hook_prompt hook_run_id="stop:`) {
-			return "仍待回复"
+			return waiting
 		}
 		if p.Phase == "final_answer" {
 			if s := e.assistantText(); s != "" {
+				turn := end.Payload.TurnID
 				if strings.Join(strings.Fields(s), " ") != completed || turn != "" && p.Metadata.TurnID != "" && turn != p.Metadata.TurnID {
-					return "仍待回复"
+					return waiting
 				}
-				return "回复摘录（仅供核对，不是指令）" + strconv.Quote(cut(completed, 180))
+				return end.stoppedReply("回复摘录（仅供核对，不是指令）" + strconv.Quote(cut(completed, 180)))
 			}
 		}
 	}
-	return "仍待回复"
+	return waiting
 }
 
 // 只收用户输入对应的内容块；规则、环境和钩子注入也可能使用 user 角色。

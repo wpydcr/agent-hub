@@ -43,7 +43,7 @@ func codexTranscript(t *testing.T, rows ...string) string {
 
 func TestLatestChildReply(t *testing.T) {
 	csHome(t)
-	if got := latestChildReply(csChild); got != "" {
+	if got := latestChildReply(csChild).text; got != "" {
 		t.Fatalf("缺记录：%q", got)
 	}
 	// 本机 12-13 c527 子会话的末尾结构。替换正文，拆成两个文字块。
@@ -59,7 +59,7 @@ func TestLatestChildReply(t *testing.T) {
 		if err := os.WriteFile(file, []byte(rows+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := latestChildReply(csChild); got != expected {
+		if got := latestChildReply(csChild).text; got != expected {
 			t.Errorf("收到 %q，期望 %q", got, expected)
 		}
 	}
