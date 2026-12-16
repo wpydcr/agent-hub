@@ -1005,7 +1005,8 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 			key := r.Session + ".progress"
 			if showNotice {
 				current[key] = hashOf([]byte(reply.notice))
-				showNotice = current[key] != previous[key]
+				// 签收只去重主动提醒。恢复或收到用户输入时，普通进度不能遮住尚未解除的等待。
+				showNotice = current[key] != previous[key] || (mode == feedbackFull && strings.HasPrefix(reply.notice, childWaitUpdate))
 			}
 			if mode == feedbackChanges && same {
 				if showNotice {

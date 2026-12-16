@@ -575,12 +575,24 @@ func TestChildProgressFeedback(t *testing.T) {
 	if got := poll(); strings.Contains(got, csChild) {
 		t.Fatal("不应重发等待", got)
 	}
+	for _, event := range []string{"SessionStart", "UserPromptSubmit"} {
+		got := csHook(t, event, csParent, parent, root)
+		if strings.Count(got, wait) != 1 || !strings.Contains(got, "另一项工作有进展") {
+			t.Errorf("%s 丢失未解除的等待或最新进度", event)
+		}
+		if got := poll(); strings.Contains(got, csChild) {
+			t.Errorf("%s 后工具重复提醒等待", event)
+		}
+	}
 	emit(message(wait))
 	if got := poll(); strings.Contains(got, csChild) {
 		t.Fatal("普通进度清除了签收", got)
 	}
 	emit(message("等待结束：恢复供电"), message("开始测量"))
 	check("等待结束：恢复供电")
+	if got := csHook(t, "SessionStart", csParent, parent, root); strings.Contains(got, wait) || !strings.Contains(got, "开始测量") {
+		t.Error("等待解除后恢复了旧请求或丢失最新进度")
+	}
 	if got := childrenText(csParent); !strings.Contains(got, "开始测量") {
 		t.Fatal("查询漏掉最新进度", got)
 	}
