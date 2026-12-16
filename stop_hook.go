@@ -37,17 +37,18 @@ const (
 	// 接在 stopLaterText 前面：复核派出以后动过手，可能已经做完，也可能只做了一件（A21b2c1f）
 	stopActedText = "复核派出以后你动过手。未做的都已做完，就现在运行下面的 review 命令复核；还有没做的，"
 	// 只剩"继续做"的理由（复核判继续、清单有未做）时不叫立刻复核：96c3 被拦 3 秒后没做事就重派了一次（A21b2c1e）
-	stopLaterText = "现在不要重派复核。" + continueOrder + "写节点、报阶段结论都不算做成。未做项处理完后，再在 %s 运行 `%s` 复核；确实做不下去，写明卡点和缺什么再结束。"
+	stopLaterText   = "现在不要重派复核。" + continueOrder + "写节点、报阶段结论都不算做成。未做项处理完后，再在 %s 运行 `%s` 复核；确实做不下去，写明卡点和缺什么再结束。"
 	stopWatchedText = "先做完本会话能做的。只剩等子会话时，Goal 照原生规则标 blocked，结束本轮：兜底提醒会叫醒你，等的时候不用再复核。"
-	listTodo      = "停下复核的清单标了未做：" // 只有未做时用它开头；漏列、引错行、待用户判交付或阻塞是复核本身无效，要立刻重做
-	stopDoText    = "现在在 %s 运行 `%s`，按输出派停下复核（材料里有本轮记录和你的问句）。按复核结论做：自己能定的就接着做，复核判该问才问，并附上依据。最后照常给用户完整答复，不以一行核对代替。"
+	listTodo        = "停下复核的清单标了未做：" // 只有未做时用它开头；漏列、引错行、待用户判交付或阻塞是复核本身无效，要立刻重做
+	stopDoText      = "现在在 %s 运行 `%s`，按输出派停下复核（材料里有本轮记录和你的问句）。按复核结论做：自己能定的就接着做，复核判该问才问，并附上依据。最后照常给用户完整答复，不以一行核对代替。"
 )
 
 type stopTurn struct {
 	round   int // 本轮起点在会话记录里的行号；0 表示没找到起点
 	ask     bool
 	acted   bool
-	actedAt int // 最后一次动手的行号
+	edited  bool // 上次复核派出后出现过文件改动，随后查询不能覆盖
+	actedAt int  // 最后一次动手的行号
 	waiting bool
 	hub     []string // Claude：本轮派出、还没交回的 agent-hub 子代理（A21a12）
 	check   stopCheck
@@ -156,7 +157,7 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	}
 	// 子会话在跑、兜底提醒也开着：判"继续"只拦一次，不因查过进度又叫它复核。真实主会话被反复拦，
 	// 只好在同一轮里等，提醒就进不来（A20e6）。子会话都停了，照旧要复核，交付前的检查没有省。
-	watched := s.Continue && childrenRunning(sid, stopWaitMax) && hasTimer(sid)
+	watched := s.Continue && !t.edited && childrenRunning(sid, stopWaitMax) && hasTimer(sid)
 	if t.acted && !pending && !s.Act && t.actedAt > s.Later && !watched {
 		// 照"继续"的判词做事必然动手。并进来就一律叫它立刻重派，越照做越空转。
 		// 没做完就接着做，做完了才复核；之后又动了手，再停时照旧要求复核（A21b2c1f）。
@@ -468,7 +469,6 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 	var check stopCheck
 	seen := reviewPaths{}
 	var work string
-	edited := false // 复核派出以后改过文件
 	children := reportingThreads(sid)
 	fh, err := os.Open(transcript)
 	if err != nil {
@@ -497,13 +497,13 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 					if c.opensRound() && !c.followUp(children) {
 						t.round, t.acted, t.handoff = n, false, false
 						check = stopCheck{}
-						work, edited = "", false
+						work, t.edited = "", false
 					}
 					first := check.verdict == ""
 					check.receive(c)
 					// 等判词时跑的命令（记笔记、清临时文件）不算照判词做的事：判"继续"本来就没做完，
 					// 算进去就会被叫去重派、review 也不沿用刚到的判词（A21b2c1f）。判交付照旧算。
-					if first && check.verdict == "继续" && !edited {
+					if first && check.verdict == "继续" && !t.edited {
 						t.acted = false
 					}
 				}
@@ -526,7 +526,7 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 					// 只有新的有效复核才能替换上次决定及待核对的执行记录。
 					if reviewed {
 						check = stopCheck{path: path}
-						work, edited = "", false
+						work, t.edited = "", false
 					}
 				case "SubAgentActivity":
 					item := e.Payload.Item
@@ -540,7 +540,7 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 					check.activity(item, e.Timestamp)
 				case "FileChange":
 					t.handoff = false
-					t.acted, t.actedAt, edited = true, n, true
+					t.acted, t.actedAt, t.edited = true, n, true
 				}
 			}
 		}
@@ -840,7 +840,7 @@ func listVerdict(reply string) string {
 // known 是当时已有的输入行，pending 的空值表示交代过、已销。
 // gaps 按时间记每次标未做时写的缺口；撤回、取代或连着两次标已做才清空：误标一次已做就从头数，打转的行永远数不满。
 // 做不到的行留在清单里，以后能改回未做（A21b12g）。
-func recordMarks(reply string, known map[int]bool, pending map[int]string, gaps map[int][]string) {
+func recordMarks(reply string, known map[int]bool, pending map[int]string, gaps map[int][]string) map[int]string {
 	marks := map[int]string{}
 	// Stop 先更新历史再查整份清单。重复行不能先销项。
 	counts := map[int]int{}
@@ -871,6 +871,7 @@ func recordMarks(reply string, known map[int]bool, pending map[int]string, gaps 
 			gaps[n] = append(gaps[n], cut(gap, 120))
 		}
 	}
+	return marks
 }
 
 // 放行校验：整份清单都要有效。

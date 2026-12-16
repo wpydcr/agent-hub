@@ -99,18 +99,32 @@ const stuckHead = "## 反复未做的要求\n"
 // 逐项填，不只给原则：只写"没有更近就换路线"时，复核把"换一段接着查"叫作换路线，三样都没写（A21b12d3 首个真实样本）。
 const stuckRule = "写成：- 第 N 行：未做｜缺什么｜试过几次、留下几次、近了多少｜换什么做法、怎么比。换一处接着查不算换。稳步接近、用户指定或只在等交回的，写不换的理由。已分派的让该路换。"
 
+type reviewOrder struct {
+	seq  int
+	text string
+}
+
 // orders 是历次复核叫做的事。没有它，复核每次都当第一次叫：四个真实样本都又叫"再查一处"，也都没写出试过几次（A21b12d3）。
-func stuckText(must []int, pending map[int]string, gaps map[int][]string, orders []string) string {
+func stuckText(must []int, pending map[int]string, gaps map[int][]string, orders map[int][]reviewOrder) string {
 	s := ""
+	selected := map[int]string{}
 	for _, n := range must {
 		if g := gaps[n]; len(g) >= stuckAfter && strings.HasPrefix(pending[n], "未做") {
+			for _, order := range orders[n] {
+				selected[order.seq] = order.text
+			}
 			s += fmt.Sprintf("- 第 %d 行已标 %d 次未做。最近 5 次的缺口，从旧到新：%s\n", n, len(g), strings.Join(g[len(g)-5:], " → "))
 		}
 	}
 	if s == "" {
 		return ""
 	}
-	if last := orders[max(0, len(orders)-5):]; len(last) > 0 {
+	seq := slices.Sorted(maps.Keys(selected))
+	if len(seq) > 0 {
+		var last []string
+		for _, i := range seq[max(0, len(seq)-5):] {
+			last = append(last, selected[i])
+		}
 		s += fmt.Sprintf("最近 %d 次复核叫做的事，从旧到新：\n- %s\n", len(last), strings.Join(last, "\n- "))
 	}
 	return stuckHead + "\n" + s + stuckRule + "\n\n"
@@ -159,7 +173,8 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 	var scope, checkScope string
 	owner := map[int]string{}
 	all, pending, gaps := map[int]bool{}, map[int]string{}, map[int][]string{}
-	orders := map[string][]string{}
+	orders := map[int][]reviewOrder{}
+	seq := 0
 	var check stopCheck
 	seen := reviewPaths{}
 	var claude claudeReview
@@ -176,7 +191,12 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 		maps.DeleteFunc(known, func(n int, _ bool) bool { return owner[n] != scope })
 	}
 	applyReply := func(reply string) {
-		recordMarks(reply, known, pending, gaps)
+		marks := recordMarks(reply, known, pending, gaps)
+		for n := range marks {
+			if len(gaps[n]) == 0 {
+				delete(orders, n)
+			}
+		}
 		if _, rest, _ := strings.Cut(strings.TrimSpace(reply), "\n"); listVerdict(reply) == "继续" {
 			// 复核不总按顺序写：本机 23 份真实判词里，6 份先写清单，3 份先写依据。去掉清单行，从写"动作"处取，没有就取开头。
 			rest = listRE.ReplaceAllString(rest, "")
@@ -184,7 +204,14 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 				rest = rest[at[0]:]
 			}
 			if s := strings.Join(strings.Fields(rest), " "); s != "" {
-				orders[checkScope] = append(orders[checkScope], cut(s, 120))
+				seq++
+				order := reviewOrder{seq, cut(s, 120)}
+				for n, mark := range marks {
+					if strings.HasPrefix(mark, "未做｜") {
+						old := orders[n]
+						orders[n] = append(old[max(0, len(old)-4):], order)
+					}
+				}
 			}
 		}
 		if checkScope == "" && ledger < 0 && listRE.MatchString(reply) {
@@ -446,7 +473,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 		open = "已弹给用户、没有提问框答复的提问：\n" + open + "用户在那之后打字答过的，按那句核。没答又确实要用户同意或提供的，它管到的输入标待用户。\n\n"
 	}
 	list := "## 停下复核清单要逐条交代的输入\n\n第 " + lineList(must) + " 行（原文见来源索引）。\n\n" + carried + last + open + listFormat
-	return boundary + list + stuckText(must, pending, gaps, orders[scope]) + checkIndex + fmt.Sprintf("最近输入之后的原生范围：第 %d–%d 行。以下保留助手可见原文、工具参数、结果及源行。完整原要求见来源索引。成败不按输出关键词推断；退出码只代表该命令，不能证明用户结果。\n\n## 最近输入之后的原生记录\n\n%s", start, end, &records) + latest, sourceIndex, must, all, nil
+	return boundary + list + stuckText(must, pending, gaps, orders) + checkIndex + fmt.Sprintf("最近输入之后的原生范围：第 %d–%d 行。以下保留助手可见原文、工具参数、结果及源行。完整原要求见来源索引。成败不按输出关键词推断；退出码只代表该命令，不能证明用户结果。\n\n## 最近输入之后的原生记录\n\n%s", start, end, &records) + latest, sourceIndex, must, all, nil
 }
 
 func lineList(lines []int) string {

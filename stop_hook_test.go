@@ -1215,12 +1215,46 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 		if i == 4 { // 清单和依据写在动作前面
 			form = "继续\n清单：\n- 第 1 行：未做｜仍差 5 分\n依据：步骤 7\n动作：再查第 %d 处"
 		}
+		if i == stuckAfter {
+			line := strings.Count(orders, "\n") + 1
+			orders = round(orders+later, fmt.Sprintf("继续\n动作：修复按钮\n- 第 1 行：待用户｜缺报告来源\n- 第 %d 行：未做｜按钮无效", line))
+			form += fmt.Sprintf("\n- 第 %d 行：已做｜按钮可用", line)
+		}
 		orders = round(orders, fmt.Sprintf(form, i))
 	}
 	orders = round(orders, "交付\n动作：收尾\n- 第 1 行：未做｜仍差 5 分")
 	os.WriteFile(tr, []byte(orders+later), 0600)
 	if body, _, _, _, err := reviewScan("codex", tr, sid); err != nil || !strings.Contains(body, "最近 5 次复核叫做的事，从旧到新：\n- 动作：再查第 4 处\n- 动作：再查第 5 处\n") || !strings.Contains(body, "- 动作：再查第 8 处\n"+stuckRule) {
 		t.Errorf("材料没列历次复核叫做的事：%v %.1500s", err, body)
+	}
+	// 同次检查有两个欠项，动作只列一次。销项后同一行再欠，不带回旧动作。
+	both := codexCorrection + "\n" + later
+	for i := 1; i <= stuckAfter; i++ {
+		both = round(both, fmt.Sprintf("继续\n动作：共同核对%d\n- 第 1 行：未做｜报告\n- 第 2 行：未做｜网页", i))
+	}
+	if err := os.WriteFile(tr, []byte(both), 0600); err != nil {
+		t.Fatal(err)
+	}
+	body, _, _, _, err := reviewScan("codex", tr, sid)
+	_, section, _ := strings.Cut(body, stuckHead)
+	section, _, _ = strings.Cut(section, stuckRule)
+	if err != nil || strings.Count(section, "共同核对8") != 1 || !strings.Contains(section, "共同核对4") {
+		t.Errorf("同一次复核重复列动作：%v %s", err, section)
+	}
+	for range 2 {
+		both = round(both, "交付\n- 第 1 行：已做｜归档\n- 第 2 行：已做｜发布")
+	}
+	for range stuckAfter {
+		both = round(both, "继续\n- 第 1 行：未做｜新版本缺来源")
+	}
+	if err := os.WriteFile(tr, []byte(both), 0600); err != nil {
+		t.Fatal(err)
+	}
+	body, _, _, _, err = reviewScan("codex", tr, sid)
+	_, section, _ = strings.Cut(body, stuckHead)
+	section, _, _ = strings.Cut(section, stuckRule)
+	if err != nil || !strings.Contains(section, "新版本缺来源") || strings.Contains(section, "共同核对") {
+		t.Errorf("已经结清的动作又出现：%v %s", err, section)
 	}
 	// 误标过已做的行，后面的复核又标未做：最后一次标法为准，还要列（A21b12c）。
 	os.WriteFile(tr, []byte(round(round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜只查了最差一轮")+later, "继续\n- 第 1 行：未做｜其余几轮没查\n- 第 6 行：已做｜长测报告")+later), 0600)

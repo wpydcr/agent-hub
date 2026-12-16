@@ -953,6 +953,36 @@ func TestStopWhileWatchingChildren(t *testing.T) {
 	os.MkdirAll(filepath.Dir(timer), 0o777)
 	on := []byte(fmt.Sprintf("kind = \"heartbeat\"\nprompt = %q\nstatus = \"ACTIVE\"\ntarget_thread_id = %q\n", timerMark+"核进度", csParent))
 	os.WriteFile(timer, on, 0o600)
+	// 等待期间只查进度可以停。改了文件，即使随后只查进度，也要复核。
+	log := reviewRoundWriter(t, parent, csParent)(codexCorrection+"\n", "继续\n- 第 1 行：未做｜等子会话")
+	stop := func(extra string) string {
+		t.Helper()
+		if err := os.WriteFile(parent, []byte(log+extra), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		raw := jsonBody(map[string]any{"session_id": csParent, "transcript_path": parent, "stop_hook_active": extra != ""})
+		if err := stopHook("codex", []byte(raw), dir, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	poll := `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","exit_code":0}}}`
+	if got := stop(""); !strings.Contains(got, stopWatchedText) {
+		t.Fatalf("没有进入等待状态：%s", got)
+	}
+	if got := stop(poll); strings.Contains(got, "block") {
+		t.Errorf("只查进度也要求重派：%s", got)
+	}
+	for _, path := range []string{"report.md", "index.html"} {
+		edit := fmt.Sprintf(`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","changes":[{"path":"%s"}]}}}`, path)
+		if got := stop(edit + "\n" + poll); !strings.Contains(got, stopActText) {
+			t.Errorf("等待期间改了 %s 未要求复核：%s", path, got)
+		}
+		os.Remove(filepath.Join(hubHome(), "sessions", csParent+".stop.json"))
+		stop("")
+	}
+
 	turn := stopTurn{round: 5, acted: true, actedAt: 10, check: stopCheck{path: "/root/x", completed: true, verdict: "继续"}}
 	if got := stopReason("codex", csParent, parent, turn); !strings.Contains(got, stopWatchedText) || strings.Contains(got, "review --tool") {
 		t.Fatalf("第一次应叫它做完能做的就结束：%s", got)
