@@ -1154,12 +1154,12 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 	for range stallEvery {
 		stalled = round(stalled, "继续\n- 第 1 行：未做｜A\n- 第 2 行：未做｜B\n"+last)
 	}
-	for _, tc := range []struct{ suffix, want string }{{"", "第 2 行已累计"}, {codexCorrection + "\n", ""}} {
+	for _, tc := range []struct{ suffix, want string }{{"", "第 2 行已累计"}, {codexCorrection + "\n", sizeRule}} {
 		if err := os.WriteFile(tr, []byte(stalled+tc.suffix), 0600); err != nil {
 			t.Fatal(err)
 		}
 		_, _, notice, _, _, err := reviewScan("codex", tr, sid)
-		if err != nil || tc.want == "" && notice != "" || !strings.HasPrefix(notice, tc.want) {
+		if err != nil || !strings.HasPrefix(notice, tc.want) {
 			t.Fatalf("提醒 %q，预期 %q：%v", notice, tc.want, err)
 		}
 	}
@@ -1302,7 +1302,7 @@ func TestReviewStall(t *testing.T) {
 		body, err := os.ReadFile(filepath.Join(hubHome(), "sessions", sid+".review.md"))
 		list, _, _ := strings.Cut(string(body), "交回时第一行仍写决定")
 		want = undone >= stallEvery && lastMark == "未做｜没达标"
-		if got := strings.Contains(list, fmt.Sprintf("- 第 1 行上次标未做｜没达标（累计 %d 次）\n", undone)) && strings.Contains(list, "标了累计次数的行，先看整体"); err != nil || got != want || !want && strings.Contains(list, "标了累计次数的行") {
+		if got := strings.Contains(list, fmt.Sprintf("- 第 1 行上次标未做｜没达标（累计 %d 次）\n", undone)) && strings.Contains(list, "标了累计次数的行，先看整体") && strings.Contains(list, sizeRule) && strings.Contains(out.String(), sizeRule); err != nil || got != want || !want && strings.Contains(list, "标了累计次数的行") {
 			t.Fatalf("已标 %d 次未做、上次标 %s，材料应要求先看整体=%v：%v %s", undone, lastMark, want, err, list)
 		}
 		name := "/root/" + reviewTask(t, out.String())
