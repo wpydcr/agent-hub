@@ -1037,6 +1037,52 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 		done := event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "completed", "agent_thread_id": "t" + name})
 		return rows + event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": out.String()}) + started + done + string(b) + "\n"
 	}
+	// 首次复核前连发三条。之后即使检查者漏写、重复写，未核实的中间一条也不能消失。
+	burst := strings.Repeat(codexCorrection+"\n", 3)
+	last := "- 第 3 行：已做｜报告"
+	check := func(log, want, gap string) {
+		t.Helper()
+		if err := os.WriteFile(tr, []byte(log), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, _, must, _, err := reviewScan("codex", tr, sid)
+		if err != nil || fmt.Sprint(must) != want {
+			t.Fatalf("要核对 %s，实际 %v，错误 %v", want, must, err)
+		}
+		turn, _ := codexStopTurn(tr, sid, "")
+		if gap == "" && turn.list != "" || !strings.Contains(turn.list, gap) {
+			t.Fatalf("应含 %q，实际 %q", gap, turn.list)
+		}
+	}
+	check(burst, "[1 2 3]", "")
+	// 只有重复行或没有清单时，复核被拦的草稿不能把上轮输入变成旧历史。
+	draft := `{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"已做"}]}}` + "\n"
+	for _, report := range []string{"交付", "交付\n- 第 2 行：已做｜A\n- 第 2 行：已做｜A"} {
+		log := round(burst, report) + draft + codexCorrection + "\n"
+		check(log, "[1 2 3 9]", "")
+	}
+
+	missed := round(burst, "交付\n- 第 1 行：已做｜导入\n"+last)
+	check(missed, "[2 3]", "漏了第 2 行")
+	ok := "- 第 2 行：已做｜导出结果\n"
+	double := round(missed, "交付\n"+ok+ok+last)
+	check(double, "[2 3]", "重复列出第 2 行")
+	check(round(double, "交付\n"+ok+last), "[3]", "")
+	// 第 1 行累计 9 次时，第 2 行刚满 8 次。后者应独立提醒。
+	stalled := round(burst, "继续\n- 第 1 行：未做｜A\n- 第 2 行：待用户｜B\n"+last)
+	for range stallEvery {
+		stalled = round(stalled, "继续\n- 第 1 行：未做｜A\n- 第 2 行：未做｜B\n"+last)
+	}
+	for _, tc := range []struct{ suffix, want string }{{"", "第 2 行已累计"}, {codexCorrection + "\n", ""}} {
+		if err := os.WriteFile(tr, []byte(stalled+tc.suffix), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, notice, _, _, err := reviewScan("codex", tr, sid)
+		if err != nil || tc.want == "" && notice != "" || !strings.HasPrefix(notice, tc.want) {
+			t.Fatalf("提醒 %q，预期 %q：%v", notice, tc.want, err)
+		}
+	}
+
 	first := round(codexCorrection+"\n", "继续\n- 第 1 行：未做｜没达标")
 	later := strings.Replace(codexCorrection, "没做完你为什么停下来", "先做长测", 1) + "\n"
 	n := strings.Count(first, "\n") + 1
@@ -1286,6 +1332,12 @@ func TestLongOpenLineNeedsTwoDone(t *testing.T) {
 	mark("已做｜只查了一轮")
 	if got := list(); got != "[1 9]" {
 		t.Errorf("标满次数的用户原话要再核一遍，转来的不用：%s", got)
+	}
+	for _, first := range []string{"已做｜同一份", "用户说不做｜第 9 行"} {
+		recordMarks("交付\n- 第 1 行："+first+"\n- 第 1 行：已做｜重复", known, pending, undone)
+		if got := list(); got != "[1 9]" {
+			t.Errorf("重复列出不能算第二次确认：%s", got)
+		}
 	}
 	mark("已做｜验收记录")
 	if got := list(); got != "[9]" {

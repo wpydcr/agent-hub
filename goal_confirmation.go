@@ -132,26 +132,36 @@ func confirmGoal(args []string, root string, out io.Writer) error {
 }
 
 type codexAnswer struct {
-	QuestionItemID           string `json:"questionItemId"`
-	CallID, Question, Answer string
-	Index                    int
+	QuestionItemID   string `json:"questionItemId"`
+	Question, Answer string
+	CallID           string `json:"-"`
+	Index            int    `json:"-"`
 }
 
-// Codex 桌面的问答封套。一个封套可以同时答几次提问。格式不对时返回空。
+func (a codexAnswer) matches(callID string, index int, title string) bool {
+	return a.CallID == callID && a.Index == index && a.Question == title
+}
+
+// Codex 桌面的一封回信可以同时答几次提问。逐项取出有答复的题。
 func codexAnswers(body string) (answers []codexAnswer) {
 	const start, end = "<send_user_message_question_reply>", "</send_user_message_question_reply>"
 	body = strings.TrimSpace(body)
 	if !strings.HasPrefix(body, start) || !strings.HasSuffix(body, end) || json.Unmarshal([]byte(strings.TrimSuffix(strings.TrimPrefix(body, start), end)), &answers) != nil {
 		return nil
 	}
-	for i := range answers {
+	valid := answers[:0]
+	for _, a := range answers {
 		name := ""
-		id := []any{&name, &answers[i].CallID, &answers[i].Index}
-		if json.Unmarshal([]byte(answers[i].QuestionItemID), &id) != nil || len(id) != 3 || name != "request_user_input_async" {
-			return nil
+		a.Index = -1 // JSON null 不改 int 的值，不能当作第 0 题。
+		id := []any{&name, &a.CallID, &a.Index}
+		if json.Unmarshal([]byte(a.QuestionItemID), &id) != nil || len(id) != 3 || name != "request_user_input_async" || a.CallID == "" || a.Index < 0 {
+			continue
+		}
+		if strings.TrimSpace(a.Question) != "" && strings.TrimSpace(a.Answer) != "" {
+			valid = append(valid, a)
 		}
 	}
-	return answers
+	return valid
 }
 
 // 按已知平台结构取证。不用同意词表，不要求目标全文复述。
@@ -188,8 +198,8 @@ func goalEvidence(tool string, question, reply []byte) (q, a string, err error) 
 				return "", "", invalid
 			}
 			for _, answer := range codexAnswers(ar.userText()) {
-				if answer.CallID != native.Payload.CallID || answer.Index < 0 || answer.Index >= len(args.Questions) || args.Questions[answer.Index].Title != answer.Question || strings.TrimSpace(answer.Question) == "" || strings.TrimSpace(answer.Answer) == "" {
-					return "", "", invalid
+				if answer.Index >= len(args.Questions) || !answer.matches(native.Payload.CallID, answer.Index, args.Questions[answer.Index].Title) {
+					continue
 				}
 				q += answer.Question + "\n"
 				a += answer.Answer + "\n"

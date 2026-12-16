@@ -578,11 +578,11 @@ func TestCodexOpenQuestions(t *testing.T) {
 		b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": map[string]any{"type": "AgentMessage", "id": id, "delivery": "async", "questions": qs}}})
 		return string(b) + "\n"
 	}
-	// 每项是 编号、序号、答复。
-	reply := func(answers ...[3]string) string {
+	// 每项是 编号、序号、题文、答复。
+	reply := func(answers ...[4]string) string {
 		var list []any
 		for _, a := range answers {
-			list = append(list, map[string]string{"questionItemId": `["request_user_input_async","` + a[0] + `",` + a[1] + `]`, "question": "问", "answer": a[2]})
+			list = append(list, map[string]string{"questionItemId": `["request_user_input_async","` + a[0] + `",` + a[1] + `]`, "question": a[2], "answer": a[3]})
 		}
 		b, _ := json.Marshal(list)
 		text, _ := json.Marshal("<send_user_message_question_reply>\n" + string(b) + "\n</send_user_message_question_reply>\n")
@@ -597,10 +597,12 @@ func TestCodexOpenQuestions(t *testing.T) {
 	}{
 		{"没答", typed + ask("c1", "能放开\n防火墙吗？"), []string{"- 第 2 行问：能放开 防火墙吗？（之后用户没说过话）\n"}, ""},
 		{"后来打字，提问仍列", typed + ask("c1", "甲？") + typed + typed, []string{"- 第 2 行问：甲？（之后用户打的字在第 3、4 行）\n"}, ""},
-		{"已答", typed + ask("c1", "甲？") + reply([3]string{"c1", "0", "可以"}), nil, head},
-		{"空答复不算答", typed + ask("c1", "甲？") + reply([3]string{"c1", "0", " "}), []string{"第 2 行问：甲？"}, ""},
-		{"一个封套答两次", typed + ask("c1", "甲？") + ask("c2", "乙？") + reply([3]string{"c1", "0", "可以"}, [3]string{"c2", "0", "可以"}), nil, head},
-		{"一次两问只答一个", typed + ask("c1", "甲？", "乙？") + reply([3]string{"c1", "1", "可以"}), []string{"第 2 行问：甲？"}, "乙？（"},
+		{"已答", typed + ask("c1", "甲？") + reply([4]string{"c1", "0", "甲？", "可以"}), nil, head},
+		{"空答复不算答", typed + ask("c1", "甲？") + reply([4]string{"c1", "0", "甲？", " "}), []string{"第 2 行问：甲？"}, ""},
+		{"一个封套答两次", typed + ask("c1", "甲？") + ask("c2", "乙？") + reply([4]string{"c1", "0", "甲？", "可以"}, [4]string{"c2", "0", "乙？", "可以"}), nil, head},
+		{"一次两问只答一个", typed + ask("c1", "甲？", "乙？") + reply([4]string{"c1", "1", "乙？", "可以"}), []string{"第 2 行问：甲？"}, "乙？（"},
+		{"题文不符", typed + ask("c1", "甲？") + reply([4]string{"c1", "0", "乙？", "可以"}), []string{"第 2 行问：甲？"}, ""},
+		{"序号缺失", typed + ask("c1", "甲？") + reply([4]string{"c1", "null", "甲？", "可以"}), []string{"第 2 行问：甲？"}, ""},
 		{"只有调用、没弹出", typed + codexAsyncQuestion + "\n", nil, head},
 		{"同步的助手消息", typed + strings.Replace(ask("c1", "甲？"), `"async"`, `"sync"`, 1), nil, head},
 	} {

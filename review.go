@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -80,7 +79,7 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 	return evidence, sources, err
 }
 
-// must：停下复核清单要逐条交代的输入行（A21b12），列本轮起点以后的输入，再加上更早的停下复核最后标"未做""做不到"或"待用户"的输入（A21b12a、A21b12g），和用户说过、还没在清单里交代过的话（A21b12e，从本会话第一份带清单的复核以后算）。
+// must：停下复核清单要逐条交代的输入行（A21b12），列本轮起点以后的输入，再加上更早的停下复核最后标"未做""做不到"或"待用户"的输入（A21b12a、A21b12g），和用户说过、还没在清单里交代过的话（A21b12e，从首次带清单的复核所覆盖的这批输入算）。
 // 更早的输入不全列：列进来时本轮材料里没有它的交付证据，复核就判"未做"误拦（监控会话 12-14 回放：5623、6707 等早已交付的行）。
 // 只带标过未做的：12-13 那台电脑一个会话的一条要求在一次复核里标了未做，之后别的委托一到就被挤出清单，此后 15 次复核只在正文提它，最后判阻塞放行（监控会话报）。
 // 起点总是一条输入：本轮没有新输入（Goal、插件续跑）时停在最近一条输入上，清单不会空。all 的值标明该行是否为本会话的用户原话。
@@ -95,19 +94,12 @@ const listFormat = "交回时第一行仍写决定，另给上面每一行写一
 // 放在 review 输出，不放 Stop：Codex Goal 会话一轮几小时不结束，走不到 Stop，但每次复核都要读这段输出才有派发名。
 const stallEvery = 8
 
-func stallText(must []int, pending map[int]string, undone map[int]int) string {
-	most, rows := 0, []string{}
-	for _, n := range must {
-		if strings.HasPrefix(pending[n], "未做") && undone[n] >= stallEvery {
-			most = max(most, undone[n])
-			rows = append(rows, strconv.Itoa(n))
-		}
-	}
-	if most == 0 || most%stallEvery != 0 {
+func stallText(rows []int) string {
+	if len(rows) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("第 %s 行已累计标了 %d 次以上未做，最多的一行 %d 次。判为继续时先做这件，再改别的：只用已有记录，不为它重测，写出用户要的结果第一次、最好、最近各到什么程度，卡住它的各处里最大的是哪一处；节点写过就引原文。下一步只改最大的那一处，它在子会话手里就派给那个子会话；查明那一处改不了，写出依据，作为卡点报告。用中途消息把这些报告用户，有协调会话就发给协调会话。不结束这一轮，不向用户提问，接着做。",
-		strings.Join(rows, "、"), stallEvery, most)
+	slices.Sort(rows)
+	return fmt.Sprintf("第 %s 行已累计标了 %d 次以上未做。若本次仍需继续，先核对用户最新要求。用已有记录向用户或协调会话报告首次、最好和最近的结果，优先处理最大的瓶颈。已有接手者就核对进度。确实无法推进时给出依据。按本次复核结论处理，不因次数决定是否停工。", lineList(rows), stallEvery)
 }
 
 func reviewScan(tool, transcript, sid string) (string, string, string, []int, map[int]bool, error) {
@@ -139,18 +131,30 @@ func reviewScan(tool, transcript, sid string) (string, string, string, []int, ma
 	var claude claudeReview
 	// known 是生成那份材料时已有的输入。复核进行中来的新输入不清掉在跑的复核，也不能倒过来当撤回依据
 	// （A21b12c：一个会话 72 次复核里 35 次中途来了新输入，标法全丢）。
-	ledger := 0 // 第一份带清单的复核之前，最后一条输入在哪一行。之后用户的每一句都要交代过才离开清单
+	// 用首次带清单的复核前、这批输入之前的答复划分旧历史。
+	// 取最后一条输入作界线会漏掉首次复核前连发的中间几句。
+	ledger, knownFloor := -1, 0
+	// final_answer 可能被 Stop 拦下。只有完成事件能让旧答复成为历史分界。
+	completed, floor := 0, 0
 	var known map[int]bool
-	ask := func() { known = maps.Clone(all) }
+	var stalled []int
+	ask := func() { known, knownFloor = maps.Clone(all), floor }
 	applyReply := func(reply string) {
-		recordMarks(reply, known, pending, undone)
-		if ledger == 0 && len(pending) > 0 {
-			ledger = slices.Max(slices.Collect(maps.Keys(known)))
+		if reply == "" {
+			return
+		}
+		due := recordMarks(reply, known, pending, undone)
+		if ledger < 0 && listRE.MatchString(reply) {
+			ledger = knownFloor
+		}
+		if _, ok := known[src]; ok {
+			stalled = due
 		}
 	}
 	// Codex 桌面已弹给用户、没有答复封套的提问（A21b12f）。不随新输入清空。
 	type openAsk struct {
 		id    string
+		index int
 		line  int
 		title string
 	}
@@ -208,9 +212,7 @@ func reviewScan(tool, transcript, sid string) (string, string, string, []int, ma
 							direct = true
 							open = c.userTextRaw()
 							for _, a := range codexAnswers(open) {
-								if strings.TrimSpace(a.Answer) != "" {
-									asks = slices.DeleteFunc(asks, func(q openAsk) bool { return q.id == fmt.Sprint(a.CallID, a.Index) })
-								}
+								asks = slices.DeleteFunc(asks, func(q openAsk) bool { return a.matches(q.id, q.index, q.title) })
 							}
 						}
 					} else if e.Payload.Type == "function_call_output" {
@@ -236,6 +238,11 @@ func reviewScan(tool, transcript, sid string) (string, string, string, []int, ma
 							}
 						}
 					}
+				} else if tool == "codex" && e.Type == "event_msg" && e.Payload.Type == "task_complete" {
+					var end codexRecord
+					if json.Unmarshal(line, &end) == nil && end.Payload.LastAgentMessage != "" && end.childErrorKind() == "" {
+						completed = n
+					}
 				} else if tool == "codex" && e.Type == "event_msg" && e.Payload.Type == "item_completed" {
 					var shown struct {
 						Payload struct {
@@ -248,7 +255,7 @@ func reviewScan(tool, transcript, sid string) (string, string, string, []int, ma
 					json.Unmarshal(line, &shown)
 					if item := shown.Payload.Item; item.Type == "AgentMessage" && item.Delivery == "async" {
 						for i, q := range item.Questions {
-							asks = append(asks, openAsk{fmt.Sprint(item.ID, i), n, strings.Join(strings.Fields(q.Title), " ")})
+							asks = append(asks, openAsk{item.ID, i, n, q.Title})
 						}
 					}
 				} else if tool == "claude" && e.Type == "user" {
@@ -272,11 +279,12 @@ func reviewScan(tool, transcript, sid string) (string, string, string, []int, ma
 					inputs = append(inputs, n)
 					all[n] = direct
 					writeSource(n - 1)
-					replyTo = previousAnswer
+					stalled = nil
 					src = n
 					lastInput, lastKind = open, kind
 					// 回合中途的消息只进来源索引，不清主材料：清了会丢掉它之前动手的记录（A21b5f）
 					if !e.Queued || start == 0 {
+						replyTo, floor = previousAnswer, completed
 						start = n
 						records.Reset()
 						checks.Reset()
@@ -288,6 +296,9 @@ func reviewScan(tool, transcript, sid string) (string, string, string, []int, ma
 						if json.Unmarshal(line, &msg) == nil && msg.Payload.Phase == "final_answer" {
 							previousAnswer = n
 						}
+					} else if tool == "claude" && e.Type == "assistant" && claude.agent == "" {
+						// Claude 复核派出后的正文也可能是被拦的草稿。
+						completed = n
 					}
 					fmt.Fprintf(&records, "### 第 %d 行：助手可见原文\n\n%s\n\n", n, visible)
 				}
@@ -327,6 +338,9 @@ func reviewScan(tool, transcript, sid string) (string, string, string, []int, ma
 		return fail(errors.New("未找到真实用户或已有 opener 确定的输入起点；未生成即时材料"))
 	}
 	applyReply(claude.reply(transcript, ""))
+	if ledger < 0 {
+		ledger = floor
+	}
 	must := reviewInputs(inputs, start, ledger, all, pending, undone)
 	writeSource(end)
 	boundary := fmt.Sprintf("快照末行：第 %d 行。原生会话后续追加不属于本次材料。\n", end)
@@ -373,13 +387,13 @@ func reviewScan(tool, transcript, sid string) (string, string, string, []int, ma
 		if len(later) > 0 {
 			said = "之后用户打的字在第 " + lineList(later) + " 行"
 		}
-		open += fmt.Sprintf("- 第 %d 行问：%s（%s）\n", q.line, q.title, said)
+		open += fmt.Sprintf("- 第 %d 行问：%s（%s）\n", q.line, strings.Join(strings.Fields(q.title), " "), said)
 	}
 	if open != "" {
 		open = "已弹给用户、没有提问框答复的提问：\n" + open + "先看提问之后用户打的字，答过的按那句核。没答、又确实要用户同意或提供才能做的，它管到的输入标待用户，缺口写\"第 N 行的提问未答\"；那条输入不在上面清单里（以前标过已做）的，也补写一行。代理自己能做的，标未做。不靠这个答复、结果已有证据做成的，照标已做。\n\n"
 	}
 	list := "## 停下复核清单要逐条交代的输入\n\n第 " + lineList(must) + " 行（原文见来源索引）。\n\n" + carried + last + open + listFormat
-	return boundary + list + checkIndex + fmt.Sprintf("最近输入之后的原生范围：第 %d–%d 行。以下保留助手可见原文、工具参数、结果及源行。完整原要求见来源索引。成败不按输出关键词推断；退出码只代表该命令，不能证明用户结果。\n\n## 最近输入之后的原生记录\n\n%s", start, end, &records) + latest, sourceIndex, stallText(must, pending, undone), must, all, nil
+	return boundary + list + checkIndex + fmt.Sprintf("最近输入之后的原生范围：第 %d–%d 行。以下保留助手可见原文、工具参数、结果及源行。完整原要求见来源索引。成败不按输出关键词推断；退出码只代表该命令，不能证明用户结果。\n\n## 最近输入之后的原生记录\n\n%s", start, end, &records) + latest, sourceIndex, stallText(stalled), must, all, nil
 }
 
 func lineList(lines []int) string {

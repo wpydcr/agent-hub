@@ -768,7 +768,7 @@ func reviewInputs(inputs []int, start, ledger int, all map[int]bool, pending map
 	var must []int
 	for i, n := range inputs {
 		last, listed := pending[n]
-		if n >= start || last != "" || (i == 0 || all[n] && ledger > 0 && n > ledger) && !listed || all[n] && undone[n] >= stallEvery {
+		if n >= start || last != "" || (i == 0 || all[n] && n > ledger) && !listed || all[n] && undone[n] >= stallEvery {
 			must = append(must, n)
 		}
 	}
@@ -815,17 +815,26 @@ func listVerdict(reply string) string {
 // known 是当时已有的输入行，pending 的空值表示交代过、已销。
 // undone 累计标了几次未做，头一次标已做不清零：误标一次已做就从头数，打转的行永远数不满。接着又标已做，或用户撤回，才清零。
 // 做不到的行留在清单里，以后能改回未做（A21b12g）。
-func recordMarks(reply string, known map[int]bool, pending map[int]string, undone map[int]int) {
+func recordMarks(reply string, known map[int]bool, pending map[int]string, undone map[int]int) (due []int) {
 	marks := map[int]string{}
-	for _, m := range listRE.FindAllStringSubmatch(reply, -1) {
+	// Stop 先更新历史再查整份清单。重复行不能先销项或清掉二次复核的计数。
+	counts := map[int]int{}
+	lines := listRE.FindAllStringSubmatch(reply, -1)
+	for _, m := range lines {
+		n, _ := strconv.Atoi(m[1])
+		counts[n]++
+	}
+	for _, m := range lines {
 		n, _ := strconv.Atoi(m[1])
 		if _, ok := known[n]; !ok {
 			continue
 		}
 		if m[2] == "未做" || m[2] == "待用户" || m[2] == "做不到" && markGap(m, known) == "" {
-			marks[n] = m[2] + "｜" + strings.TrimSpace(m[3])
-		} else if listVerdict(reply) != "" && markGap(m, known) == "" {
-			marks[n] += "" // 同一份里列两次时，保留未做或待用户
+			if !strings.HasPrefix(marks[n], "未做") {
+				marks[n] = m[2] + "｜" + strings.TrimSpace(m[3])
+			}
+		} else if counts[n] == 1 && listVerdict(reply) != "" && markGap(m, known) == "" {
+			marks[n] = ""
 			if last, listed := pending[n]; m[2] != "已做" || listed && last == "" {
 				undone[n] = 0
 			}
@@ -835,8 +844,12 @@ func recordMarks(reply string, known map[int]bool, pending map[int]string, undon
 		pending[n] = mark
 		if strings.HasPrefix(mark, "未做") {
 			undone[n]++
+			if undone[n]%stallEvery == 0 {
+				due = append(due, n)
+			}
 		}
 	}
+	return due
 }
 
 // 放行校验：整份清单都要有效。

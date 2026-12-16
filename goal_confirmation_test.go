@@ -25,6 +25,36 @@ func goalTranscript(t *testing.T, rows ...string) string {
 	return p
 }
 
+// 2026-12-14 原生第 34412、38992 行各把两次调用的答复装在同一封里。
+func TestGoalCodexAnswersByQuestion(t *testing.T) {
+	const call = `{"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"ask1","arguments":"{\"questions\":[{\"title\":\"目标？\"},{\"title\":\"日期？\"}]}"}}`
+	const goal = `{"questionItemId":"[\"request_user_input_async\",\"ask1\",0]","question":"目标？","answer":"照此做"}`
+	const date = `{"questionItemId":"[\"request_user_input_async\",\"ask1\",1]","question":"日期？","answer":"明天"}`
+	other := strings.ReplaceAll(date, "ask1", "ask2")
+	for _, tc := range []struct{ name, items, question, answer string }{
+		{"合并多次调用", other + "," + goal, "目标？", "照此做"},
+		{"只答第二题", date, "日期？", "明天"},
+		{"第一题空白", strings.ReplaceAll(goal, "照此做", " ") + "," + date, "日期？", "明天"},
+		{"同次答两题", goal + "," + date, "目标？\n日期？", "照此做\n明天"},
+		{"其他调用", other, "", ""},
+		{"空序号", strings.ReplaceAll(goal, ",0]", ",null]"), "", ""},
+		{"越界序号", strings.ReplaceAll(goal, ",0]", ",2]"), "", ""},
+		{"题文不同", strings.ReplaceAll(goal, "目标？", "日期？"), "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal("<send_user_message_question_reply>\n[" + tc.items + "]\n</send_user_message_question_reply>")
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply := strings.Replace(codexGoalReply, `"我微调了一版，开始吧"`, string(body), 1)
+			q, a, err := goalEvidence("codex", []byte(call), []byte(reply))
+			if (err == nil) != (tc.answer != "") || q != tc.question || a != tc.answer {
+				t.Fatalf("question=%q answer=%q err=%v", q, a, err)
+			}
+		})
+	}
+}
+
 // 捕获旧漏洞：真实坏 marker 非空，但没有展示后真实用户答复的来源。
 func TestGoalLegacyMarkerNeedsEvidence(t *testing.T) {
 	root := t.TempDir()
