@@ -441,7 +441,7 @@ func (c stopCheck) reason() string {
 	case "交付", "阻塞", "提问":
 		return ""
 	case "继续":
-		return "本次独立检查要求继续。按 " + c.path + " 交回的缺项继续执行，再复核。不要只重复派检查。"
+		return "本次独立检查要求继续。按 " + c.path + " 交回的动作继续执行，从排第一的做起，再复核。不要只重复派检查。"
 	default:
 		return "本次独立检查没有给出可核对的决定。按原始委托逐项核实后再交付。"
 	}
@@ -763,7 +763,7 @@ func (c *claudeReview) receive(e record, transcript, sid string) (reply string, 
 // 只列本轮的不够：用户连着发话，起点一直后移，前面几句从没被复核过。
 // 只从 ledger 以后算：旧会话里清单出现以前的话全列，本机会一次多出 80 到 180 行，其中多是早已交付的。
 // 用户本人的话累计标满 stallEvery 次未做的，头一次标已做后再列一次，独立核过两遍才离开（A21b12g）：
-// 一条标了 48 次未做的要求，被一次"做不到"标成已做，从此没人再问。
+// 一条标了 48 次未做的要求，被两次"做不到"标成已做，从此没人再问。
 func reviewInputs(inputs []int, start, ledger int, all map[int]bool, pending map[int]string, undone map[int]int) []int {
 	var must []int
 	for i, n := range inputs {

@@ -564,11 +564,12 @@ func reviewExitCode(line []byte) string {
 // 自定：96c3 判继续后重跑间隔 1–11 分钟（监控转述那台电脑原生记录），取过这个范围的整数
 const reviewReuse = 15 * time.Minute
 const reviewReusePrefix = "本轮 %s 的检查仍有效。"
-const reviewReuseText = reviewReusePrefix + "%s 判了继续，尚无新结果。本次不生成材料，也不派复核。按缺项继续。新增工作后可立即复核，原地重复调用最多复用 %d 分钟。\n"
+const reviewReuseText = reviewReusePrefix + "%s 判了继续，尚无新结果。本次不生成材料，也不派复核。从它动作里排第一的缺项做起。新增工作后可立即复核，原地重复调用最多复用 %d 分钟。\n"
 
+// 复核按要求排出先后，这里原来只说"接着做清单里标未做的事"：判词先指最大的一段，会话先做了后面的（A21b12d1）。
 func reviewDispatch(tool, file, transcript string) string {
 	if tool == "codex" {
-		return codexStopDispatch + codexCheckName("agent_hub_checker_stop") + "，fork_turns 为 none。用本次生成的名字，不用 followup_task 复用旧核查。派活说明写：" + codexCheckerPrompt("停下复核", file) + "。本命令没有派发。等该检查者最终交回。判为继续时接着做清单里标未做的事，中途不重跑复核：写节点、报阶段结论都不算做完。那件事做成了，或者要结束这一轮时，再运行本命令复核。仅判为交付且结果核实后才结束委托和完成 Goal。正常回复用户，不以一行核对代替答复。"
+		return codexStopDispatch + codexCheckName("agent_hub_checker_stop") + "，fork_turns 为 none。用本次生成的名字，不用 followup_task 复用旧核查。派活说明写：" + codexCheckerPrompt("停下复核", file) + "。本命令没有派发。等该检查者最终交回。判为继续时先做它动作里排第一的那件。做成了，或拿到不能改的证据，或已交给别的会话、在等设备，再做后面的。中途不重跑复核：写节点、报阶段结论都不算做完。清单里标未做的事做成了，或者要结束这一轮时，再运行本命令复核。仅判为交付且结果核实后才结束委托和完成 Goal。正常回复用户，不以一行核对代替答复。"
 	}
 	return "下一步必须派独立的 agent-hub:checker，派活说明写：停下复核，摘要文件 " + file + "。本命令没有派发。" + claudeWaitText(transcript) + "父代理收到具体结论后实际执行，并正常回复用户；不以一行核对代替答复。"
 }

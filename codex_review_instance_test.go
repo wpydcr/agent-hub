@@ -36,6 +36,9 @@ func TestCodexReviewUsesFreshNativeInstances(t *testing.T) {
 // 判继续后中途不重跑复核：旧句让会话每个阶段结论后都重派（A21b2c1e）
 func TestCodexReviewContinueDoesNotRerunMidway(t *testing.T) {
 	text := reviewDispatch("codex", "current.review.md", "")
+	if !strings.Contains(text, "先做它动作里排第一的那件") {
+		t.Errorf("没叫会话从排第一的做起：%s", text)
+	}
 	if !strings.Contains(text, "中途不重跑复核") || strings.Contains(text, "重新复核") {
 		t.Fatal("判继续后的动作说明会让会话每步重跑复核：", text)
 	}
