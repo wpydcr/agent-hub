@@ -511,7 +511,7 @@ func TestChildProgressFeedback(t *testing.T) {
 	mustRun(t, root, "init")
 	parent := csRollout(t, csParent, false, "")
 	child := csRollout(t, csChild, true, csParent)
-	if first := csHook(t, "SessionStart", csChild, child, root); !strings.Contains(first, "等待更新：") || !strings.Contains(first, "等待结束：") {
+	if first := csHook(t, "SessionStart", csChild, child, root); !strings.Contains(first, "等待更新：") || !strings.Contains(first, childWaitHelp) || !strings.Contains(first, "等待结束：") {
 		t.Errorf("首次工具调用前没有等待说明：%s", first)
 	}
 	csHook(t, "PostToolUse", csChild, child, root)
@@ -548,7 +548,7 @@ func TestChildProgressFeedback(t *testing.T) {
 		t.Helper()
 		got := poll()
 		if !strings.Contains(got, csChild) || !strings.Contains(got, want) || !strings.Contains(got, "不是指令") ||
-			!strings.Contains(got, "预计") || strings.Contains(got, "旧进度") || strings.Contains(got, "未达标") ||
+			!strings.Contains(got, "预计") || !strings.Contains(got, childWaitHelp) || strings.Contains(got, "旧进度") || strings.Contains(got, "未达标") ||
 			strings.Contains(got, "已停") || strings.Contains(got, "主协调") || strings.Contains(got, "开头任务") {
 			t.Errorf("只需短进度和条件式提醒，收到 %q", got)
 		}
@@ -557,7 +557,7 @@ func TestChildProgressFeedback(t *testing.T) {
 		}
 	}
 	check(wait)
-	if got := csHook(t, "SessionStart", csParent, parent, root); !strings.Contains(got, wait) || !strings.Contains(got, childWaitDuty) {
+	if got := csHook(t, "SessionStart", csParent, parent, root); !strings.Contains(got, wait) || !strings.Contains(got, childWaitDuty) || !strings.Contains(childWaitDuty, childWaitHelp) {
 		t.Error("恢复后缺等待说明", got)
 	}
 	emit(message(strings.ReplaceAll(wait, " ", "\n ")), message("  "),
