@@ -415,11 +415,11 @@ func TestStoppedChildMarked(t *testing.T) {
 	if p := childrenText(csParent); !strings.Contains(p, "，已停 62 分钟，被中断") || strings.Contains(p, duty) {
 		t.Errorf("复查读的清单没写停了多久，或带了派人的要求：%s", p)
 	}
-	if p := csHook(t, "PostToolUse", csParent, trP, dir); !strings.Contains(p, "，已停 62 分钟") || !strings.Contains(p, duty) {
-		t.Errorf("子会话刚停下，没要求判达标：%s", p)
+	if p := csHook(t, "PostToolUse", csParent, trP, dir); !strings.Contains(p, "，已停 62 分钟") || !strings.Contains(p, duty) || !strings.Contains(p, "只列有变化") || !strings.Contains(p, childWaitDuty) {
+		t.Errorf("子会话刚停下，没要求判达标，或没要求说明在等什么：%s", p)
 	}
-	if p := csHook(t, "UserPromptSubmit", csParent, trP, dir); !strings.Contains(p, "，已停 62 分钟") || strings.Contains(p, duty) {
-		t.Errorf("早就停下的子会话又要求判达标：%s", p)
+	if p := csHook(t, "UserPromptSubmit", csParent, trP, dir); !strings.Contains(p, "，已停 62 分钟") || strings.Contains(p, duty) || !strings.Contains(p, childWaitDuty) {
+		t.Errorf("早就停下的子会话又要求判达标，或没要求说明在等什么：%s", p)
 	}
 }
 

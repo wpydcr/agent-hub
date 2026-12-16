@@ -929,6 +929,10 @@ func childErrorStop(sid string) string {
 	return "[agent-hub 子会话报错] 请核对这些子会话的进度：\n" + b.String()
 }
 
+// 两种协调提示都带：协调会话干活时多半只收到只列变化的那种。它读到子会话要先充电，两分钟后的进展没说，
+// 用户以为又在拿不达标的版本跑长测（A20e4）。
+const childWaitDuty = "读到有子会话被外部条件挡住（例如充电、等设备；清单里可能仍写\"仍待回复\"）时，下一条给用户的消息写明它在等什么、预计几点恢复（估不出就写估不出）、恢复后做什么。同一次等待没有变化就不重复说。"
+
 func childFeedback(sid string, mode feedbackMode) string {
 	if !sessRE.MatchString(sid) {
 		return ""
@@ -1044,9 +1048,9 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 		fmt.Fprintf(&b, "本次需要判定结果的子会话为 %s。先用 read_thread 核实用户是否叫停、是否已有人接手。逐一写明会话、用户原话、实测结果和结论（达标、未达标或待用户）。交付画面或页面时，缺目视对照就先查找或重现原版，打开对照。能自行补验的不能判待用户。待用户只用于缺用户独有的事实或材料（如验收原图），或须用户确认的超范围或不可逆动作。用户叫停、正在等用户或已有接任者的，不另派人。其余未达标的，写完就派人接着做，核实实际接手和写回。\n", strings.Join(stopped, "、"))
 	}
 	if mode == feedbackChanges && len(previous) > 0 {
-		return "[agent-hub 协调] 以下只列有变化的子会话。跟进未完项，核对用户直接打字的内容后再分工。\n" + b.String()
+		return "[agent-hub 协调] 以下只列有变化的子会话。跟进未完项，核对用户直接打字的内容后再分工。" + childWaitDuty + "\n" + b.String()
 	}
-	return "[agent-hub 协调] 按本次委托核对各路反馈，缺失或有冲突时用 read_thread 查证。跟进未完项，向用户统一汇总结果、阻塞和后续负责人。不要让用户逐个询问。\n你开的子会话（没归档的；进展用 read_thread 读。用户在子会话里直接打的字你看不到：给有\"用户最近直接打字\"的子会话分工、下限制以前，先用 read_thread 读它）：\n" + b.String()
+	return "[agent-hub 协调] 按本次委托核对各路反馈，缺失或有冲突时用 read_thread 查证。跟进未完项，向用户统一汇总结果、阻塞和后续负责人。不要让用户逐个询问。" + childWaitDuty + "\n你开的子会话（没归档的；进展用 read_thread 读。用户在子会话里直接打的字你看不到：给有\"用户最近直接打字\"的子会话分工、下限制以前，先用 read_thread 读它）：\n" + b.String()
 }
 
 // 有新登记、用户直接改口、子会话停下时，协调者下次使用工具就能看见。
