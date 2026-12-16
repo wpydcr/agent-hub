@@ -762,11 +762,13 @@ func (c *claudeReview) receive(e record, transcript, sid string) (reply string, 
 // 最早的委托和用户本人说的每一句，在被清单交代过以前始终保留（A21b12a、A21b12e）。
 // 只列本轮的不够：用户连着发话，起点一直后移，前面几句从没被复核过。
 // 只从 ledger 以后算：旧会话里清单出现以前的话全列，本机会一次多出 80 到 180 行，其中多是早已交付的。
-func reviewInputs(inputs []int, start, ledger int, all map[int]bool, pending map[int]string) []int {
+// 用户本人的话累计标满 stallEvery 次未做的，头一次标已做后再列一次，独立核过两遍才离开（A21b12g）：
+// 一条标了 48 次未做的要求，被一次"做不到"标成已做，从此没人再问。
+func reviewInputs(inputs []int, start, ledger int, all map[int]bool, pending map[int]string, undone map[int]int) []int {
 	var must []int
 	for i, n := range inputs {
 		last, listed := pending[n]
-		if n >= start || last != "" || (i == 0 || all[n] && ledger > 0 && n > ledger) && !listed {
+		if n >= start || last != "" || (i == 0 || all[n] && ledger > 0 && n > ledger) && !listed || all[n] && undone[n] >= stallEvery {
 			must = append(must, n)
 		}
 	}
@@ -774,7 +776,7 @@ func reviewInputs(inputs []int, start, ledger int, all map[int]bool, pending map
 }
 
 var (
-	listRE = regexp.MustCompile(`(?m)^[ \t]*(?:[-*][ \t]*)?第[ \t]*(\d+)[ \t]*行[ \t]*[：:][ \t]*(已做|未做|用户说不做|已被取代|待用户)[ \t]*[｜|]([^\n]*)`)
+	listRE = regexp.MustCompile(`(?m)^[ \t]*(?:[-*][ \t]*)?第[ \t]*(\d+)[ \t]*行[ \t]*[：:][ \t]*(已做|未做|做不到|用户说不做|已被取代|待用户)[ \t]*[｜|]([^\n]*)`)
 	lineRE = regexp.MustCompile(`^第\s*(\d+)\s*行`)
 )
 
@@ -783,9 +785,9 @@ func markGap(m []string, all map[int]bool) string {
 	n, _ := strconv.Atoi(m[1])
 	evidence := strings.TrimSpace(m[3])
 	switch m[2] {
-	case "已做":
+	case "已做", "做不到":
 		if evidence == "" {
-			return "第 " + m[1] + " 行已做但缺证据"
+			return "第 " + m[1] + " 行" + m[2] + "但缺证据"
 		}
 	case "用户说不做", "已被取代":
 		ref, later := lineRE.FindStringSubmatch(evidence), 0
@@ -811,7 +813,8 @@ func listVerdict(reply string) string {
 // 历史按行记，最后一次有效标法为准（A21b12c）。放行才要求整份清单有效（listGap）。
 // 按整份记时，旧清单少列一行，之后每次的已做都不算；只认当时该列的行时，误标过已做的行再也改不回未做。
 // known 是当时已有的输入行，pending 的空值表示交代过、已销。
-// undone 累计标了几次未做，标过已做也不清零：误标一次已做就从头数，打转的行永远数不满。
+// undone 累计标了几次未做，头一次标已做不清零：误标一次已做就从头数，打转的行永远数不满。接着又标已做，或用户撤回，才清零。
+// 做不到的行留在清单里，以后能改回未做（A21b12g）。
 func recordMarks(reply string, known map[int]bool, pending map[int]string, undone map[int]int) {
 	marks := map[int]string{}
 	for _, m := range listRE.FindAllStringSubmatch(reply, -1) {
@@ -819,10 +822,13 @@ func recordMarks(reply string, known map[int]bool, pending map[int]string, undon
 		if _, ok := known[n]; !ok {
 			continue
 		}
-		if m[2] == "未做" || m[2] == "待用户" {
+		if m[2] == "未做" || m[2] == "待用户" || m[2] == "做不到" && markGap(m, known) == "" {
 			marks[n] = m[2] + "｜" + strings.TrimSpace(m[3])
 		} else if listVerdict(reply) != "" && markGap(m, known) == "" {
 			marks[n] += "" // 同一份里列两次时，保留未做或待用户
+			if last, listed := pending[n]; m[2] != "已做" || listed && last == "" {
+				undone[n] = 0
+			}
 		}
 	}
 	for n, mark := range marks {

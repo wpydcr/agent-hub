@@ -788,6 +788,8 @@ func TestListGap(t *testing.T) {
 		{"取代没引行", "交付\n- 第 3 行：已被取代｜后来改了\n- 第 9 行：已做｜a", true},
 		{"交付却待用户", "交付\n- 第 3 行：已做｜a\n- 第 9 行：待用户｜要用户的账号", true},
 		{"提问且待用户", "提问\n- 第 3 行：已做｜a\n- 第 9 行：待用户｜要用户的账号", false},
+		{"做不到可以交付（A21b12g）", "交付\n- 第 3 行：已做｜a\n- 第 9 行：做不到｜差 5 毫秒，三种办法都量过", false},
+		{"做不到缺依据", "交付\n- 第 3 行：已做｜a\n- 第 9 行：做不到｜ ", true},
 		{"还有未做却判提问", "提问\n- 第 3 行：未做｜没复测\n- 第 9 行：待用户｜要用户的账号", true},
 		{"阻塞却待用户（A21b12a）", "阻塞\n- 第 3 行：已做｜a\n- 第 9 行：待用户｜缺改网络配置的授权", true},
 		{"继续且待用户", "继续\n- 第 3 行：已做｜a\n- 第 9 行：待用户｜要用户的账号", false},
@@ -1106,6 +1108,18 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 	if body, _, _, _, _, err := reviewScan("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、11 行") {
 		t.Errorf("补标待用户的已销行应重新列出：%v %.400s", err, body)
 	}
+	// 做不到的行留在清单里，带着依据；以后标未做就改回来（A21b12g）。委派来的行同样处理。
+	for _, input := range []string{codexCorrection + "\n", relay} {
+		gone := round(input, "交付\n- 第 1 行：做不到｜差 5 毫秒，三种办法都量过") + later
+		os.WriteFile(tr, []byte(gone), 0600)
+		if body, _, _, _, _, err := reviewScan("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、6 行") || !strings.Contains(body, "- 第 1 行上次标做不到｜差 5 毫秒，三种办法都量过\n") {
+			t.Errorf("做不到的行应留在清单：%v %.500s", err, body)
+		}
+		os.WriteFile(tr, []byte(round(gone, "交付\n- 第 1 行：未做｜又有新办法\n- 第 6 行：已做｜长测报告")), 0600)
+		if turn, _ := codexStopTurn(tr, sid, "done"); !strings.Contains(turn.list, "第 1 行未做") {
+			t.Errorf("做不到应能改回未做：%q", turn.list)
+		}
+	}
 	// 用户连着说两句，第一句没等到复核，起点就移走了：第一句仍要列，交代过才离开（A21b12e）。转来的话不这样留。
 	for _, tc := range []struct{ input, want string }{{later, "第 6、7 行"}, {relay, "第 7 行"}} {
 		os.WriteFile(tr, []byte(round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜验收记录")+tc.input+later), 0600)
@@ -1252,5 +1266,36 @@ func TestStopListKeepsFirstInput(t *testing.T) {
 		event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "completed", "agent_thread_id": "t" + name}) + string(b) + "\n"
 	if got := list(first + later); strings.HasPrefix(got, "第 1、") {
 		t.Fatalf("列过且已做的最初委托不再强列：%q", got)
+	}
+}
+
+// 用户本人的话累计标满 stallEvery 次未做后，连着两次标已做才离开清单；转来的话、次数不够的一次就走（A21b12g）。
+func TestLongOpenLineNeedsTwoDone(t *testing.T) {
+	known, mine := map[int]bool{1: true, 5: false, 9: true}, map[int]bool{1: true, 5: false, 9: true}
+	pending, undone := map[int]string{}, map[int]int{}
+	list := func() string { return fmt.Sprint(reviewInputs([]int{1, 5, 9}, 9, 0, mine, pending, undone)) }
+	mark := func(m string) { recordMarks("继续\n- 第 1 行："+m+"\n- 第 5 行："+m, known, pending, undone) }
+	for range stallEvery - 1 {
+		mark("未做｜差 5 毫秒")
+	}
+	mark("已做｜只查了一轮")
+	if got := list(); got != "[9]" {
+		t.Errorf("次数不够，标一次已做就离开：%s", got)
+	}
+	mark("未做｜差 5 毫秒")
+	mark("已做｜只查了一轮")
+	if got := list(); got != "[1 9]" {
+		t.Errorf("标满次数的用户原话要再核一遍，转来的不用：%s", got)
+	}
+	mark("已做｜验收记录")
+	if got := list(); got != "[9]" {
+		t.Errorf("连着两次已做应离开：%s", got)
+	}
+	for range stallEvery {
+		mark("未做｜又坏了")
+	}
+	recordMarks("继续\n- 第 1 行：用户说不做｜第 9 行", known, pending, undone)
+	if got := list(); got != "[5 9]" {
+		t.Errorf("用户撤回的不再核：%s", got)
 	}
 }
