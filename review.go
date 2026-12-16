@@ -84,7 +84,7 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 // listFormat：清单格式随材料走（A21b12）。Claude 会话只在开始时加载角色，插件升级前开的会话拿到的是没有清单格式的旧角色，
 // 复核不交清单，Stop 每轮多拦一次（本机 12-14 原生第 27255 行）。
 const listFormat = "交回时第一行仍写决定，另给上面每一行写一行清单：\n" +
-	"- 第 N 行：已做｜证据\n- 第 N 行：未做｜缺什么\n- 第 N 行：用户说不做｜第 M 行\n- 第 N 行：已被取代｜第 M 行\n- 第 N 行：待用户｜缺的事实或不可逆动作（判词只能写\"提问\"）\n" +
+	"- 第 N 行：已做｜证据\n- 第 N 行：未做｜缺什么\n- 第 N 行：用户说不做｜第 M 行\n- 第 N 行：已被取代｜第 M 行\n- 第 N 行：待用户｜只有用户能提供的事实或材料，或需用户确认的超范围或不可逆动作（判词只能写\"提问\"）\n" +
 	"已做写能回查的文件路径、命令结果或原生行号。核实证据能证明用户要的结果。撤回或取代只引本会话第 N 行以后用户本人的输入，核对原文确实撤回或改了这项要求。\n\n"
 
 func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bool, error) {
