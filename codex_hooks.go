@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -312,7 +311,7 @@ var codexGoal = func(thread string) string {
 // 只延续已登记的主会话入口。用户主动分过组的接任者不移动。
 // 只查未归档的双方。旧宿主缺少分组接口时，不影响任务交接。
 func syncMainSection(old, next string, out io.Writer) {
-	if successorOf("", old) != next || mainThread(next) != next {
+	if successorOf(old) != next || mainThread(next) != next {
 		return
 	}
 	if err := inheritMainSection(old, next); err != nil {
@@ -412,7 +411,7 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 		// 同一旧会话先报待接手再交接时，新执行者可能已经更新摘要。只归档第一次。
 		process := strings.TrimRight(s[start:j], "\n")
 		prefix := s[:start]
-		if firstHandoffs(strings.Split(process, "\n"))[thread] == "" {
+		if !strings.Contains(process, "会话 "+thread+" 前提已错") {
 			lines, end := frontmatter([]byte(prefix))
 			if summary := metaFromLines(lines, end)["summary"]; summary != "" && summary != handoffReview {
 				line += "  已失效的旧摘要：" + summary + "\n"
@@ -460,7 +459,7 @@ func handoff(root, id, next, thread string, out io.Writer) error {
 	parent := coordinatorOf(thread)
 	if parent == "" {
 		if parent = codexParentThread(thread); parent != "" {
-			chain := successorChain(root, parent)
+			chain := successorChain(parent)
 			parent = chain[len(chain)-1]
 		}
 	}
@@ -538,7 +537,7 @@ func (item codexStopItem) ownHandoff(sid string) bool {
 	}
 	next, _, _ := strings.Cut(line, "\n")
 	next = strings.TrimSpace(next)
-	if next == "" || next == sid || successorOf("", sid) != next {
+	if next == "" || next == sid || successorOf(sid) != next {
 		return false
 	}
 	files, err := filepath.Glob(restartFile("*"))
@@ -622,12 +621,8 @@ func codexParentThread(tid string) string {
 			}
 			if bytes.Contains(line, []byte("source_thread_id")) { // 不带尖括号：Go 写的 JSON 把 < 转成 \u003c
 				var e codexRecord
-				var output string
-				if json.Unmarshal(line, &e) == nil && e.Type == "response_item" && e.Payload.Type == "function_call_output" &&
-					e.Payload.Name == "create_thread" && json.Unmarshal(e.Payload.Output, &output) == nil {
-					_, rest, _ := strings.Cut(output, "<source_thread_id>")
-					id, _, _ := strings.Cut(rest, "</source_thread_id>")
-					if id = strings.TrimSpace(id); id != tid && sessRE.MatchString(id) {
+				if json.Unmarshal(line, &e) == nil && e.Type == "response_item" && e.Payload.Type == "function_call_output" && e.Payload.Name == "create_thread" {
+					if id := e.relaySource(); id != tid && sessRE.MatchString(id) {
 						fh.Close()
 						return id
 					}
@@ -705,37 +700,20 @@ func coordinatorOf(child string) string {
 // 接任记录（A20e）：handoff <节点> <新> --thread <旧> 写 ~/.agent-hub/sessions/<旧>.successor，内容是新会话 id，只归程序管。
 func successorFile(sid string) string { return filepath.Join(hubHome(), "sessions", sid+".successor") }
 
-var handoffRE = regexp.MustCompile(`重开：会话 (\S+) 前提已错，交给 (\S+)`)
-
-// id 的接任者，没有返回空。先读 .successor；没有时在 root 的节点 README 里找 handoff 写的交接行。
-// README 这条退路只为兼容旧交接：这一版以前的 handoff 不写 .successor（那台电脑 12-12 已有的交接）。
-// ponytail: 从人读改的 README 读程序写过的交接行，人改了这行就认不出；只兼容旧交接，那些会话都归档后删掉这段和 root 参数。
-func successorOf(root, id string) string {
-	if b, err := os.ReadFile(successorFile(id)); err == nil {
-		if s := strings.TrimSpace(string(b)); s != "-" && sessRE.MatchString(s) {
-			return s
-		}
-	}
-	if root == "" {
-		return ""
-	}
-	names, _ := listNodes(root)
-	for _, name := range names {
-		b, _ := os.ReadFile(filepath.Join(nodesDir(root), name, "README.md"))
-		for _, m := range handoffRE.FindAllStringSubmatch(string(b), -1) {
-			if m[1] == id && sessRE.MatchString(m[2]) && m[2] != id {
-				return m[2]
-			}
-		}
+// id 的接任者，没有返回空。
+func successorOf(id string) string {
+	b, _ := os.ReadFile(successorFile(id))
+	if s := strings.TrimSpace(string(b)); s != "-" && sessRE.MatchString(s) {
+		return s
 	}
 	return ""
 }
 
 // 从 id 起的接任链（含 id），最后一个是现在协调的会话。遇到重复就停，防成环。
-func successorChain(root, id string) []string {
+func successorChain(id string) []string {
 	chain := []string{id}
 	for {
-		if id = successorOf(root, id); id == "" || slices.Contains(chain, id) {
+		if id = successorOf(id); id == "" || slices.Contains(chain, id) {
 			return chain
 		}
 		chain = append(chain, id)
@@ -744,18 +722,10 @@ func successorChain(root, id string) []string {
 
 // 归属只看登记和交接，不从标题、所在目录或最近活动猜。沿多级委派回到最上层。
 func mainThread(sid string) string {
-	if top := groupTop(sid); top != "" && !codexArchived(top) && len(readChildren(top)) > 0 {
-		return top
-	}
-	return ""
-}
-
-// 最上层的会话，已归档的也算；认不出编号或绕成圈时为空。
-func groupTop(sid string) string {
 	seen := map[string]bool{}
 	for sessRE.MatchString(sid) && !seen[sid] {
 		seen[sid] = true
-		if next := successorOf("", sid); next != "" {
+		if next := successorOf(sid); next != "" {
 			sid = next
 			continue
 		}
@@ -763,7 +733,10 @@ func groupTop(sid string) string {
 			sid = parent
 			continue
 		}
-		return sid
+		if !codexArchived(sid) && len(readChildren(sid)) > 0 {
+			return sid
+		}
+		break
 	}
 	return ""
 }
@@ -780,18 +753,44 @@ func saidFile(sid string) string { return filepath.Join(hubHome(), "sessions", s
 
 // 记不上不影响用户发话。ponytail: 只追加不清理，每条最多 300 字；文件大到拖慢复查时再截。
 func rememberSaid(sid, text string) {
-	text = strings.Join(strings.Fields(myRequest(text)), " ")
-	if !sessRE.MatchString(sid) || text == "" {
+	text = oneLine(myRequest(text))
+	if !sessRE.MatchString(sid) || text == "" || len(codexAnswers(text)) > 0 {
 		return
 	}
+	appendSaid(sid, saidRecord{Time: now(), Text: cut(text, 300)})
+}
+
+func appendSaid(sid string, r saidRecord) {
 	os.MkdirAll(filepath.Dir(saidFile(sid)), 0o777)
 	f, err := os.OpenFile(saidFile(sid), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	b, _ := json.Marshal(saidRecord{Time: now(), Text: cut(text, 300)})
+	b, _ := json.Marshal(r)
 	f.Write(append(b, '\n'))
+}
+
+// 用户在提问框里的答复。它不触发 UserPromptSubmit，只在原生记录里，所以在之后的 PostToolUse 和 Stop 补记。
+// 只看记录末尾 256 KiB；时间用原生记录的，已记过的不重复。题干和选项是代理写的，一起带上并写明。
+func rememberAnswers(sid, transcript string) {
+	old, _ := os.ReadFile(saidFile(sid))
+	for line := range bytes.Lines(fileTail(transcript)) {
+		var e codexRecord
+		if !bytes.Contains(line, []byte("send_user_message_question_reply")) || json.Unmarshal(line, &e) != nil {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, e.Timestamp)
+		if err != nil {
+			continue
+		}
+		for _, a := range codexAnswers(e.userText()) {
+			r := saidRecord{Time: at, Text: cut(oneLine(a.Answer), 300) + "（答提问框，题干是代理写的：" + cut(oneLine(a.Question), 60) + "）"}
+			if b, _ := json.Marshal(r); !bytes.Contains(old, b) {
+				appendSaid(sid, r)
+			}
+		}
+	}
 }
 
 // 用户在同一主会话名下别的会话（主会话、前任、其他子会话，含已归档的）说的话，按时间排。没有同组会话的为空。
@@ -807,7 +806,7 @@ func groupSaid(sid string) string {
 	files, _ := filepath.Glob(successorFile("*"))
 	for _, f := range files {
 		old := strings.TrimSuffix(filepath.Base(f), ".successor")
-		link(old, successorOf("", old))
+		link(old, successorOf(old))
 	}
 	files, _ = filepath.Glob(childrenFile("*"))
 	for _, f := range files {
@@ -840,6 +839,7 @@ func groupSaid(sid string) string {
 		return ""
 	}
 	slices.SortStableFunc(all, func(a, b saidRecord) int { return a.Time.Compare(b.Time) })
+	all = slices.Compact(all) // 并发工具的钩子可能把同一条答复各记一次
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n## 用户在同组别的会话说的话\n\n共 %d 条，列最近 12 条。只查同目录所列会话号的 .said.jsonl。与本会话按时间核对改口、叫停或批评。同一件事以最后一句为准。其他事不写进清单。\n", len(all))
 	for _, r := range all[max(0, len(all)-12):] { // 12 条：自定，无出处
@@ -855,7 +855,7 @@ func mainLink(id string) string {
 // 主会话按"名下有子会话"认定，用户没有一句话任命它，委托和 Goal 又都是动手的话。原来只告诉它是统一入口，
 // 它就自己重算子会话的数据，再把算出的细节一条条发给正在跑的子会话，用户三次骂它搞不清定位（A20e5）。
 // 主会话的提示、中途复查和停下复核材料共用这一份，免得复核又叫它去核数据。
-const supervision = "岗位：监督和协调。委派后由子会话执行和核对，包括委托和 Goal 中的工作。不改其产物，不重算，不替它决策。疑点派独立检查者核，只收结论和出处。未委派的事自己做。\n" +
+const supervision = "岗位：监督和协调。委派后由子会话执行和核对，包括委托和 Goal 中的工作。不改其产物，不重算，不替它决策。疑点派独立检查者核，只收结论和出处。未委派的事自己做。接任来的分工照管，不为它问用户。\n" +
 	"偏离计划、停工、卡死或反复无进展时，让该路或接任者解决，核实已动手。跨路经验等对方交回再转。\n" +
 	"用 read_thread 看进度。运行中只转用户新话或计划、分工变化。等答复、卡死或跑题时也可联系。\n"
 
@@ -903,8 +903,8 @@ func coordinatorContext(sid string) string {
 	if id == sid {
 		return "[agent-hub 主协调] 你是用户的统一入口 " + link + "。首次接手时在答复中给出此链接。宿主允许时用 set_thread_title 在原题前标明项目和“主协调”，保留原题。\n" + coordinatorDuty
 	}
-	if successorOf("", sid) != "" {
-		chain := successorChain("", sid)
+	if successorOf(sid) != "" {
+		chain := successorChain(sid)
 		if next := chain[len(chain)-1]; next != id && next != sid && !codexArchived(next) {
 			link = "[打开接任会话](thread://" + next + "?hostId=local) · " + link
 		}
@@ -955,39 +955,11 @@ func projectCoordinators(root string) []string {
 	return ids
 }
 
-// 接任提醒（A20e1）：某个 <旧>.successor 写着本会话时，下一次调工具送一次，已送记在 <本会话>.succeeded（只归程序管）。
-// 不走 restart.json：接任者自己 set 进行中时 acknowledgeWork 会删掉那条，那台电脑 87d0 一次都没收到。
-func successionNotice(sid string) string {
-	done := filepath.Join(hubHome(), "sessions", sid+".succeeded")
-	if _, err := os.Stat(done); !sessRE.MatchString(sid) || err == nil {
-		return ""
-	}
-	prev := map[string]string{} // 新 → 旧
-	files, _ := filepath.Glob(successorFile("*"))
-	for _, p := range files {
-		old := strings.TrimSuffix(filepath.Base(p), ".successor")
-		if next := successorOf("", old); next != "" {
-			prev[next] = old
-		}
-	}
-	chain := []string{}
-	for id := prev[sid]; id != "" && id != sid && !slices.Contains(chain, id); id = prev[id] {
-		chain = append([]string{id}, chain...)
-	}
-	if len(chain) == 0 || len(readChildren(sid)) == 0 { // 没转来子会话（执行会话重开）就没有协调分工可转
-		return ""
-	}
-	writeFile(done, []byte(now().Format(time.RFC3339))) // 写不下就每次都送，看得见
-	return "[agent-hub 接任] 你接任了前任会话。前任会话链（最早一任到上一任）：" + strings.Join(chain, " → ") +
-		"。前任协调的子会话已转给你。用户交给协调者的、协调这些子会话的分工随接任交给你，不为它问用户。" +
-		"用户本人的原话在链上最早的那几任里；要核，就用 read_thread 读整条链。题干里代理写的\"限定在这个会话\"之类，不是用户的限定。\n"
-}
-
 // 本会话是开它的会话的接任者（新主会话）：开它的会话沿接任链能走到本会话。
 // 旧主会话用 create_thread 开新主会话，新主会话的 thread_source、转达行和执行会话一样，只有交接记录分得开。
-func codexSuccessor(root, sid string) bool {
+func codexSuccessor(sid string) bool {
 	raw := codexParentThread(sid)
-	return raw != "" && slices.Contains(successorChain(root, raw)[1:], sid)
+	return raw != "" && slices.Contains(successorChain(raw)[1:], sid)
 }
 
 // Codex 子会话的 UserPromptSubmit、PostToolUse、Stop（A20e）：登记到现在协调它的会话（开它的会话沿接任链走到底）。
@@ -1008,7 +980,7 @@ func codexRegisterChild(raw []byte, cwd string) {
 		return
 	}
 	root, _, _ := hookRoot(bytes.NewReader(raw), cwd, false) // 未关联时记空，接任链只看 .successor
-	chain := successorChain(root, parent)
+	chain := successorChain(parent)
 	target := chain[len(chain)-1]
 	if slices.Contains(chain[1:], in.SessionID) {
 		target = ""
@@ -1054,7 +1026,7 @@ func childReport(parent, child string) (reply childReply, visible bool) {
 	if !sessRE.MatchString(child) || child == parent || codexArchived(child) {
 		return childReply{}, false
 	}
-	chain := successorChain("", child)
+	chain := successorChain(child)
 	if len(chain) == 1 {
 		return latestChildReply(child), true
 	}
@@ -1080,8 +1052,8 @@ func childReport(parent, child string) (reply childReply, visible bool) {
 	return childReply{}, false
 }
 
-// 子会话报错结束后，主协调会话结束这一轮前拦一次。恢复后复发再提醒。
-// 被音频卡死的子会话自己跑不了任何一轮，复查、停下、重开都触发不了，只有协调会话能处理。
+// 子会话报错结束后，主协调会话结束这一轮前拦一次。同一次报错只拦一次。
+// 报错卡死的子会话自己跑不了任何一轮，复查、停下、重开都触发不了，只有协调会话能处理。
 // 12-15 那台电脑两次：协调会话收到"报错结束"的注入后，一次 21 分钟没动，一次两轮答复都没提，接手的会话又因同一原因卡死（A20e，监控报）。
 func childErrorStop(sid string) string {
 	if !sessRE.MatchString(sid) {
@@ -1099,17 +1071,13 @@ func childErrorStop(sid string) string {
 		if !strings.HasPrefix(reply.text, "报错结束") {
 			continue
 		}
-		failure := callsBeforeError(r.Session)
-		key := r.Session + " " + hashOf([]byte(failure.at+" "+failure.kind))
+		key := r.Session + " " + reply.event // 登记接任者不改 event，不算新故障
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
 		unassigned = unassigned || !reply.assigned
-		fmt.Fprintf(&b, "- %s：%s。%s\n", r.Session, reply.text, failure.at)
-		if len(failure.calls) > 0 {
-			fmt.Fprintf(&b, "  本次故障前最后调用的工具：\n  · %s\n", strings.Join(failure.calls, "\n  · "))
-		}
+		fmt.Fprintf(&b, "- %s：%s。\n", r.Session, reply.text)
 	}
 	if b.Len() == 0 {
 		return ""
@@ -1118,7 +1086,7 @@ func childErrorStop(sid string) string {
 	writeFile(file, data)
 	b.WriteString("已经为它开过接手会话的，不再开。核实接任者是否已更新节点，按交接待办处理。不要转发工具参数或报错原文。")
 	if unassigned {
-		b.WriteString("尚未指定接任者的，用 read_thread 按行号查起因。告诉用户故障类别和影响，把类别和起因记入项目 .agent/lessons.md。" +
+		b.WriteString("尚未指定接任者的，用 read_thread 查起因。告诉用户故障类别和影响，把类别和起因记入项目 .agent/lessons.md。" +
 			"反复报错且确实无法继续时按重开做法交接。独立会话有授权时用 create_thread，无授权时向用户报告。" + restartInput + "运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id>。")
 	}
 	return "[agent-hub 子会话报错] 请核对这些子会话的进度：\n" + b.String()
@@ -1473,9 +1441,6 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 	if event == "Stop" || event == "PostToolUse" {
 		codexRegisterChild(raw, cwd)
 	}
-	if event == "Stop" {
-		return stopHook("codex", raw, cwd, out)
-	}
 	var input struct {
 		SessionID  string          `json:"session_id"`
 		AgentID    string          `json:"agent_id"`
@@ -1486,6 +1451,12 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 	}
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return fmt.Errorf("Codex 钩子输入：%w", err)
+	}
+	if input.AgentID == "" && (event == "Stop" || event == "PostToolUse") {
+		rememberAnswers(input.SessionID, input.Transcript)
+	}
+	if event == "Stop" {
+		return stopHook("codex", raw, cwd, out)
 	}
 	if input.AgentID != "" && (event == "UserPromptSubmit" || event == "PostToolUse") {
 		return nil
@@ -1601,7 +1572,7 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		// 重开提醒不看本会话关联的项目和进行中节点：记录里带着节点所在的项目根（A21a5c1）
 		sent := sendReminder(input.SessionID, input.ToolName, input.ToolInput) // 要在清单更新以前：它看上一次记下的停没停
 		update := coordinationUpdate(input.SessionID)
-		return context(restartNotice(input.SessionID) + successionNotice(input.SessionID) + sent + update + s)
+		return context(restartNotice(input.SessionID) + sent + update + s)
 	default:
 		return fmt.Errorf("不支持的 Codex 钩子事件：%s", event)
 	}
@@ -1696,7 +1667,7 @@ func codexReflection(root, sid, transcript string) string {
 	}
 	// 派出后先答用户：那台电脑一次复查 25 分钟到近 3 小时，会话能答了却 sleep、wait_agent 等它，用户的问题等了 2 小时（12-15 监控报，A21a5e）。
 	dispatch := "用 spawn_agent 新建 task_name 为 " + codexCheckName("agent_hub_checker_mid") + "、fork_turns 为 none 的独立子代理做中途复查，不用 followup_task 复用旧核查（派出后不等它：用户有还没答的问题时，先直接答复用户，不调 wait_agent 或 sleep 等它）"
-	text := fmt.Sprintf(reflectFor(childSession(transcript) && !codexSuccessor(root, sid), false), reflectMins, dispatch, codexCheckerPrompt("中途复查", file))
+	text := fmt.Sprintf(reflectFor(childSession(transcript) && !codexSuccessor(sid), false), reflectMins, dispatch, codexCheckerPrompt("中途复查", file))
 	if kids != "" {
 		text += "你是主会话：同时按岗位向用户汇报各路，没给过计划的这次补上。判为停下报告时，只停不该由你做的那一步，接着监督各路，不结束本轮。\n"
 	}

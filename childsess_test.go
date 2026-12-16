@@ -682,6 +682,16 @@ func TestGroupSaid(t *testing.T) {
 		os.Rename(logs[id], filepath.Join(arch, filepath.Base(logs[id])+".zst"))
 	}
 
+	// 提问框里打的字不触发 UserPromptSubmit，下一次调工具时补记，不重复。
+	f, _ := os.OpenFile(logs[csLate], os.O_APPEND|os.O_WRONLY, 0o600)
+	f.WriteString(codexQuestionReply + "\n")
+	f.Close()
+	csHook(t, "PostToolUse", csLate, logs[csLate], dir)
+	csHook(t, "Stop", csLate, logs[csLate], dir)
+	if b := readFile(t, saidFile(csLate)); strings.Count(b, "example.org/xyz") != 2 || !strings.Contains(b, "题干是代理写的") {
+		t.Errorf("提问框的答复没记，或记了两次：%s", b)
+	}
+
 	var out bytes.Buffer
 	if err := review([]string{"--tool", "codex", "--transcript", logs[csChild], "--session", csChild}, "", &out); err != nil {
 		t.Fatal(err)

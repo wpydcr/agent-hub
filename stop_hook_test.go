@@ -548,8 +548,8 @@ func TestCodexStop(t *testing.T) {
 	if r := hook([]string{codexCorrection, change, review, codexCorrection}, map[string]any{"last_assistant_message": "要我接着改吗？"}); !strings.Contains(r, stopAskText) || strings.Contains(r, stopActText) {
 		t.Fatalf("新一轮提问应拦、无动手：%s", r)
 	}
-	if r := hook([]string{codexCorrection, change, review}, nil); r != "" {
-		t.Fatalf("复核之后没再动手应放行：%s", r)
+	if r := hook([]string{codexCorrection, change, review}, nil); !strings.Contains(r, stopActText) {
+		t.Fatalf("没有输出和退出码的 review 不算跑过：%s", r)
 	}
 	if r := hook([]string{codexCorrection, codexCorrection, change}, map[string]any{"stop_hook_active": true}); r != "" {
 		t.Fatalf("续跑应放行：%s", r)
@@ -1331,7 +1331,7 @@ func TestStuckLedger(t *testing.T) {
 			}
 			continue
 		}
-		if !strings.Contains(got, "第 5 行已标 ") || !strings.Contains(got, strings.Join(tc.want, " → ")+"\n") || !strings.Contains(got, "动作写换路线") {
+		if !strings.Contains(got, "第 5 行已标 ") || !strings.Contains(got, strings.Join(tc.want, " → ")+"\n") || !strings.Contains(got, stuckRule) {
 			t.Errorf("%s：缺历次缺口或换路线：%s", tc.name, got)
 		}
 		t.Setenv("AGENT_HUB_HOME", t.TempDir())

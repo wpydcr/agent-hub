@@ -11,22 +11,12 @@ import (
 
 // 接任链（A20e，那台电脑 12-12 真实现场）：01a2 开 9688、5dc1，01a2 交接给 9688；9688 开 00df、e1f1、e472、e6fd，9688 交接给 00df。
 // 00df 的 thread_source 也是 agent_created_thread、转达行的 source_thread_id 也是 9688，旧版把它登记成 9688 的子会话；
-// 交接后才第一次登记的执行会话也登到 9688 名下。两种情形各测一遍：有 .successor 文件；只有节点 README 的交接行（这一版以前的交接）。
-// 会红的地方：handoff 不写 .successor → "没写接任记录"红；successorOf 去掉 README 退路 → 只有 README 的情形全红；
+// 交接后才第一次登记的执行会话也登到 9688 名下。
+// 会红的地方：handoff 不写 .successor → "没写接任记录"红；
 // 接任链只走一步 → "5dc1 没登到 00df"红；不判接任者 → "00df 被登记"、"00df 拿到子会话文字"红；
 // 登记时不从别的 children.json 删 → "e1f1 不只登在 00df"红；handoff - 退回时不沿链走 → "e6fd 的收件方"红；
 // reflectFor 的 Codex 一侧不排除接任者 → "00df 拿到子会话文字"红。
 func TestSuccessorChain(t *testing.T) {
-	for _, withFile := range []bool{true, false} {
-		name := "README 行"
-		if withFile {
-			name = ".successor 文件"
-		}
-		t.Run(name, func(t *testing.T) { successorScenario(t, withFile) })
-	}
-}
-
-func successorScenario(t *testing.T, withFile bool) {
 	const (
 		s01a2 = "01a25ad6-0000-7000-8000-000000000001"
 		s9688 = "019b9688-0000-7000-8000-000000000002"
@@ -67,15 +57,8 @@ func successorScenario(t *testing.T, withFile bool) {
 		t.Errorf("接任链末端已更新同一节点，仍有待办：%s", got)
 	}
 	succ := filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", s9688+".successor")
-	if withFile {
-		if b, _ := os.ReadFile(succ); strings.TrimSpace(string(b)) != s00df {
-			t.Fatalf("handoff 没写接任记录：%q", b)
-		}
-	} else { // 这一版以前的交接：只有 README 里的交接行
-		files, _ := filepath.Glob(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "*.successor"))
-		for _, f := range files {
-			os.Remove(f)
-		}
+	if b, _ := os.ReadFile(succ); strings.TrimSpace(string(b)) != s00df {
+		t.Fatalf("handoff 没写接任记录：%q", b)
 	}
 	// 旧版已登错的：00df、e1f1 在 9688 名下
 	editList(childrenFile(s9688), func([]childRecord) []childRecord {
@@ -170,10 +153,7 @@ func TestMainContactAfterHandoff(t *testing.T) {
 	}
 	t.Setenv("CODEX_THREAD_ID", csNewTop)
 	mustRun(t, dir, "set", "A", "--status", "进行中")
-	// 已安装旧版本发过一次接任通知。升级后没有新用户输入。
-	if err := os.WriteFile(filepath.Join(hubHome(), "sessions", csNewTop+".succeeded"), []byte("old"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	// 没有新用户输入，也要在下一次调工具时收到岗位和全部子会话。
 	first := csHook(t, "PostToolUse", csNewTop, tr[csNewTop], dir)
 	for _, want := range []string{csChild, csChild2, coordinatorDuty, "主协调"} {
 		if !strings.Contains(first, want) {
@@ -248,72 +228,5 @@ func TestMainContactAfterHandoff(t *testing.T) {
 	}
 	if ids := projectView(t.TempDir()).Coordinators; len(ids) != 0 {
 		t.Errorf("串到其他项目 %v", ids)
-	}
-}
-
-// 接任提醒（A20e1），照那台电脑 87d0 的顺序：87d0 已有钩子记录之后，f046 才 handoff 给它；87d0 自己 set 进行中，restart.json 被删。
-// 旧版只靠 restart.json 送"待接手"，87d0 一次都没收到。会红的地方：PostToolUse 不调 successionNotice → "没收到"红；
-// 不写 .succeeded → "又送了一次"红。
-func TestSuccessionNotice(t *testing.T) {
-	const (
-		s00df = "01a200df-0000-7000-8000-000000000004"
-		sf046 = "01a2f046-0000-7000-8000-000000000008"
-		s87d0 = "01a287d0-0000-7000-8000-000000000009"
-		se1f1 = "01a2e1f1-0000-7000-8000-000000000005"
-	)
-	csHome(t)
-	realPause := codexPause
-	codexPause = func(string, io.Writer) error { return nil }
-	defer func() { codexPause = realPause }()
-	dir := t.TempDir()
-	mustRun(t, dir, "init")
-	mustRun(t, dir, "new", "-", "接任")
-	tr := map[string]string{
-		s00df: csRollout(t, s00df, false, ""),
-		sf046: csRollout(t, sf046, true, s00df),
-		s87d0: csRollout(t, s87d0, true, sf046),
-		se1f1: csRollout(t, se1f1, true, s00df),
-	}
-	mustRun(t, dir, "handoff", "A", sf046, "--thread", s00df)
-	t.Setenv("CODEX_THREAD_ID", sf046)
-	mustRun(t, dir, "set", "A", "--status", "进行中")
-	for _, sid := range []string{s87d0, se1f1} {
-		csHook(t, "SessionStart", sid, tr[sid], dir)
-		if r := csHook(t, "PostToolUse", sid, tr[sid], dir); strings.Contains(r, "[agent-hub 接任]") {
-			t.Fatalf("交接前 %s 就收到接任提醒：%s", sid, r)
-		}
-	}
-	mustRun(t, dir, "handoff", "A", s87d0, "--thread", sf046)
-	t.Setenv("CODEX_THREAD_ID", s87d0)
-	mustRun(t, dir, "set", "A", "--status", "进行中")
-	if files, _ := filepath.Glob(restartFile("*")); len(files) != 0 {
-		t.Fatalf("样本不对：restart.json 应已被 acknowledgeWork 删：%v", files)
-	}
-	r := csHook(t, "PostToolUse", s87d0, tr[s87d0], dir)
-	if strings.Count(r, "[agent-hub 接任]") != 1 {
-		t.Fatalf("接任者下一次调工具没收到一次接任提醒：%s", r)
-	}
-	for _, want := range []string{s00df + " → " + sf046, "不为它问用户", "read_thread"} {
-		if !strings.Contains(r, want) {
-			t.Errorf("接任提醒缺 %q：%s", want, r)
-		}
-	}
-	chain, _, _ := strings.Cut(r, "。前任协调的子会话")
-	if strings.Contains(chain, s87d0) {
-		t.Errorf("前任链里列了本会话：%s", r)
-	}
-	if r := csHook(t, "PostToolUse", s87d0, tr[s87d0], dir); strings.Contains(r, "[agent-hub 接任]") {
-		t.Errorf("接任提醒又送了一次：%s", r)
-	}
-	if r := csHook(t, "PostToolUse", se1f1, tr[se1f1], dir); strings.Contains(r, "[agent-hub 接任]") {
-		t.Errorf("非接任者收到接任提醒：%s", r)
-	}
-	// 执行会话重开：e1f1 没有子会话，接任它的执行会话没有协调分工可转，不送。
-	const se2f2 = "01a2e2f2-0000-7000-8000-00000000000a"
-	tr2 := csRollout(t, se2f2, true, s87d0)
-	csHook(t, "SessionStart", se2f2, tr2, dir)
-	mustRun(t, dir, "handoff", "A", se2f2, "--thread", se1f1)
-	if r := csHook(t, "PostToolUse", se2f2, tr2, dir); strings.Contains(r, "[agent-hub 接任]") {
-		t.Errorf("接任执行会话（没转来子会话）收到协调分工提醒：%s", r)
 	}
 }

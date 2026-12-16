@@ -30,7 +30,7 @@ func TestHandoffHidesOnlyRejectedSummary(t *testing.T) {
 	oldNow, oldPause := now, codexPause
 	defer func() { now, codexPause = oldNow, oldPause }()
 	codexPause = func(string, io.Writer) error { return nil }
-	for _, mode := range []string{"直接交接", "先待接手", "旧版记录"} {
+	for _, mode := range []string{"直接交接", "先待接手"} {
 		t.Run(mode, func(t *testing.T) {
 			now = func() time.Time { return time.Date(2026, 12, 13, 0, 10, 0, 0, time.Local) }
 			root := t.TempDir()
@@ -57,11 +57,6 @@ func TestHandoffHidesOnlyRejectedSummary(t *testing.T) {
 			}
 			check("旧版已交付", "待复核")
 			switch mode {
-			case "旧版记录":
-				legacy := strings.Replace(readFile(t, p), "## 处理流程\n", "## 处理流程\n- 2026-12-13T00:11 重开：会话 old 前提已错，交给 new\n", 1)
-				if err := os.WriteFile(p, []byte(legacy), 0600); err != nil {
-					t.Fatal(err)
-				}
 			case "先待接手":
 				mustRun(t, root, "handoff", "A", "-", "--thread", codexChildID)
 			default:
@@ -71,11 +66,8 @@ func TestHandoffHidesOnlyRejectedSummary(t *testing.T) {
 			if !strings.Contains(readFile(t, p), "旧版已交付") {
 				t.Fatal("原始记录被改写")
 			}
-			if mode != "旧版记录" && !strings.Contains(readFile(t, p), "已失效的旧摘要：旧版已交付") {
+			if !strings.Contains(readFile(t, p), "已失效的旧摘要：旧版已交付") {
 				t.Fatal("未归档旧摘要")
-			}
-			if mode == "旧版记录" {
-				now = func() time.Time { return time.Date(2026, 12, 13, 0, 11, 0, 0, time.Local) }
 			}
 			mustRun(t, root, "set", "A", "--summary", "已核实任务范围")
 			if mode == "先待接手" {

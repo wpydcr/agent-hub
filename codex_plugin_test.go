@@ -637,7 +637,7 @@ func TestHandoffPendingNotifiesParent(t *testing.T) {
 	if n := strings.Count(readFile(t, state), child); n != 1 {
 		t.Fatalf("开它的会话的重开记录应有 1 条，有 %d 条", n)
 	}
-	if got := successorOf(dir, child); got != "" {
+	if got := successorOf(child); got != "" {
 		t.Errorf("未指定接任者就登记了接任：%q", got)
 	}
 

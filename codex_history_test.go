@@ -73,8 +73,8 @@ func TestLatestChildReply(t *testing.T) {
 	check(path, draft+"\n"+answer+"\n"+tail, want)
 	check(path, finished+"\n"+abort, "被中断，这一轮没有答复")
 	// 报错只反馈类别。原文可能带工具参数。
-	const failed = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t3","last_agent_message":null,"error":{"message":"Audio input is not supported by this model.","codex_error_info":"invalid_request"}}}`
-	check(path, finished+"\n"+start+"\n"+failed, "报错结束，这一轮没有答复：模型不支持音频输入")
+	const failed = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t3","last_agent_message":null,"error":{"message":"tool output private_arg rejected","codex_error_info":"invalid_request"}}}`
+	check(path, finished+"\n"+start+"\n"+failed, "报错结束，这一轮没有答复：invalid_request")
 	check(path, finished+"\n"+block, "仍待回复")
 	check(path, finished+"\n"+answer, "仍待回复")
 	check(path, strings.Replace(finished, "检查结束。", "初稿。", 1), "仍待回复")
@@ -274,19 +274,12 @@ func TestChildErrorStop(t *testing.T) {
 	if got := childErrorStop(csParent); got != "" {
 		t.Fatalf("子会话没报错也拦：%s", got)
 	}
-	const failed = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t3","last_agent_message":null,"error":{"message":"Audio input is not supported by this model."}}}`
-	// 起因是第一次报错前的工具调用；之后的调用和重复的报错不算（只看最后一次报错前 → 红）
-	call := func(name, args string) string {
-		return `{"type":"response_item","payload":{"type":"function_call","name":"` + name + `","arguments":` + strconv.Quote(args) + `}}` + "\n"
-	}
+	const failed = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t3","last_agent_message":null,"error":{"message":"tool output private_arg rejected"}}}`
 	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
-	f.WriteString(call("shell", `{"cmd":"ls"}`) + call("video_view", `{"path":"a.wav","modalities":["audio"]}`) + failed + "\n" + call("read_file", `{"path":"b.txt"}`) + failed + "\n")
+	f.WriteString(failed + "\n" + failed + "\n")
 	f.Close()
 	got := childErrorStop(csParent)
-	if !strings.Contains(got, "第 5 行 video_view") || strings.Contains(got, "modalities") || strings.Contains(got, "read_file") {
-		t.Errorf("没列出第一次报错前的工具调用：%q", got)
-	}
-	if !strings.Contains(got, csChild) || !strings.Contains(got, "模型不支持音频输入") || !strings.Contains(got, "告诉用户") || !strings.Contains(got, "lessons.md") || !strings.Contains(got, "已经为它开过接手会话的，不再开") {
+	if !strings.Contains(got, csChild) || !strings.Contains(got, "其他错误") || !strings.Contains(got, "告诉用户") || !strings.Contains(got, "lessons.md") || !strings.Contains(got, "已经为它开过接手会话的，不再开") {
 		t.Errorf("报错结束的子会话没拦：%q", got)
 	}
 	if again := childErrorStop(csParent); again != "" {
@@ -306,7 +299,7 @@ func TestChildErrorStopWithOtherReason(t *testing.T) {
 		writeFile(childrenFile(csParent), b)
 		if failed {
 			f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
-			f.WriteString(`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t3","last_agent_message":null,"error":{"message":"Audio input is not supported by this model."}}}` + "\n")
+			f.WriteString(`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t3","last_agent_message":null,"error":{"message":"tool output private_arg rejected"}}}` + "\n")
 			f.Close()
 		}
 		var out bytes.Buffer
@@ -320,7 +313,7 @@ func TestChildErrorStopWithOtherReason(t *testing.T) {
 		t.Fatalf("前提不成立：没别的拦截理由，或子会话没报错也拦：%s", base)
 	}
 	got := stop(true)
-	if !strings.Contains(got, "子会话报错") || !strings.Contains(got, "模型不支持音频输入") {
+	if !strings.Contains(got, "子会话报错") || !strings.Contains(got, "其他错误") {
 		t.Errorf("有别的拦截理由时，子会话报错没并进去：%s", got)
 	}
 	var b, g map[string]string
@@ -348,28 +341,26 @@ func TestChildErrorEpisodes(t *testing.T) {
 	}
 	const failed = `{"type":"event_msg","payload":{"type":"task_complete","error":{"message":"400 private_arg request_id=abc"}}}`
 	const success = `{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"OK"}}`
-	appendRows(`{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"private_input"}}`,
-		`{"type":"response_item","payload":{"type":"function_call","name":"shell\nprivate_name","arguments":"private_arguments"}}`, failed)
-	if got := childErrorStop(csParent); !strings.Contains(got, "第 4 行 exec") || !strings.Contains(got, "第 6 行") || strings.Contains(got, "private_") {
-		t.Errorf("工具和报错只给位置、名称、类别：%s", got)
+	appendRows(failed)
+	if got := childErrorStop(csParent); !strings.Contains(got, "HTTP 400") || strings.Contains(got, "private_") {
+		t.Errorf("报错只给类别：%s", got)
 	}
 	if got := childrenText(csParent); strings.Contains(got, "private_") {
 		t.Errorf("反馈含报错原文：%s", got)
 	}
-	appendRows(strings.Replace(failed, "abc", "def", 1))
 	if got := childErrorStop(csParent); got != "" {
-		t.Errorf("只换了请求号又拦：%s", got)
+		t.Errorf("同一次报错又拦：%s", got)
 	}
 	appendRows(success)
 	if got := childErrorStop(csParent); got != "" {
 		t.Errorf("成功后仍拦：%s", got)
 	}
-	appendRows(failed)
-	if got := childErrorStop(csParent); !strings.Contains(got, "第 9 行") || strings.Contains(got, "第 4 行") {
-		t.Errorf("复发未指向这次故障：%s", got)
+	appendRows(strings.Replace(failed, `"task_complete"`, `"task_complete","turn_id":"t8"`, 1))
+	if got := childErrorStop(csParent); !strings.Contains(got, "HTTP 400") {
+		t.Errorf("恢复后复发没拦：%s", got)
 	}
-	appendRows(success, failed)
-	if got := childErrorStop(csParent); !strings.Contains(got, "第 11 行") {
+	appendRows(success, strings.Replace(failed, `"task_complete"`, `"task_complete","turn_id":"t9"`, 1))
+	if got := childErrorStop(csParent); !strings.Contains(got, "HTTP 400") {
 		t.Errorf("两次 Stop 间恢复又复发漏拦：%s", got)
 	}
 	appendRows(strings.Replace(failed, "400", "500", 1))

@@ -95,6 +95,9 @@ const listFormat = "交回时第一行只写判词，再给上面每一行写一
 const stuckAfter = 8
 const stuckHead = "## 反复未做的要求\n"
 
+// 逐项填，不只给原则：只写"没有更近就换路线"时，复核把"换一段接着查"叫作换路线，三样都没写（A21b12d3 首个真实样本）。
+const stuckRule = "写成：- 第 N 行：未做｜缺什么｜试过几次、留下几次、近了多少｜换什么做法、怎么比。换一处接着查不算换。稳步接近、用户指定或只在等交回的，写不换的理由。已分派的让该路换。"
+
 func stuckText(must []int, pending map[int]string, gaps map[int][]string) string {
 	s := ""
 	for _, n := range must {
@@ -105,7 +108,7 @@ func stuckText(must []int, pending map[int]string, gaps map[int][]string) string
 	if s == "" {
 		return ""
 	}
-	return stuckHead + "\n" + s + "对照记录，写清尝试和保留次数、离目标是否更近。没进展时，动作写换路线。先找现成或其他做法，同条件比较再选。已分派的让该路换。稳步接近、用户指定做法或只在等交回时照常继续。\n\n"
+	return stuckHead + "\n" + s + "\n" + stuckRule + "\n\n"
 }
 
 // 中途复查用上次停下复核留下的同一节，不重扫记录。

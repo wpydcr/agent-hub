@@ -303,7 +303,6 @@ type codexStopItem struct {
 	Kind                 string
 	AgentPath            string `json:"agent_path"`
 	AgentThread          string `json:"agent_thread_id"`
-	Command              json.RawMessage
 	ExitCode             *int    `json:"exit_code"`
 	Output               *string `json:"aggregated_output"`
 }
@@ -369,9 +368,6 @@ func (seen reviewPaths) accept(item codexStopItem, sid string) (bool, string) {
 }
 
 func (item codexStopItem) reviewResult(sid string) (bool, string) {
-	if item.Output == nil && item.ExitCode == nil { // 只有命令的旧记录
-		return isReview(string(item.Command), sid), ""
-	}
 	if sid == "" || item.ExitCode == nil || *item.ExitCode != 0 || item.Output == nil {
 		return false, ""
 	}

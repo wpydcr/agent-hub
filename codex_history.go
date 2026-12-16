@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -68,7 +67,12 @@ func codexChildTail(sid string) []byte {
 		return nil
 	}
 	sort.Strings(files)
-	f, err := os.Open(files[len(files)-1])
+	return fileTail(files[len(files)-1])
+}
+
+// 末尾 256 KiB 里的整行。读不了时为空。
+func fileTail(path string) []byte {
+	f, err := os.Open(path)
 	if err != nil {
 		return nil
 	}
@@ -293,7 +297,6 @@ func (e codexRecord) relaySource() string {
 }
 
 var childHTTPStatus = regexp.MustCompile(`(?i)(?:^|\b(?:status(?: code)?|http|error)[: =]+)([45][0-9]{2})\b`)
-var childToolName = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,100}$`)
 
 // 报错正文也可能回显调用参数。只反馈类别，请求编号变化不代表故障变化。
 func (e codexRecord) childErrorKind() string {
@@ -303,9 +306,6 @@ func (e codexRecord) childErrorKind() string {
 	}
 	if e.Payload.LastAgentMessage != "" || json.Unmarshal(e.Payload.Error, &fail) != nil || fail.Message == "" {
 		return ""
-	}
-	if strings.Contains(strings.ToLower(fail.Message), "audio input is not supported") {
-		return "模型不支持音频输入"
 	}
 	if m := childHTTPStatus.FindStringSubmatch(fail.Message); m != nil {
 		return "HTTP " + m[1]
@@ -317,54 +317,6 @@ func (e codexRecord) childErrorKind() string {
 		return kind
 	}
 	return "其他错误"
-}
-
-type childFailure struct {
-	at, kind string
-	calls    []string
-}
-
-// 找当前这一段连续故障的起点。恢复和复发可能都在两次 Stop 之间。
-func callsBeforeError(sid string) childFailure {
-	files := codexRollouts(sid)
-	sort.Strings(files)
-	var failure childFailure
-	var calls []string
-	for _, file := range files {
-		f, err := os.Open(file)
-		if err != nil {
-			continue
-		}
-		r := bufio.NewReaderSize(f, 1<<20)
-		for n := 1; ; n++ {
-			line, err := r.ReadBytes('\n')
-			var e codexRecord
-			if (bytes.Contains(line, []byte(`"task_complete"`)) || bytes.Contains(line, []byte(`_call"`))) && json.Unmarshal(line, &e) == nil {
-				p := e.Payload
-				at := fmt.Sprintf("%s 第 %d 行", filepath.Base(file), n)
-				switch {
-				case e.Type == "response_item" && (p.Type == "function_call" || p.Type == "custom_tool_call"):
-					if !childToolName.MatchString(p.Name) {
-						p.Name = "未知工具"
-					}
-					calls = append(calls[max(0, len(calls)-2):], at+" "+p.Name)
-				case e.Type == "event_msg" && p.Type == "task_complete":
-					kind := e.childErrorKind()
-					if kind == "" {
-						failure = childFailure{}
-					} else if kind != failure.kind {
-						failure = childFailure{at, kind, calls}
-					}
-					calls = nil
-				}
-			}
-			if err != nil {
-				break
-			}
-		}
-		f.Close()
-	}
-	return failure
 }
 
 // 子会话的第一条任务（人打的字或主会话转来的 <input>），给协调清单认子会话用。

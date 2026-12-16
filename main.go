@@ -518,23 +518,14 @@ func frontmatter(b []byte) ([]string, int) {
 }
 
 func readMeta(path string) (map[string]string, error) {
-	return nodeMeta(path, false)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return metaFromLines(frontmatter(b)), nil
 }
 
 const handoffReview = "旧前提已错，结论待复核。请读节点输入和用户原话。"
-
-var priorHandoff = regexp.MustCompile(`^- (\d{4}-\d\d-\d\dT\d\d:\d\d) 重开(?:待接手)?：会话 ([\w-]+) 前提已错(?:，交给 [\w-]+)?$`)
-
-// 先报待接手再指定接任者时，以第一次判错的时间为准。两次之间可能已经写了新进度。
-func firstHandoffs(lines []string) map[string]string {
-	at := map[string]string{}
-	for _, line := range lines {
-		if h := priorHandoff.FindStringSubmatch(line); h != nil && at[h[2]] == "" {
-			at[h[2]] = h[1]
-		}
-	}
-	return at
-}
 
 func metaFromLines(lines []string, end int) map[string]string {
 	meta := map[string]string{}
@@ -544,31 +535,6 @@ func metaFromLines(lines []string, end int) map[string]string {
 		}
 	}
 	return meta
-}
-
-func nodeMeta(path string, display bool) (map[string]string, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	lines, end := frontmatter(b)
-	meta := metaFromLines(lines, end)
-	// 旧版交接没有归档摘要。仅屏蔽早于交接的摘要，同一分钟无法推断先后。
-	if display && meta["summary"] != "" && bytes.Contains(b, []byte("前提已错")) {
-		if start := slices.Index(lines, "## 处理流程"); start >= 0 {
-			process := lines[start+1:]
-			if i := slices.IndexFunc(process, func(line string) bool { return strings.HasPrefix(line, "## ") }); i >= 0 {
-				process = process[:i]
-			}
-			for _, at := range firstHandoffs(process) {
-				if meta["updated"] < at {
-					meta["summary"] = handoffReview
-					break
-				}
-			}
-		}
-	}
-	return meta, nil
 }
 
 // 改挂（--parent）是修正挂错的节点：节点和整棵子树按新上级重新编号、改目录名，下级的 parent 跟着改，打印新旧编号对照。
@@ -759,7 +725,7 @@ func printTree(root string, brief, trim bool, out io.Writer) error {
 	kids := map[string][]string{}
 	var roots []string
 	for _, name := range names {
-		meta, err := nodeMeta(filepath.Join(nodesDir(root), name, "README.md"), true)
+		meta, err := readMeta(filepath.Join(nodesDir(root), name, "README.md"))
 		if err != nil {
 			meta = map[string]string{"title": "（读不到 README.md）"}
 		}
@@ -1209,7 +1175,7 @@ func nodeList(root, sid string) (string, int, error) {
 	var fresh, rest [][2]string // 编号（状态）标题、摘要
 	doing := 0
 	for _, name := range names {
-		m, _ := nodeMeta(filepath.Join(nodesDir(root), name, "README.md"), true)
+		m, _ := readMeta(filepath.Join(nodesDir(root), name, "README.md"))
 		if m["status"] == "进行中" {
 			doing++
 		}
