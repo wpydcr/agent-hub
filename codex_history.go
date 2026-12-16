@@ -22,7 +22,7 @@ type codexRecord struct {
 	} `json:"metadata"`
 	Payload struct {
 		Type, Role, Author, Recipient, Name, Phase string
-		Status                                     string
+		Namespace, Status                          string
 		Arguments, Input                           string // 工具调用的参数：function_call 用 arguments，custom_tool_call 用 input
 		TurnID                                     string `json:"turn_id"`
 		LastAgentMessage                           string `json:"last_agent_message"`
@@ -237,14 +237,35 @@ func (e codexRecord) workOpener() (string, bool) {
 	return fmt.Sprintf("第 %d 行 %s\nauthor：%s\nrecipient：%s\n可见文本：\n%s\n正文加密不可读，须从已确认 goal、相关节点或原始委派上下文补核；不当人类原话，不表示用户同意。加密块未复制。", e.Line, e.Timestamp, e.Payload.Author, e.Payload.Recipient, strings.Join(visible, "\n")), true
 }
 
-// 本轮起点：人打的字、spawn_agent 委派、主会话转话（A20e）。Stop 和开工钩子用它；review、digest 另取正文。
+// 平台调度是独立委托，不是本会话里的人打了字。只认原生工具和调度编号。
+func (e codexRecord) scheduled() (string, string) {
+	p := &e.Payload
+	var raw string
+	if e.Type != "response_item" || p.Type != "function_call_output" || p.Namespace != "agent" || p.Name != "automation_run" || json.Unmarshal(p.Output, &raw) != nil {
+		return "", ""
+	}
+	raw = strings.TrimSpace(raw)
+	_, rest, _ := strings.Cut(raw, "<automation_id>")
+	id, rest, ok := strings.Cut(rest, "</automation_id>")
+	id = strings.TrimSpace(id)
+	_, body, _ := strings.Cut(rest, "<instructions>")
+	task, _, closed := strings.Cut(body, "</instructions>")
+	task = strings.TrimSpace(task)
+	if !ok || !closed || !strings.HasPrefix(raw, "<heartbeat>") || !strings.HasSuffix(raw, "</heartbeat>") || !sessRE.MatchString(id) || task == "" {
+		return "", ""
+	}
+	return id, task
+}
+
+// 本轮起点：本地输入、原生委派、主会话转话或定时任务。
 // 只收转话的子会话原先认不出起点：Stop 放行、review 没材料（另一台电脑 12-12 一个只收转话的子会话）。
 func (e codexRecord) opensRound() bool {
 	if s, _ := e.workOpener(); s != "" {
 		return true
 	}
 	input, users := e.relayed()
-	return input != "" || len(users) > 0
+	id, _ := e.scheduled()
+	return id != "" || input != "" || len(users) > 0
 }
 
 // 主会话用 create_thread、send_message_to_thread 转来的消息（A21a5c）。返回主会话写的 <input> 转述，
@@ -476,6 +497,7 @@ func codexDigest(transcript string) string {
 	var commands, files []string
 	seen := map[string]bool{}
 	var lastUser time.Time
+	var scheduled string
 	if !readCodex(transcript, func(e codexRecord) {
 		// 自定窗口分开保留，避免连续命令挤掉文件记录。命令正文、输出和补丁按行号回查。
 		if e.Type == "event_msg" {
@@ -497,6 +519,11 @@ func codexDigest(transcript string) string {
 				files = append(files[max(0, len(files)-3):], entry)
 			}
 			return
+		}
+		if id, task := e.scheduled(); id != "" {
+			scheduled = fmt.Sprintf("第 %d 行 %s 定时任务\n%s", e.Line, e.Timestamp, task)
+		} else if scheduled != "" && e.opensRound() {
+			scheduled = ""
 		}
 		if s := e.userText(); s != "" {
 			userLines = append(userLines, e.Line)
@@ -534,6 +561,9 @@ func codexDigest(transcript string) string {
 	if len(relayed) > 0 { // 这些是用户原话，但不是本线程里人打的字，不算进"距用户上一条消息"
 		// 平台每次投递都抓发送方最近的用户原话、不带时间；发送方用户不再说话时，同一句每次都在（87d0 收 c804 13 次，A21b5g2）。只留首次，标来源和首次投递时刻。
 		section = "\n\n## 别的会话转来的用户原话（括号里是来源会话和首次投递时刻，话不晚于这时说的）\n\n- " + strings.Join(firstLast(relayed, digestUsers), "\n- ")
+	}
+	if scheduled != "" {
+		delegated = append(delegated, scheduled)
 	}
 	if len(delegated) > 0 { // 第 1 条加最后 5 条：自定，无出处（A22g 盘点-A A006）
 		section += "\n\n## 原生委派来源\n\n" + strings.Join(firstLast(delegated, 5), "\n\n")

@@ -108,7 +108,7 @@ func stuckText(must []int, pending map[int]string, gaps map[int][]string) string
 	if s == "" {
 		return ""
 	}
-	return stuckHead + "\n" + s + "\n" + stuckRule + "\n\n"
+	return stuckHead + "\n" + s + stuckRule + "\n\n"
 }
 
 // 中途复查用上次停下复核留下的同一节，不重扫记录。
@@ -147,6 +147,9 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 	previousAnswer, replyTo := 0, 0
 	human := false
 	var inputs []int
+	// 同一对话会穿插多个定时任务。原话仍进来源索引，清单和销项按委托隔离。
+	var scope, checkScope string
+	owner := map[int]string{}
 	all, pending, gaps := map[int]bool{}, map[int]string{}, map[int][]string{}
 	var check stopCheck
 	seen := reviewPaths{}
@@ -159,10 +162,13 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 	// final_answer 可能被 Stop 拦下。只有完成事件能让旧答复成为历史分界。
 	completed, floor := 0, 0
 	var known map[int]bool
-	ask := func() { known, knownFloor = maps.Clone(all), floor }
+	ask := func() {
+		known, knownFloor, checkScope = maps.Clone(all), floor, scope
+		maps.DeleteFunc(known, func(n int, _ bool) bool { return owner[n] != scope })
+	}
 	applyReply := func(reply string) {
 		recordMarks(reply, known, pending, gaps)
-		if ledger < 0 && listRE.MatchString(reply) {
+		if checkScope == "" && ledger < 0 && listRE.MatchString(reply) {
 			ledger = knownFloor
 		}
 	}
@@ -176,11 +182,12 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 	var asks []openAsk
 	relaySeen := map[string]bool{} // 同一句每次投递都被抓，只在首次列（A21b5g2）
 	writeSource := func(lastLine int) {
-		if src == 0 {
+		// 历次调度经常重复同一段委托。只收当前调度和仍有欠项的旧调度。
+		if src == 0 || owner[src] != "" && lastLine < end && pending[src] == "" {
 			return
 		}
 		fmt.Fprintf(&sources, "## %s\n\n输入源行：第 %d 行\n", lastKind, src)
-		if replyTo > 0 {
+		if replyTo > 0 && owner[src] == "" {
 			fmt.Fprintf(&sources, "此前助手答复：第 %d 行。用户承接这条答复时回查原文，区分已指出的问题和代理建议。\n", replyTo)
 		}
 		if src < lastLine {
@@ -203,6 +210,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 			if !e.IsSidechain {
 				open := ""
 				direct := false
+				job := ""
 				kind := "用户原话"
 				if tool == "codex" && e.Type == "response_item" {
 					var c codexRecord
@@ -233,7 +241,9 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 					} else if e.Payload.Type == "function_call_output" {
 						// 主会话用 create_thread、send_message_to_thread 转来的消息（A20e）：只收这类转话的子会话原先找不到起点。
 						// 带抓取的用户原话时 kind 不含"委派"，human 为真，不出"本会话没有人类原话出处"。
-						if input, users := c.relayed(); input != "" || len(users) > 0 {
+						if job, open = c.scheduled(); job != "" {
+							kind = "定时任务（委派来源）"
+						} else if input, users := c.relayed(); input != "" || len(users) > 0 {
 							from := c.relaySource()
 							open = fmt.Sprintf("第 %d 行 %s %s\n会话 %s 发来，转述，不是用户原话：\n%s", n, c.Timestamp, c.Payload.Name, from, input)
 							kind = "别的会话转话（委派来源）"
@@ -255,7 +265,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 					}
 				} else if tool == "codex" && e.Type == "event_msg" && e.Payload.Type == "task_complete" {
 					var end codexRecord
-					if json.Unmarshal(line, &end) == nil && end.Payload.LastAgentMessage != "" && end.childErrorKind() == "" {
+					if scope == "" && json.Unmarshal(line, &end) == nil && end.Payload.LastAgentMessage != "" && end.childErrorKind() == "" {
 						completed = n
 					}
 				} else if tool == "codex" && e.Type == "event_msg" && e.Payload.Type == "item_completed" {
@@ -270,6 +280,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 					json.Unmarshal(line, &shown)
 					if item := shown.Payload.Item; item.Type == "AgentMessage" && item.Delivery == "async" {
 						for i, q := range item.Questions {
+							owner[n] = scope
 							asks = append(asks, openAsk{item.ID, i, n, q.Title})
 						}
 					}
@@ -291,6 +302,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 				}
 				if open != "" {
 					human = human || !strings.Contains(kind, "委派")
+					scope, owner[n] = job, job
 					inputs = append(inputs, n)
 					all[n] = direct
 					writeSource(n - 1)
@@ -321,7 +333,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 				if check.path != path {
 					ask()
 				}
-				if start > 0 && len(selected) > 0 {
+				if start > 0 && len(selected) > 0 && job == "" {
 					fmt.Fprintf(&records, "### 第 %d 行\n\n本条结构化退出码：%s\n\n", n, reviewExitCode(selected))
 					// 缩进的原生 JSON 不会被工具输出中的 Markdown 围栏截断。
 					fmt.Fprintf(&records, "    %s\n\n", bytes.TrimRight(selected, "\r\n"))
@@ -355,6 +367,10 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 	if ledger < 0 {
 		ledger = floor
 	}
+	inputs = slices.DeleteFunc(inputs, func(n int) bool {
+		return owner[n] != scope || scope != "" && n < start && pending[n] == ""
+	})
+	maps.DeleteFunc(all, func(n int, _ bool) bool { return owner[n] != scope })
 	must := reviewInputs(inputs, start, ledger, all, pending, gaps)
 	writeSource(end)
 	boundary := fmt.Sprintf("快照末行：第 %d 行。原生会话后续追加不属于本次材料。\n", end)
@@ -390,6 +406,9 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 	// 只说没有封套，不说用户没答：用户常另外打字答。
 	open := ""
 	for _, q := range asks {
+		if owner[q.line] != scope {
+			continue
+		}
 		var later []int
 		for _, n := range inputs {
 			if n > q.line && all[n] {

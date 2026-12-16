@@ -1102,23 +1102,7 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 	isolateReview(t)
 	sid := codexParentID
 	tr := codexTranscript(t, codexCorrection)
-	event := func(item map[string]any) string {
-		b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}})
-		return string(b) + "\n"
-	}
-	round := func(rows, payload string) string {
-		os.WriteFile(tr, []byte(rows), 0600)
-		var out bytes.Buffer
-		if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
-			t.Fatal(err)
-		}
-		name := "/root/" + reviewTask(t, out.String())
-		msg := "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n" + payload
-		b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": name, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
-		started := event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "started", "agent_thread_id": "t" + name})
-		done := event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "completed", "agent_thread_id": "t" + name})
-		return rows + event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": out.String()}) + started + done + string(b) + "\n"
-	}
+	round := reviewRoundWriter(t, tr, sid)
 	// 首次复核前连发三条。之后即使检查者漏写、重复写，未核实的中间一条也不能消失。
 	burst := strings.Repeat(codexCorrection+"\n", 3)
 	last := "- 第 3 行：已做｜报告"
@@ -1338,7 +1322,7 @@ func TestStuckLedger(t *testing.T) {
 		f := filepath.Join(hubHome(), "sessions", csChild+".review.md")
 		os.MkdirAll(filepath.Dir(f), 0o777)
 		writeFile(f, []byte(listFormat+got+"## 后面一节\n\n别的内容\n"))
-		if mid := lastStuck(csChild); !strings.Contains(mid, tc.want[0]) || strings.Contains(mid, "别的内容") {
+		if mid := lastStuck(csChild); !strings.Contains(mid, tc.want[0]) || !strings.Contains(mid, stuckRule) || strings.Contains(mid, "别的内容") {
 			t.Errorf("%s：中途复查没带这一节，或带了别的：%s", tc.name, mid)
 		}
 	}
@@ -1430,5 +1414,85 @@ func TestStopListKeepsFirstInput(t *testing.T) {
 		event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "completed", "agent_thread_id": "t" + name}) + string(b) + "\n"
 	if got := list(first + later); strings.HasPrefix(got, "第 1、") {
 		t.Fatalf("列过且已做的最初委托不再强列：%q", got)
+	}
+}
+
+func reviewRoundWriter(t *testing.T, tr, sid string) func(string, string) string {
+	event := func(item map[string]any) string {
+		b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}})
+		return string(b) + "\n"
+	}
+	round := func(rows, payload string) string {
+		os.WriteFile(tr, []byte(rows), 0600)
+		var out bytes.Buffer
+		if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+			t.Fatal(err)
+		}
+		name := "/root/" + reviewTask(t, out.String())
+		msg := "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n" + payload
+		b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": name, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
+		started := event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "started", "agent_thread_id": "t" + name})
+		done := event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "completed", "agent_thread_id": "t" + name})
+		return rows + event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": out.String()}) + started + done + string(b) + "\n"
+	}
+	return round
+}
+
+// 定时检查和同一对话内的人工任务各自收尾，交回不能替另一方销项。
+func TestScheduledReviewBoundary(t *testing.T) {
+	isolateReview(t)
+	sid := codexParentID
+	tr := codexTranscript(t, codexCorrection)
+	round := reviewRoundWriter(t, tr, sid)
+	run := func(id, task string) string {
+		return jsonBody(map[string]any{"type": "response_item", "payload": map[string]any{
+			"type": "function_call_output", "namespace": "agent", "name": "automation_run",
+			"output": "<heartbeat>\n<automation_id>" + id + "</automation_id>\n<instructions>" + task + "</instructions>\n</heartbeat>"}}) + "\n"
+	}
+	check := func(rows, want string) {
+		t.Helper()
+		if err := os.WriteFile(tr, []byte(rows), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, must, all, err := reviewScan("codex", tr, sid)
+		if err != nil || fmt.Sprint(must) != want {
+			t.Fatalf("需要 %s，实际 %v：%v", want, must, err)
+		}
+		if all[6] {
+			t.Fatal("定时任务被认作人工输入")
+		}
+	}
+	for _, task := range []string{"核对报表", "检查订单"} {
+		auto := run("report", task)
+		base := round(codexCorrection+"\n", "提问\n- 第 1 行：待用户｜缺原件")
+		log := base + auto
+		check(log, "[6]")
+		if turn, _ := codexTurnState(tr, sid); turn.round != 6 || !strings.Contains(codexDigest(tr), task) {
+			t.Fatalf("定时任务未成为本轮委派：%d", turn.round)
+		}
+		for _, tc := range []struct {
+			mark  string
+			block bool
+		}{{"已做｜核对记录", false}, {"未做｜仍有差异", true}, {"待用户｜缺材料", true}} {
+			done := round(log, "交付\n- 第 6 行："+tc.mark+"\n- 第 1 行：已做｜无关答复")
+			check(done, "[6]")
+			if turn, _ := codexStopTurn(tr, sid, "done"); (turn.list != "") != tc.block {
+				t.Errorf("%s：%s", tc.mark, turn.list)
+			}
+			check(done+codexCorrection+"\n", "[1 11]")
+			manual := round(done+codexCorrection+"\n", "交付\n- 第 1 行：待用户｜缺原件\n- 第 11 行：已做｜答复")
+			check(manual, "[1 11]")
+			if turn, _ := codexStopTurn(tr, sid, "done"); !strings.Contains(turn.list, "第 1 行待用户") {
+				t.Fatal("人工任务仍待答却交付")
+			}
+			if turn, _ := codexStopTurn(tr, sid, "done"); turn.round != 11 {
+				t.Fatal("没有切回人工任务")
+			}
+		}
+		pending := round(log, "继续\n- 第 6 行：未做｜仍有差异")
+		check(pending+run("other", "另一项"), "[11]")
+		check(pending+run("other", "另一项")+auto, "[6 12]")
+		check(base+strings.Replace(auto, "\"agent\"", "\"other\"", 1), "[1]")
+		check(base+run("", task), "[1]")
 	}
 }

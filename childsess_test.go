@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -717,6 +718,68 @@ func TestGroupSaid(t *testing.T) {
 	csHook(t, "PostToolUse", csChild, logs[csChild], dir)
 	if s := readFile(t, filepath.Join(hubHome(), "sessions", csChild+".digest.md")); !strings.Contains(s, "先交第二章") {
 		t.Errorf("中途复查的摘要没带：%s", s)
+	}
+}
+
+func TestRememberAnswers(t *testing.T) {
+	csHome(t)
+	const start = `{"type":"event_msg","payload":{"type":"task_started"}}` + "\n"
+	const reply = `{"type":"response_item","timestamp":"2026-12-01T17:05:52.957Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<send_user_message_question_reply>[{\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"q\\\",0]\",\"question\":\"范围？\",\"answer\":\"第一章\"},{\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"q\\\",1]\",\"question\":\"时间？\",\"answer\":\"周三\"}]</send_user_message_question_reply>"}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}]}}}`
+	for _, tc := range []struct{ sid, a, b string }{
+		{csParent, "第一章", "周三"},
+		{csChild, "导航栏", "周五"},
+	} {
+		p := csRollout(t, tc.sid, false, "")
+		add := func(lines string) {
+			t.Helper()
+			f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if _, err := f.WriteString(lines); err != nil {
+				t.Fatal(err)
+			}
+		}
+		current := strings.NewReplacer("第一章", tc.a, "周三", tc.b).Replace(reply)
+		add(start + codexQuestionReply + "\n" + start + current + "\n" +
+			`{"type":"response_item","payload":{"type":"function_call_output","output":"` + strings.Repeat("x", 300<<10) + `"}}` + "\n")
+		rememberAnswers(csLate, p)
+		if _, err := os.Stat(saidFile(csLate)); !os.IsNotExist(err) {
+			t.Fatal("串入其他会话")
+		}
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				rememberAnswers(tc.sid, p)
+			}()
+		}
+		wg.Wait()
+		check := func(count int) {
+			t.Helper()
+			got := readFile(t, saidFile(tc.sid))
+			if strings.Count(got, "\n") != count || strings.Count(got, tc.a) != 1 || strings.Count(got, tc.b) != 1 {
+				t.Fatalf("答复遗漏、重复或混入旧轮：%s", got)
+			}
+		}
+		check(2)
+		writeFile(childrenFile(csTop), []byte(jsonBody([]childRecord{{Session: tc.sid}})))
+		orig := readFile(t, saidFile(tc.sid))
+		writeFile(saidFile(tc.sid), []byte(orig+orig))
+		if got := groupSaid(csTop); strings.Count(got, tc.a) != 1 || strings.Count(got, tc.b) != 1 {
+			t.Fatalf("旧记录重复投递：%s", got)
+		}
+		writeFile(saidFile(tc.sid), []byte(orig))
+		// 重播与非用户来源不补。半行等下次写完，期间跨轮也不丢。
+		add(current + "\n" + strings.Replace(codexQuestionReply, `"type":"user"`, `"type":"hook"`, 1) + "\n" +
+			strings.Replace(codexQuestionReply, "response_item", "event_msg", 1) + "\n" + codexQuestionReply[:80])
+		rememberAnswers(tc.sid, p)
+		check(2)
+		add(codexQuestionReply[80:] + "\n" + start)
+		rememberAnswers(tc.sid, p)
+		check(3)
 	}
 }
 

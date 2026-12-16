@@ -760,24 +760,83 @@ func rememberSaid(sid, text string) {
 	appendSaid(sid, saidRecord{Time: now(), Text: cut(text, 300)})
 }
 
-func appendSaid(sid string, r saidRecord) {
+func appendSaid(sid string, r saidRecord) error {
 	os.MkdirAll(filepath.Dir(saidFile(sid)), 0o777)
 	f, err := os.OpenFile(saidFile(sid), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return
+		return err
 	}
-	defer f.Close()
 	b, _ := json.Marshal(r)
-	f.Write(append(b, '\n'))
+	_, err = f.Write(append(b, '\n'))
+	return errors.Join(err, f.Close())
 }
 
 // 用户在提问框里的答复。它不触发 UserPromptSubmit，只在原生记录里，所以在之后的 PostToolUse 和 Stop 补记。
-// 只看记录末尾 256 KiB；时间用原生记录的，已记过的不重复。题干和选项是代理写的，一起带上并写明。
+// 并行工具共用进度。只越过已写完的整行，先记答复再保存位置。
 func rememberAnswers(sid, transcript string) {
-	old, _ := os.ReadFile(saidFile(sid))
-	for line := range bytes.Lines(fileTail(transcript)) {
+	if !sessRE.MatchString(sid) || transcript == "" {
+		return
+	}
+	file := saidFile(sid)
+	if os.MkdirAll(filepath.Dir(file), 0o777) != nil {
+		return
+	}
+	withFileLock(file+".lock", func() error {
+		return recordAnswers(sid, transcript, file+".offset")
+	})
+}
+
+func recordAnswers(sid, transcript, progress string) error {
+	f, err := os.Open(transcript)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	var pos struct {
+		Path   string
+		Offset int64
+	}
+	b, _ := os.ReadFile(progress)
+	first := json.Unmarshal(b, &pos) != nil || pos.Path != transcript || pos.Offset <= 0 || pos.Offset > st.Size()
+	if first {
+		pos.Path, pos.Offset = transcript, 0
+	}
+	reader := bufio.NewReader(io.NewSectionReader(f, pos.Offset, st.Size()-pos.Offset))
+	var pending []saidRecord
+	for {
+		line, err := reader.ReadBytes('\n')
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if pos.Offset == 0 && bytes.Contains(line, []byte(`"session_meta"`)) {
+			var meta struct {
+				Type    string
+				Payload struct{ ID string }
+			}
+			if json.Unmarshal(line, &meta) != nil || meta.Type == "session_meta" && meta.Payload.ID != "" && meta.Payload.ID != sid {
+				return nil
+			}
+		}
+		pos.Offset += int64(len(line))
+		if !bytes.Contains(line, []byte("send_user_message_question_reply")) && !(first && bytes.Contains(line, []byte(`"task_started"`))) {
+			continue
+		}
 		var e codexRecord
-		if !bytes.Contains(line, []byte("send_user_message_question_reply")) || json.Unmarshal(line, &e) != nil {
+		if json.Unmarshal(line, &e) != nil {
+			continue
+		}
+		// 升级或换分段时只补最近一轮。其后每轮新增的答复都要保留。
+		if first && e.Type == "event_msg" && e.Payload.Type == "task_started" {
+			pending = nil
+		}
+		if e.Type != "response_item" {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339, e.Timestamp)
@@ -786,11 +845,30 @@ func rememberAnswers(sid, transcript string) {
 		}
 		for _, a := range codexAnswers(e.userText()) {
 			r := saidRecord{Time: at, Text: cut(oneLine(a.Answer), 300) + "（答提问框，题干是代理写的：" + cut(oneLine(a.Question), 60) + "）"}
-			if b, _ := json.Marshal(r); !bytes.Contains(old, b) {
-				appendSaid(sid, r)
-			}
+			pending = append(pending, r)
 		}
 	}
+	if len(pending) > 0 {
+		old, err := os.ReadFile(saidFile(sid))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		for _, r := range pending {
+			data, _ := json.Marshal(r)
+			if bytes.Contains(old, data) {
+				continue
+			}
+			if err := appendSaid(sid, r); err != nil {
+				return err
+			}
+			old = append(old, data...)
+		}
+	}
+	next, _ := json.Marshal(pos)
+	if bytes.Equal(b, next) {
+		return nil
+	}
+	return writeFile(progress, next)
 }
 
 // 用户在同一主会话名下别的会话（主会话、前任、其他子会话，含已归档的）说的话，按时间排。没有同组会话的为空。
@@ -817,6 +895,7 @@ func groupSaid(sid string) string {
 	}
 	group := []string{sid}
 	var all []saidRecord
+	seen := map[saidRecord]bool{} // 旧版并发写入的多题答复可能交错重复。
 	for i := 0; i < len(group); i++ {
 		id := group[i]
 		for _, n := range links[id] {
@@ -830,7 +909,8 @@ func groupSaid(sid string) string {
 		b, _ := os.ReadFile(saidFile(id))
 		for _, line := range bytes.Split(b, []byte("\n")) {
 			r := saidRecord{From: id}
-			if json.Unmarshal(line, &r) == nil && r.Text != "" {
+			if json.Unmarshal(line, &r) == nil && r.Text != "" && !seen[r] {
+				seen[r] = true
 				all = append(all, r)
 			}
 		}
@@ -839,7 +919,6 @@ func groupSaid(sid string) string {
 		return ""
 	}
 	slices.SortStableFunc(all, func(a, b saidRecord) int { return a.Time.Compare(b.Time) })
-	all = slices.Compact(all) // 并发工具的钩子可能把同一条答复各记一次
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n## 用户在同组别的会话说的话\n\n共 %d 条，列最近 12 条。只查同目录所列会话号的 .said.jsonl。与本会话按时间核对改口、叫停或批评。同一件事以最后一句为准。其他事不写进清单。\n", len(all))
 	for _, r := range all[max(0, len(all)-12):] { // 12 条：自定，无出处
