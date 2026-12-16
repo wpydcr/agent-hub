@@ -936,7 +936,7 @@ func mainLink(id string) string {
 // 主会话的提示、中途复查和停下复核材料共用这一份，免得复核又叫它去核数据。
 const supervision = "岗位：监督和协调。委派后由子会话执行和核对，包括委托和 Goal 里的。不改、不重算其产物，不替它决策。疑点派独立检查者核。未委派的事自己做。接任来的分工照管，不问用户。\n" +
 	"子会话主动报进度。到点没报、跑偏、停工或反复无进展时，用 read_thread 核，让该路或接任者解决。\n" +
-	"运行中只转用户新话和计划、分工变化，或答它的提问，其他等交回再转。久跑的一路开独立会话并起名，用户才找得到，不用子代理。派活附上用户许可子会话发消息的原话，没有就问一次。\n"
+	"运行中只转用户新话、计划和分工变化，或答它的提问，其他等交回。久跑的一路开独立会话并起名，用户才找得到，不用子代理。派活附上用户许可子会话发消息的原话，没有就问。\n"
 
 const coordinatorDuty = supervision + "先报各路目标、完成时间和汇报间隔。按时用白话报进度、偏差、补救，受阻的原因和恢复时间。\n"
 
@@ -980,7 +980,7 @@ func coordinatorContext(sid string) string {
 	}
 	link := mainLink(id)
 	if id == sid {
-		return "[agent-hub 主协调] 你是用户的统一入口 " + link + "。首次接手时给出此链接，用 set_thread_title 在原题前加项目和“主协调”。\n" + coordinatorDuty + timerNotice(sid, false)
+		return "[agent-hub 主协调] 你是用户的统一入口 " + link + "。首次接手给出此链接，用 set_thread_title 在原题前加项目和“主协调”。\n" + coordinatorDuty + timerNotice(sid, false)
 	}
 	if successorOf(sid) != "" {
 		chain := successorChain(sid)
@@ -1028,24 +1028,30 @@ func timerNotice(sid string, opened bool) string {
 	switch {
 	case running && !ours:
 		return "[agent-hub 定时兜底] 有归你协调的子会话在跑，本会话没有兜底的定时提醒。现在用 automation_update 建：kind 为 heartbeat，destination 为 thread，间隔按计划定。正文以“" + timerMark + "”开头，写：核子会话有没有跑偏目标、到点没报、停了没人接；全部结束就删掉本提醒。不在本轮里 sleep 等，只剩等子会话时 Goal 照原生规则标 blocked，否则提醒送不到。\n"
-	case !running && ours:
+	case !running && ours && (len(readChildren(sid)) > 0 || successorOf(sid) != ""): // 刚派出、还没登记的不算停了
 		return "[agent-hub 定时兜底] 没有子会话在跑，“" + timerMark + "”定时提醒还开着。要接着做的先派人接，都结束了就删掉它。\n"
 	}
 	return ""
 }
 
-// 结束一轮时再核一次。情况没变不再拦。宿主没有这个工具时，子会话每次停了又跑最多拦一次。
-func timerStop(sid string) string {
+// 调工具时和结束一轮时各核一次，各记各的：主会话可能几小时不结束一轮，提醒过也可能没照做。
+// 情况没变不再说。宿主没有这个工具时，子会话每次停了又跑，两处最多各说一次。
+func timerOnce(sid, event string) string {
 	if !sessRE.MatchString(sid) {
 		return ""
 	}
-	file := filepath.Join(hubHome(), "sessions", sid+".timer")
-	old, _ := os.ReadFile(file)
+	file := filepath.Join(hubHome(), "sessions", sid+".timer-"+event)
 	text := timerNotice(sid, false)
-	if text == string(old) {
+	if old, _ := os.ReadFile(file); text == string(old) {
 		return ""
 	}
-	writeFile(file, []byte(text))
+	withFileLock(file+".lock", func() error { // 并发工具会同时结束
+		if old, _ := os.ReadFile(file); text == string(old) {
+			text = ""
+			return nil
+		}
+		return writeFile(file, []byte(text))
+	})
 	return text
 }
 
@@ -1709,11 +1715,18 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		update := coordinationUpdate(input.SessionID)
 		// 没人打字的子会话启动时还没登记，只有这里能告诉它主会话是谁、要主动汇报。换了主会话再说一次。
 		told := filepath.Join(hubHome(), "sessions", input.SessionID+".main")
+		if main != "" {
+			main = mainThread(input.SessionID)
+		}
 		if old, _ := os.ReadFile(told); main != "" && string(old) != main {
 			writeFile(told, []byte(main))
-			update = coordinatorContext(input.SessionID) + update
+			if duty := coordinatorContext(input.SessionID); !strings.Contains(update, duty) {
+				update = duty + update
+			}
 		} else if strings.HasSuffix(input.ToolName, "create_thread") { // 新会话还没登记，主会话可能派完就结束
 			update += timerNotice(input.SessionID, true)
+		} else if n := timerOnce(input.SessionID, event); strings.Contains(n, "automation_update") && !strings.Contains(update, n) {
+			update += n // 只送要建的；该删的等结束一轮再说。第一次送岗位时已带着
 		}
 		return context(restartNotice(input.SessionID) + sent + update + s)
 	default:

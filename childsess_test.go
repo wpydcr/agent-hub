@@ -825,13 +825,19 @@ func TestTimerNotice(t *testing.T) {
 		os.MkdirAll(d, 0o777)
 		os.WriteFile(filepath.Join(d, "automation.toml"), []byte(fmt.Sprintf("version = 1\nkind = %q\nname = \"检查\"\nprompt = %q\nstatus = %q\ntarget_thread_id = %q\n", kind, prompt, status, target)), 0o600)
 	}
-	if got := timerStop(csParent); got != "" {
+	if got := timerOnce(csParent, "Stop"); got != "" {
 		t.Fatalf("没有子会话也要定时提醒：%s", got)
 	}
 	var opened bytes.Buffer
 	if err := codexHook("PostToolUse", strings.NewReader(jsonBody(map[string]string{"cwd": dir, "session_id": csParent, "transcript_path": parent, "tool_name": "mcp__codex_app__create_thread"})), dir, &opened); err != nil || !strings.Contains(opened.String(), "automation_update") {
 		t.Errorf("刚开出子会话、还没登记时没提醒：%s %v", opened.String(), err)
 	}
+	// 照提示建好了、子会话还没登记：不能叫它删掉。
+	toml("heartbeat", "ACTIVE", csParent, timerMark+"核进度")
+	if got := csHook(t, "PostToolUse", csParent, parent, dir) + timerOnce(csParent, "Stop"); strings.Contains(got, "定时兜底") {
+		t.Errorf("刚建好就提醒：%s", got)
+	}
+	os.RemoveAll(filepath.Join(os.Getenv("CODEX_HOME"), "automations"))
 	// 没人打字的子会话，登记那一刻拿到主会话入口和主动汇报的要求，只给一次。
 	if got := csHook(t, "PostToolUse", csChild, child, dir); !strings.Contains(got, mainLink(csParent)) || !strings.Contains(got, "主动向主会话报") {
 		t.Errorf("子会话没收到汇报要求：%s", got)
@@ -842,6 +848,17 @@ func TestTimerNotice(t *testing.T) {
 	os.Remove(filepath.Join(hubHome(), "sessions", csChild+".main"))
 	if got := csHook(t, "PostToolUse", csChild, child, dir); !strings.Contains(got, "主动向主会话报") {
 		t.Errorf("升级前已登记的子会话没收到：%s", got)
+	}
+	// 主会话待在同一轮里，没有新输入，也要在下一次调工具时收到；情况没变不再送。
+	if got := csHook(t, "PostToolUse", csParent, parent, dir); strings.Count(got, "automation_update") != 1 {
+		t.Errorf("第一次送岗位时没带，或送了两遍：%s", got)
+	}
+	os.Remove(filepath.Join(hubHome(), "sessions", csParent+".timer-PostToolUse")) // 像升级前就有岗位的主会话
+	if got := csHook(t, "PostToolUse", csParent, parent, dir); strings.Count(got, "automation_update") != 1 {
+		t.Errorf("待在同一轮里没收到：%s", got)
+	}
+	if got := csHook(t, "PostToolUse", csParent, parent, dir); strings.Contains(got, "automation_update") {
+		t.Errorf("每次调工具都送：%s", got)
 	}
 	if got := csHook(t, "UserPromptSubmit", csParent, parent, dir); !strings.Contains(got, "automation_update") {
 		t.Errorf("没提醒建定时：%s", got)
@@ -856,23 +873,24 @@ func TestTimerNotice(t *testing.T) {
 	if err := codexHook("Stop", strings.NewReader(jsonBody(map[string]string{"cwd": dir, "session_id": csParent, "transcript_path": parent})), dir, &out); err != nil || !strings.Contains(out.String(), "automation_update") {
 		t.Errorf("结束一轮时没拦：%s %v", out.String(), err)
 	}
-	if got := timerStop(csParent); got != "" {
+	if got := timerOnce(csParent, "Stop"); got != "" {
 		t.Errorf("同一种情况拦了两次：%s", got)
 	}
 	toml("heartbeat", "ACTIVE", csParent, timerMark+"核进度")
 	if got := csHook(t, "UserPromptSubmit", csParent, parent, dir); strings.Contains(got, "定时兜底") {
 		t.Errorf("建好了还提醒：%s", got)
 	}
-	timerStop(csParent)
+	timerOnce(csParent, "Stop")
 	emit(`{"timestamp":"2026-12-12T12:09:59Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"做完了"}]}}`)
 	emit(`{"timestamp":"2026-12-12T12:10:00Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"做完了"}}`)
-	if got := timerStop(csParent); !strings.Contains(got, "就删掉它") {
+	if got := timerOnce(csParent, "Stop"); !strings.Contains(got, "就删掉它") {
 		t.Errorf("子会话都停了，没提醒删定时：%s", got)
 	}
 	// 子会话交接走以后，旧主会话自己的提醒也要删。
 	os.Remove(childrenFile(csParent))
-	writeFile(filepath.Join(hubHome(), "sessions", csParent+".timer"), nil)
-	if got := timerStop(csParent); !strings.Contains(got, "就删掉它") {
+	writeFile(successorFile(csParent), []byte(csLate))
+	writeFile(filepath.Join(hubHome(), "sessions", csParent+".timer-Stop"), nil)
+	if got := timerOnce(csParent, "Stop"); !strings.Contains(got, "就删掉它") {
 		t.Errorf("子会话转走后没提醒删定时：%s", got)
 	}
 	toml("heartbeat", "ACTIVE", csParent, "每周账目")
