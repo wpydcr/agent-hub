@@ -51,27 +51,58 @@ func setupContent(tool string) ([]byte, error) {
 	return []byte(strings.TrimSpace(text)), nil
 }
 
-func setupAudited(tool string) bool {
-	b, err := setupContent(tool)
-	preset, presetErr := setupPreset()
-	s := readSetupState()[tool]
-	return err == nil && presetErr == nil && s.Content == hashOf(b) && s.Preset == hashOf(preset)
+func currentSetup(tool string) (setupStamp, error) {
+	content, err := setupContent(tool)
+	if err != nil {
+		return setupStamp{}, err
+	}
+	preset, err := setupPreset()
+	if err != nil {
+		return setupStamp{}, fmt.Errorf("读取审计预设：%w", err)
+	}
+	return setupStamp{hashOf(content), hashOf(preset)}, nil
 }
 
-// 会话开始末尾加的一行：已审计不加；从没审计过要求先审计；审计过、指纹变了只提示用户（A22b2）。
-// 压缩上下文也触发会话开始：那时早过了第一次答复，再提示一次，会话就在进展中间插一句不相干的话。
+func setupAudited(tool string) bool {
+	current, err := currentSetup(tool)
+	return err == nil && current == readSetupState()[tool]
+}
+
+// 首次审计仍按原流程。已审计后只提示变化，不自动开审（A22b2）。
 func setupLine(tool string, raw []byte) string {
-	if setupAudited(tool) {
+	audited, ok := readSetupState()[tool]
+	if !ok {
+		return setupAsk + "\n"
+	}
+	var h struct {
+		Source    string
+		SessionID string `json:"session_id"`
+	}
+	json.Unmarshal(raw, &h)
+	current, err := currentSetup(tool)
+	valid := sessRE.MatchString(h.SessionID)
+	p := filepath.Join(hubHome(), "sessions", h.SessionID+"."+tool+".setup")
+	if err == nil && current == audited {
+		if valid {
+			os.Remove(p)
+		}
 		return ""
 	}
-	if _, ok := readSetupState()[tool]; ok {
-		var h struct{ Source string }
-		if json.Unmarshal(raw, &h); h.Source == "compact" {
+	// 压缩不打断任务，也不把尚未提示的变化记成已提示。
+	if h.Source == "compact" {
+		return ""
+	}
+	if valid && err == nil {
+		// 仅在同一会话恢复时去重。只记指纹，不改审计记录。读写失败仍提示。
+		key := hashOf([]byte(audited.Content + audited.Preset + current.Content + current.Preset))
+		if last, _ := os.ReadFile(p); h.Source == "resume" && string(last) == key {
 			return ""
 		}
-		return setupNotice + "\n"
+		if os.MkdirAll(filepath.Dir(p), 0o777) == nil {
+			writeFile(p, []byte(key))
+		}
 	}
-	return setupAsk + "\n"
+	return setupNotice + "\n"
 }
 
 // 只在 setup 工作流程完成审计后记录。拒绝新增规则也可以完成审计。
@@ -80,19 +111,15 @@ func setupState(tool string, out io.Writer) error {
 		if tool != "claude" && tool != "codex" {
 			return errors.New("审计工具必须是 claude 或 codex")
 		}
-		content, err := setupContent(tool)
+		current, err := currentSetup(tool)
 		if err != nil {
 			return err
-		}
-		preset, err := setupPreset()
-		if err != nil {
-			return fmt.Errorf("读取审计预设：%w", err)
 		}
 		state := readSetupState()
 		if state == nil {
 			state = map[string]setupStamp{}
 		}
-		state[tool] = setupStamp{hashOf(content), hashOf(preset)}
+		state[tool] = current
 		b, err := json.MarshalIndent(state, "", "  ")
 		if err != nil {
 			return err

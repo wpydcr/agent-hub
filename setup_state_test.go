@@ -230,7 +230,23 @@ func TestSetupNoticeAfterPresetChange(t *testing.T) {
 	}
 	check("已审计", "none")
 	os.WriteFile(presetPath, []byte("# 预设\n规则\n新规则\n"), 0o666)
+	event := func(sid, source string) string {
+		return jsonBody(map[string]string{"cwd": dir, "session_id": sid, "source": source})
+	}
+	raw = event("test", "startup")
 	check("审计后预设变了", "notice")
+	raw = event("test", "resume")
+	check("恢复同一会话不重复提醒", "none")
+	if err := os.WriteFile(presetPath, []byte("# 再次变更\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	raw = event("test", "compact")
+	check("压缩时不打断", "none")
+	raw = event("test", "resume")
+	check("压缩未消费新的变化", "notice")
+	check("再次恢复不重复提醒", "none")
+	raw = event("another", "resume")
+	check("其他会话仍提醒", "notice")
 }
 
 func TestManualStartPlatformInjection(t *testing.T) {
