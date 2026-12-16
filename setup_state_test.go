@@ -155,6 +155,11 @@ func TestSetupHookUsesOwnTool(t *testing.T) {
 			t.Fatal("Claude 审计过、规则变了，应只提示用户")
 		}
 		out.Reset()
+		compact := jsonBody(map[string]string{"cwd": dir, "session_id": "test", "source": "compact"})
+		if err := sessionStart(strings.NewReader(compact), dir, &out); err != nil || strings.Contains(out.String(), setupNotice) {
+			t.Fatal("压缩上下文后不该再提示一次：", err)
+		}
+		out.Reset()
 		if err := run([]string{"hook", "session-start", "claude"}, dir, &out); err != nil {
 			t.Fatal(err)
 		}

@@ -1385,7 +1385,7 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 				return err
 			}
 		}
-		text.WriteString(setupLine("codex"))
+		text.WriteString(setupLine("codex", raw))
 		return context(text.String())
 	case "UserPromptSubmit":
 		if input.AgentID != "" {

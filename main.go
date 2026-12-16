@@ -905,7 +905,7 @@ func sessionStartFor(in io.Reader, cwd string, w io.Writer, tool string) error {
 		}
 	}
 	defer func() { // 放最后：前面的输出有"开头是什么"的约定（超限警告、init 提示）
-		io.WriteString(out, setupLine(tool))
+		io.WriteString(out, setupLine(tool, raw))
 	}()
 	root, cwd, err := hookRoot(bytes.NewReader(raw), cwd, true)
 	if err != nil {

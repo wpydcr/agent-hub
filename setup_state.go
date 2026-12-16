@@ -59,11 +59,16 @@ func setupAudited(tool string) bool {
 }
 
 // 会话开始末尾加的一行：已审计不加；从没审计过要求先审计；审计过、指纹变了只提示用户（A22b2）。
-func setupLine(tool string) string {
+// 压缩上下文也触发会话开始：那时早过了第一次答复，再提示一次，会话就在进展中间插一句不相干的话。
+func setupLine(tool string, raw []byte) string {
 	if setupAudited(tool) {
 		return ""
 	}
 	if _, ok := readSetupState()[tool]; ok {
+		var h struct{ Source string }
+		if json.Unmarshal(raw, &h); h.Source == "compact" {
+			return ""
+		}
 		return setupNotice + "\n"
 	}
 	return setupAsk + "\n"
