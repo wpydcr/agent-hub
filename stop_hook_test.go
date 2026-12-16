@@ -433,6 +433,29 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 					if reason := check(prepare+"\n"+done+action+"\n"+result(name, "FINAL_ANSWER", verdict)+"\n", active, true); strings.Contains(reason, "现在在") != now {
 						t.Errorf("等判词时动了手，判%s：%q", verdict, reason)
 					}
+					// 等待时先停一次，不能用掉交回后对新工作的复核。
+					for _, completed := range []bool{false, true} {
+						t.Setenv("AGENT_HUB_HOME", t.TempDir())
+						rows = codexCorrection + "\n" + prepare + "\n" + activity("started") + "\n" + action + "\n"
+						finish := activity("completed") + "\n"
+						if completed {
+							rows += finish
+							finish = ""
+						}
+						if r := check("", active, true); !completed && !strings.Contains(r, "等它交回") {
+							t.Errorf("检查者运行中应等原派发：%q", r)
+						}
+						check("", active, false)
+						r := check(finish+result(name, "FINAL_ANSWER", verdict)+"\n", active, true)
+						if strings.Contains(r, "现在在") != now {
+							t.Errorf("等待后判%s：%q", verdict, r)
+						}
+						if !now {
+							check(action+"\n", active, true)
+						}
+						check("", active, false)
+						check(next, active, false)
+					}
 				}
 			}
 		})

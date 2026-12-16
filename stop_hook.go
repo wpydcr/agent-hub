@@ -127,10 +127,11 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 		return "[agent-hub 等交回] 本轮派出的 agent-hub 子代理还没交回：" + strings.Join(t.hub, "、") + "。不要结束本轮。现在在 " + shellName + " 运行 `" + waitCommand(exe, transcript, t.hub...) + "`（工具超时设 600000，默认 120 秒会把它转到后台），交回内容随命令结果送到；按结论做完，再给用户完整答复。"
 	}
 	text, now := "", false // now：有要立刻复核的理由
-	// 等待回信不能用掉随后“继续”的提醒。
+	// 等待回信不能用掉随后对决定和新工作的提醒。完成事件可能早于最终回信。
+	pending := tool == "codex" && t.check.path != "" && (!t.check.completed || t.check.verdict == "")
 	if reason != "" {
 		seen := &s.Invalid
-		if !t.check.completed || t.check.verdict == "" {
+		if pending {
 			seen = &s.Pending
 		} else if t.check.verdict == "继续" {
 			seen = &s.Continue
@@ -152,7 +153,7 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	if t.ask && !s.Ask {
 		s.Ask, text, now = true, text+stopAskText, true
 	}
-	if t.acted && !s.Act && t.actedAt > s.Later {
+	if t.acted && !pending && !s.Act && t.actedAt > s.Later {
 		// 照"继续"的判词做事必然动手。并进来就一律叫它立刻重派，越照做越空转。
 		// 没做完就接着做，做完了才复核；之后又动了手，再停时照旧要求复核（A21b2c1f）。
 		if text != "" && !now && !t.ask {
@@ -172,7 +173,7 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	if os.MkdirAll(filepath.Dir(f), 0o777) != nil || writeFile(f, b) != nil {
 		return ""
 	}
-	if tool == "codex" && t.check.path != "" && !t.check.completed && !t.acted && t.work == "" && restart == "" {
+	if pending && !t.check.completed && t.work == "" && restart == "" {
 		return "[agent-hub 停下复核] 已生成本次材料。按原派发指令启动 " + t.check.path + "。已经启动就等它交回。不要重复生成材料。"
 	}
 	if !now {
