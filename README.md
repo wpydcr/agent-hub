@@ -52,7 +52,7 @@ claude plugin marketplace add wpydcr/agent-hub
 claude plugin install agent-hub@agent-hub
 ```
 
-Claude Code installs Ponytail as a [dependency](https://code.claude.com/docs/en/plugins/dependencies). Start a new session to use both plugins. You can run `agent-hub` directly inside a session.
+Start a new session to use it. During setup, `agent-hub:setup` runs `claude plugin install ponytail@agent-hub` if no marketplace has installed Ponytail yet. It leaves disabled plugins alone. agent-hub works without Ponytail. You can run `agent-hub` directly inside a session.
 
 ### Codex
 

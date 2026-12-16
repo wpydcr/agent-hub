@@ -632,3 +632,14 @@ func TestHandoffPendingNotifiesParent(t *testing.T) {
 		t.Errorf("顶层会话写了记录：%v", files)
 	}
 }
+
+// 硬依赖缺一个，Claude Code 就不加载整个插件，钩子全停且不提示（12-16 本机，A23c1e2）。ponytail 是可选技能，由 setup 装。
+func TestClaudePluginHasNoHardDependency(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(".claude-plugin", "plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"dependencies"`) {
+		t.Error("plugin.json 又声明了依赖")
+	}
+}
