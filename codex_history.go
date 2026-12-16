@@ -512,6 +512,7 @@ func checkerProgress(thread string, started time.Time) time.Time {
 
 func codexDigest(transcript string) string {
 	var users, delegated, says, relayed []string
+	var userLines, delegateLines []int
 	var commands, files []string
 	seen := map[string]bool{}
 	var lastUser time.Time
@@ -538,13 +539,18 @@ func codexDigest(transcript string) string {
 			return
 		}
 		if s := e.userText(); s != "" {
+			userLines = append(userLines, e.Line)
 			users = append(users, e.Timestamp+" "+cut(s, 500)) // 截 500 字：自定，无出处（A22g 盘点-A A004）
 			lastUser, _ = time.Parse(time.RFC3339, e.Timestamp)
 		}
 		if s, from := e.workOpener(); from {
+			delegateLines = append(delegateLines, e.Line)
 			delegated = append(delegated, s)
 		}
 		input, us := e.relayed()
+		if input != "" || len(us) > 0 {
+			delegateLines = append(delegateLines, e.Line)
+		}
 		if input != "" {
 			delegated = append(delegated, fmt.Sprintf("第 %d 行 %s %s\n会话 %s 发来，转述，不是用户原话：\n%s", e.Line, e.Timestamp, e.Payload.Name, e.relaySource(), input))
 		}
@@ -572,13 +578,23 @@ func codexDigest(transcript string) string {
 	if len(delegated) > 0 { // 第 1 条加最后 5 条：自定，无出处（A22g 盘点-A A006）
 		section += "\n\n## 原生委派来源\n\n" + strings.Join(firstLast(delegated, 5), "\n\n")
 	}
+	// 窗口外和截断处也可能有仍有效的限制。只列原生行号，不把完整对话放进摘要。
+	if len(userLines)+len(delegateLines) > 0 {
+		section += "\n\n## 输入来源（按下方原生记录回查）\n"
+		if len(userLines) > 0 {
+			section += "\n本会话用户：第 " + lineList(userLines) + " 行"
+		}
+		if len(delegateLines) > 0 {
+			section += "\n委派或转话：第 " + lineList(delegateLines) + " 行"
+		}
+	}
 	section += "\n\n## 最近操作（按原生记录行号回查）\n\n" + transcript
 	for _, group := range [][]string{commands, files} {
 		if len(group) > 0 {
 			section += "\n\n- " + strings.Join(group, "\n- ")
 		}
 	}
-	// 用户的话也留第 1 条：Codex 的中途复查没有启动钩子送来源索引，本会话最初的请求只能靠摘要带到
+	// 留第一条，方便直接对照最初的请求。
 	return "# 中途复查摘要\n\n距用户上一条消息：" + strconv.Itoa(mins) + " 分钟\n\n## 用户最近的原话\n\n- " + strings.Join(firstLast(users, digestUsers), "\n- ") + section +
 		"\n\n## 助手最近说的话\n\n- " + strings.Join(says[max(0, len(says)-digestSays):], "\n- ") + "\n"
 }

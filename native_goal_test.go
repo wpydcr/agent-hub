@@ -139,7 +139,7 @@ func TestRestartWhenPremiseWrong(t *testing.T) {
 			t.Errorf("checker 中途复查缺 %q", want)
 		}
 	}
-	for _, want := range []string{"判为重开时", "agent-hub handoff <节点> <新会话id>", "没有开新会话的授权时：先用原生 update_goal 把本会话的 Goal 设为 paused，再运行 agent-hub handoff <节点> -，程序通知开它的会话；向用户报告前提已错，给出新会话第一条消息的原文", "先用原生 update_goal 把本会话的 Goal 设为 paused（会话运行时程序写不了它）", "不给前提已错的会话发纠正"} {
+	for _, want := range []string{"判为重开时", "agent-hub handoff <节点> <新会话id>", "没有开新会话的授权时", "agent-hub handoff <节点> -", "给出新会话第一条消息的原文", "仅在状态为 active 时先用原生 update_goal 设为 paused", "不给前提已错的会话发纠正"} {
 		if !strings.Contains(reflectText, want) {
 			t.Errorf("定期反思缺 %q", want)
 		}
@@ -148,7 +148,7 @@ func TestRestartWhenPremiseWrong(t *testing.T) {
 		t.Errorf("Goal 用法仍让代理问用户改 Goal，或没写换新会话：%s", codexGoalUsage)
 	}
 	rules := readFile(t, filepath.Join("rules", "通用规则.md"))
-	if !strings.Contains(rules, "会话的前提已错时，暂停旧会话的 Goal，开新会话接手") {
+	if !strings.Contains(rules, "会话的前提已错时，暂停仍在运行的旧 Goal。开新会话接手") {
 		t.Error("通用规则缺暂停旧 Goal 和重开要求")
 	}
 	if !strings.Contains(usage, "agent-hub handoff <节点> <新会话id> [--thread <旧会话id>]") {

@@ -377,6 +377,9 @@ func TestChildReflectText(t *testing.T) {
 		if !strings.Contains(got, "定期反思") {
 			t.Fatalf("%s 反思没到：%s", sid, got)
 		}
+		if strings.Contains(got, "update_goal") || strings.Contains(got, "agent-hub handoff") {
+			t.Errorf("%s 收到了 Codex 专用交接命令", sid)
+		}
 		if sid == "cl-top" && !strings.Contains(got, top) {
 			t.Errorf("Claude 顶层会话的重开文字变了：%s", got)
 		}

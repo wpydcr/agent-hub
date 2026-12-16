@@ -1000,13 +1000,17 @@ const (
 const (
 	reflectEvery = 30 * time.Minute // 自定，无出处：用户只要"按什么规律反思"，没给间隔（A22g 盘点-A A043）
 	// 核查持续多久没有进展才再派中途复查。自定，沿用原来的两小时。
-	checkerStall = 2 * time.Hour
-	reflectMins  = int(reflectEvery / time.Minute)
-	reflectHead  = "[agent-hub 定期反思] 距上次反思已过 %d 分钟。这一轮先%s，派活说明写：%s。checker 交回后，不论结论，用三行告诉用户：用户要什么；你在做什么、在追谁定的标准；checker 的结论和该停在哪里。判为停下报告时：停掉当前这一步，先向用户报告已有结果和卡点，按 checker 写的停在哪里收住，不为自定的门槛再开一轮，把原因记进 .agent/lessons.md。判为重开时：停掉当前这一步，不再按本会话的前提做，也不给前提已错的会话发纠正。"
-	reflectTail  = "不问别的。判为继续时：报告后接着做，不等用户回复。\n"
-	reflectText  = reflectHead + "有用户授权开新会话（全局或项目规则写了，或用户本人在会话里说过）时：用宿主开会话的工具新开一个用户看得到的会话，第一条消息只放 checker 列的用户原话和节点路径，新会话按原话建自己的 Goal；先用原生 update_goal 把本会话的 Goal 设为 paused（会话运行时程序写不了它），再运行 agent-hub handoff <节点> <新会话id> 在节点记下交接。" + restartCheck + "没有开新会话的授权时：先用原生 update_goal 把本会话的 Goal 设为 paused，再运行 agent-hub handoff <节点> -，程序通知开它的会话；向用户报告前提已错，给出新会话第一条消息的原文。" + reflectTail
-	// 子会话（A20e）：由协调它的会话开新会话，子会话不自己开
-	restartCodexChild  = "本会话是协调会话开出的子会话，不自己开会话：先用原生 update_goal 把本会话的 Goal 设为 paused，再运行 agent-hub handoff <节点> -，由协调它的会话开新会话；在答复里写前提已错和新会话第一条消息的原文。"
+	checkerStall   = 2 * time.Hour
+	reflectMins    = int(reflectEvery / time.Minute)
+	reflectHead    = "[agent-hub 定期反思] 距上次反思已过 %d 分钟。这一轮先%s，派活说明写：%s。checker 交回后，不论结论，用三行告诉用户：用户要什么；你在做什么、在追谁定的标准；checker 的结论和该停在哪里。判为停下报告时：停掉当前这一步，先向用户报告已有结果和卡点，按 checker 写的停在哪里收住，不为自定的门槛再开一轮，把原因记进 .agent/lessons.md。判为重开时：停掉当前这一步，不再按本会话的前提做，也不给前提已错的会话发纠正。"
+	reflectTail    = "不问别的。判为继续时：报告后接着做，不等用户回复。\n"
+	replaceSession = "有用户授权开新会话（全局或项目规则写了，或用户本人在会话里说过）时：用宿主开会话的工具新开一个用户看得到的会话，第一条消息只放 checker 列的用户原话和节点路径。"
+	reportRestart  = "向用户报告前提已错，给出新会话第一条消息的原文。"
+	// handoff 用 CODEX_THREAD_ID 和 Codex app-server。Claude 不执行这些命令。
+	pauseForHandoff = "交接前核对本会话的原生 Goal。仅在状态为 active 时先用原生 update_goal 设为 paused。"
+	reflectText     = reflectHead + pauseForHandoff + replaceSession + "新会话按原话建自己的 Goal。运行 agent-hub handoff <节点> <新会话id> 在节点记下交接。" + restartCheck + "没有开新会话的授权时：运行 agent-hub handoff <节点> -，程序通知开它的会话。" + reportRestart + reflectTail
+	// 子会话由协调它的会话开新会话。
+	restartCodexChild  = "本会话是协调会话开出的子会话，不自己开会话。" + pauseForHandoff + "运行 agent-hub handoff <节点> -，由协调它的会话开新会话。在答复里写前提已错和新会话第一条消息的原文。"
 	restartClaudeChild = "本会话是协调会话开出的子会话，不开会话：在本轮最后的答复里写前提已错和新会话第一条消息的原文（宿主每轮把子会话的答复送回开它的会话）。"
 )
 
@@ -1080,6 +1084,8 @@ func reflection(sid, transcript string) string {
 // child 由调用方判：Codex 另排除接任者（新主会话由旧主会话开出，也带子会话标记）。
 func reflectFor(child, claude bool) string {
 	switch {
+	case claude && !child:
+		return reflectHead + replaceSession + restartCheck + "没有开新会话的授权时，" + reportRestart + reflectTail
 	case !child:
 		return reflectText
 	case claude:

@@ -171,6 +171,42 @@ func TestCodexDigestKeepsRecentMessages(t *testing.T) {
 	}
 }
 
+func TestCodexDigestInputLines(t *testing.T) {
+	hidden := strings.Replace(codexCorrection, "没做完你为什么停下来？？？", "只准本机使用", 1)
+	rows := []string{codexCLIUser, codexRules, hidden, codexAssistant,
+		codexRelay("event_msg", "create_thread", "界面副本", "user: 副本"),
+		codexRelay("response_item", "create_thread", "开始", "user: 保留来源")}
+	for range digestUsers {
+		rows = append(rows, codexCorrection)
+	}
+	got := codexDigest(codexTranscript(t, rows...))
+	if strings.Contains(got, "只准本机使用") {
+		t.Fatal("不应把窗口外的正文塞回摘要")
+	}
+	for _, line := range strings.Split(got, "\n") {
+		if list, ok := strings.CutPrefix(line, "本会话用户：第 "); ok {
+			// 按摘要给出的行号回读，与原始输入逐条比对。
+			var recovered []string
+			for _, s := range strings.Split(strings.TrimSuffix(list, " 行"), "、") {
+				n, err := strconv.Atoi(s)
+				if err != nil || n < 1 || n > len(rows) {
+					t.Fatalf("无效行号 %q", s)
+				}
+				recovered = append(recovered, rows[n-1])
+			}
+			want := append([]string{codexCLIUser, hidden}, rows[6:]...)
+			if strings.Join(recovered, "\n") != strings.Join(want, "\n") {
+				t.Fatalf("用户原话漏收、乱序或混入其他来源：%s", line)
+			}
+			if !strings.Contains(got, "\n委派或转话：第 6 行\n") {
+				t.Fatal("转话行号丢失或混入界面副本")
+			}
+			return
+		}
+	}
+	t.Fatal("无法按行号找回窗口外的用户限制")
+}
+
 // A21a5c：主会话用 create_thread、send_message_to_thread 转来的消息。行结构取自另一台电脑真实子线程记录（键名层级原样，正文换成测试文字）。
 func codexRelay(typ, name, input, sender string) string {
 	b, _ := json.Marshal(map[string]any{"timestamp": "2026-12-11T11:52:00.000Z", "ordinal": 21989, "type": typ,

@@ -25,7 +25,9 @@ const codexRoleUsage = `Codex 的 agent-hub 技能由插件提供：使用 agent
 
 const restartCheck = "查看新会话做了什么，核实接任者已实际接手。保留旧会话供用户回看。只有用户明确要求时才归档旧会话。"
 
-const codexGoalUsage = `[agent-hub 原生 Goal] 仅实际执行节点的会话接入。用户或系统/开发者指令已明确要求原生 Goal 时，先按本次委托确定节点，读其输入里的目的和用户原话（不从完成标准出发：完成标准是代理写的），再调用 get_goal。已有属于本次委托的 unfinished Goal 就沿用，相关子步骤不替换它；其他委托的 unfinished Goal 不覆盖。没有 Goal 或旧 Goal 已 complete 时，调用 create_goal。objective 只写用户要的结果，引用户原话，加节点路径；不得缩小原委托。每一句都要对得上用户原话，对不上的不写。不写代理自定的门槛、时长、做法，完成标准里标"自定"的也不写：它们写进节点 README，标"自定"。原因：Goal 建后代理改不了 objective（create_goal 遇未完成的 Goal 报错，update_goal 只改状态），自定的写进去，就锁住它一轮轮续跑。Goal 或委托的前提已错时，不改 Goal 的目标，不发纠正让它续跑：按定期反思"判为重开时"的做法换新会话。你开出的会话报告前提已错，或你发现它的 Goal 与用户后来的原话冲突、或委托冲突而它还照旧话做时，同样不给它发纠正：有授权时，新开会话接手，运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id> 暂停旧会话的 Goal。` + restartCheck + `没有开新会话的授权时向用户报告。它没有开新会话的授权、运行了 agent-hub handoff <节点> - 时，你下一次调工具会收到替它重开的提醒。不要从全项目进行中节点批量创建 Goal。没有明确要求时不擅自创建。仅在用户明确指定时设置 token_budget。
+const restartInput = "先核对旧会话原文和节点，不能只看回复摘录。新会话第一条只给仍有效的用户原话和节点路径，保留持续限制和授权，排除已撤回和已完成的一次性要求。"
+
+const codexGoalUsage = `[agent-hub 原生 Goal] 仅实际执行节点的会话接入。用户或系统/开发者指令已明确要求原生 Goal 时，先按本次委托确定节点，读其输入里的目的和用户原话（不从完成标准出发：完成标准是代理写的），再调用 get_goal。已有属于本次委托的 unfinished Goal 就沿用，相关子步骤不替换它；其他委托的 unfinished Goal 不覆盖。没有 Goal 或旧 Goal 已 complete 时，调用 create_goal。objective 只写用户要的结果，引用户原话，加节点路径；不得缩小原委托。每一句都要对得上用户原话，对不上的不写。不写代理自定的门槛、时长、做法，完成标准里标"自定"的也不写：它们写进节点 README，标"自定"。原因：Goal 建后代理改不了 objective（create_goal 遇未完成的 Goal 报错，update_goal 只改状态），自定的写进去，就锁住它一轮轮续跑。Goal 或委托的前提已错时，不改 Goal 的目标，不发纠正让它续跑：按定期反思"判为重开时"的做法换新会话。你开出的会话报告前提已错，或它未暂停的 Goal 或委托与用户后来的原话冲突时，不给它发纠正。只有委托冲突、已核实 Goal 无冲突（包括没有 Goal）且实际动作已全部改正时，继续原会话。需要重开且有授权时，新开会话接手。` + restartInput + `运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id> 暂停旧会话的 Goal。` + restartCheck + `没有开新会话的授权时向用户报告。它没有开新会话的授权、运行了 agent-hub handoff <节点> - 时，你下一次调工具会收到替它重开的提醒。不要从全项目进行中节点批量创建 Goal。没有明确要求时不擅自创建。仅在用户明确指定时设置 token_budget。
 Goal 维持执行，不证明完成。核心结果已按原条件达到并经独立 checker 核验后，才用 update_goal 标 complete；不能用核验 bug 存在、测试通过或节点状态替代结果。先报告已有子结果，继续未完成核心工作。真实阻塞仍须遵守原生连续三回合且不能自行推进的规则。用户主动暂停遵守原生规则。没有这些工具的会话保持现有工作方式，不声称 Goal 已开启。本程序不代调 Goal 工具。
 
 `
@@ -924,7 +926,7 @@ func childErrorStop(sid string) string {
 	b.WriteString("已经为它开过接手会话的，不再开。核实接任者是否已更新节点，按交接待办处理。不要转发工具参数或报错原文。")
 	if unassigned {
 		b.WriteString("尚未指定接任者的，用 read_thread 按行号查起因。告诉用户故障类别和影响，把类别和起因记入项目 .agent/lessons.md。" +
-			"反复报错且确实无法继续时按重开做法交接。独立会话有授权时用 create_thread，无授权时向用户报告。新会话第一条只给用户原话和节点路径。运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id>。")
+			"反复报错且确实无法继续时按重开做法交接。独立会话有授权时用 create_thread，无授权时向用户报告。" + restartInput + "运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id>。")
 	}
 	return "[agent-hub 子会话报错] 请核对这些子会话的进度：\n" + b.String()
 }
@@ -1229,7 +1231,7 @@ func editList[T any](p string, f func([]T) []T) error {
 	})
 }
 
-const restartText = "[agent-hub 重开待接手] 你开的会话 %s（节点 %s）判了重开，前提已错。不给它发纠正。子代理用 spawn_agent 换新名字，fork_turns=none。独立会话有授权时用 create_thread，无授权时向用户报告。只给用户原话和节点路径。运行 %s handoff %s <新会话id> --thread %s。" + restartCheck + "\n"
+const restartText = "[agent-hub 重开待接手] 你开的会话 %s（节点 %s）判了重开，前提已错。不给它发纠正。子代理用 spawn_agent 换新名字，fork_turns=none。独立会话有授权时用 create_thread，无授权时向用户报告。" + restartInput + "运行 %s handoff %s <新会话id> --thread %s。" + restartCheck + "\n"
 
 func (r restartRecord) command() string {
 	exe, _ := os.Executable()
