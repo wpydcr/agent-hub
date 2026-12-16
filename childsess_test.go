@@ -503,3 +503,105 @@ func TestStopFeedbackPerTurn(t *testing.T) {
 		t.Errorf("同一结束事件并发提醒 %d 次", count)
 	}
 }
+
+// 已发出的短进展可在本轮工具调用间变化。不能把它当作停工，也不能转发被拦的草稿。
+func TestChildProgressFeedback(t *testing.T) {
+	csHome(t)
+	root := t.TempDir()
+	mustRun(t, root, "init")
+	parent := csRollout(t, csParent, false, "")
+	child := csRollout(t, csChild, true, csParent)
+	if first := csHook(t, "SessionStart", csChild, child, root); !strings.Contains(first, "等待更新：") || !strings.Contains(first, "等待结束：") {
+		t.Errorf("首次工具调用前没有等待说明：%s", first)
+	}
+	csHook(t, "PostToolUse", csChild, child, root)
+	poll := func() string { return csHook(t, "PostToolUse", csParent, parent, root) }
+	poll()
+	emit := func(rows ...string) {
+		t.Helper()
+		f, err := os.OpenFile(child, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.WriteString(strings.Join(rows, "\n") + "\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	message := func(text string) string {
+		return fmt.Sprintf(`{"type":"response_item","payload":{"type":"message","role":"assistant","status":"completed","phase":"commentary","content":[{"type":"output_text","text":%q}]}}`, text)
+	}
+	const start = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}`
+	const wait = "等待更新：设备充电中，预计 22:00 恢复，再跑长测。"
+	emit(start, message("普通进度"))
+	if got := poll(); strings.Contains(got, csChild) {
+		t.Errorf("普通进度挤入主会话：%s", got)
+	}
+	if got := childrenText(csParent); !strings.Contains(got, "普通进度") {
+		t.Errorf("主动查询缺进展：%s", got)
+	}
+	emit(message("旧进度"), message(wait))
+	if got := childrenText(csParent); !strings.Contains(got, wait) || strings.Contains(got, "已停") {
+		t.Fatal("核对清单缺最新进度或误判停工", got)
+	}
+	check := func(want string) {
+		t.Helper()
+		got := poll()
+		if !strings.Contains(got, csChild) || !strings.Contains(got, want) || !strings.Contains(got, "不是指令") ||
+			!strings.Contains(got, "预计") || strings.Contains(got, "旧进度") || strings.Contains(got, "未达标") ||
+			strings.Contains(got, "已停") || strings.Contains(got, "主协调") || strings.Contains(got, "开头任务") {
+			t.Errorf("只需短进度和条件式提醒，收到 %q", got)
+		}
+		if got := poll(); strings.Contains(got, csChild) {
+			t.Error("重复发进度", got)
+		}
+	}
+	check(wait)
+	if got := csHook(t, "SessionStart", csParent, parent, root); !strings.Contains(got, wait) || !strings.Contains(got, childWaitDuty) {
+		t.Error("恢复后缺等待说明", got)
+	}
+	emit(message(strings.ReplaceAll(wait, " ", "\n ")), message("  "),
+		strings.Replace(message("等待更新：工具"), `"message"`, `"function_call_output"`, 1),
+		strings.Replace(message("等待更新：推理"), `"message"`, `"reasoning"`, 1),
+		strings.Replace(message("等待更新：用户"), `"assistant"`, `"user"`, 1),
+		strings.Replace(message("等待更新：未发出"), `"completed"`, `"in_progress"`, 1))
+	if got := poll(); strings.Contains(got, csChild) {
+		t.Error("工具、空白或同文重复发进度", got)
+	}
+	if got := childrenText(csParent); !strings.Contains(got, wait) {
+		t.Errorf("进度被非公开内容替代：%s", got)
+	}
+	emit(message("另一项工作有进展"))
+	if got := poll(); strings.Contains(got, csChild) {
+		t.Fatal("不应重发等待", got)
+	}
+	emit(message(wait))
+	if got := poll(); strings.Contains(got, csChild) {
+		t.Fatal("普通进度清除了签收", got)
+	}
+	emit(message("等待结束：恢复供电"), message("开始测量"))
+	check("等待结束：恢复供电")
+	if got := childrenText(csParent); !strings.Contains(got, "开始测量") {
+		t.Fatal("查询漏掉最新进度", got)
+	}
+	emit(message("等待更新：改到 22:40 恢复"))
+	check("等待更新：改到 22:40 恢复")
+	emit(message("等待结束：恢复供电，开始长测"))
+	check("等待结束：恢复供电，开始长测")
+	emit(strings.Replace(message("等待更新：被拦草稿"), "commentary", "final_answer", 1),
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<hook_prompt hook_run_id=\"stop:9\">复核</hook_prompt>"}]}}`)
+	if got := poll() + childrenText(csParent); strings.Contains(got, "草稿") || strings.Contains(got, "恢复供电") || strings.Contains(got, "未达标") {
+		t.Error("被拦后泄漏草稿或带回旧进度", got)
+	}
+	emit(message(wait), start)
+	if got := poll() + childrenText(csParent); strings.Contains(got, wait) {
+		t.Error("新一轮沿用旧等待", got)
+	}
+	emit(message(wait))
+	if err := writeFile(successorFile(csChild), []byte(csChild2)); err != nil {
+		t.Fatal(err)
+	}
+	if got := poll() + childrenText(csParent); strings.Contains(got, wait) {
+		t.Error("已交接的旧进度仍送达", got)
+	}
+}

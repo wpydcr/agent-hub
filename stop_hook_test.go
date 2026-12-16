@@ -390,6 +390,7 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 				if !strings.Contains(reason, "本次独立检查要求继续") {
 					t.Error("新复核的决定被旧复核覆盖")
 				}
+				checkContinueOrder(t, reason)
 				// 只因判继续而拦时不叫立刻复核（A21b2c1e）
 				if strings.Contains(reason, "现在在") || strings.Contains(reason, "要结束这一轮时") || !strings.Contains(reason, "现在不要重派复核") {
 					t.Errorf("判继续后叫会话立刻重派复核：%q", reason)
@@ -946,6 +947,8 @@ func TestReviewReusesRecentContinue(t *testing.T) {
 	}
 	if got := run(rows, "2026-12-14T22:58:33Z"); strings.Contains(got, "task_name") || !strings.Contains(got, "不派复核") {
 		t.Fatalf("判继续 70 秒后重跑应沿用：%s", got)
+	} else {
+		checkContinueOrder(t, got)
 	}
 	for _, item := range []map[string]any{
 		{"type": "FileChange"},
@@ -992,6 +995,17 @@ func TestStopListCarriesOpen(t *testing.T) {
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%q: want %q, got %q", tc.second, tc.want, got)
 		}
+	}
+	// 清单先列等待项，继续做的顺序以检查者的动作和用户最新要求为准。
+	pending := check("a2", "继续\n先复测，等原件到手再对照。\n- 第 1 行：待用户｜缺原件\n- 第 8 行：未做｜复测")
+	if err := os.WriteFile(tr, []byte(sU+check("a1", "继续\n- 第 1 行：未做｜缺原件")+next+pending), 0600); err != nil {
+		t.Fatal(err)
+	}
+	turn := claudeStopTurn(tr, sid, "")
+	reason := stopReason("claude", sid, tr, turn)
+	checkContinueOrder(t, reason)
+	if !strings.Contains(reason, "第 8 行未做") || strings.Contains(reason, "现在在") || stopReason("claude", sid, tr, turn) != "" {
+		t.Fatalf("混合待办应先做可做项，且同一提醒只发一次：%s", reason)
 	}
 	// 标过已做的更早输入不带：早已交付的行列进来会误拦（监控 12-14 回放 5623、6707）
 	os.WriteFile(tr, []byte(sU+check("a1", "交付\n- 第 1 行：已做｜x")+next+check("a2", "交付\n- 第 8 行：已做｜x")), 0o666)

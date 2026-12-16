@@ -34,13 +34,22 @@ func TestCodexReviewUsesFreshNativeInstances(t *testing.T) {
 }
 
 // 判继续后中途不重跑复核：旧句让会话每个阶段结论后都重派（A21b2c1e）
-func TestCodexReviewContinueDoesNotRerunMidway(t *testing.T) {
-	text := reviewDispatch("codex", "current.review.md", "")
-	if !strings.Contains(text, "先做它动作里排第一的那件") {
-		t.Errorf("没叫会话从排第一的做起：%s", text)
+func TestReviewContinueDoesNotRerunMidway(t *testing.T) {
+	for _, tool := range []string{"codex", "claude"} {
+		text := reviewDispatch(tool, "current.review.md", "current.jsonl")
+		checkContinueOrder(t, text)
+		if !strings.Contains(text, "中途不重跑复核") || strings.Contains(text, "重新复核") {
+			t.Fatalf("%s 判继续后会让会话每步重跑复核：%s", tool, text)
+		}
 	}
-	if !strings.Contains(text, "中途不重跑复核") || strings.Contains(text, "重新复核") {
-		t.Fatal("判继续后的动作说明会让会话每步重跑复核：", text)
+}
+
+func checkContinueOrder(t *testing.T, text string) {
+	t.Helper()
+	for _, step := range []string{"最新要求", "排第一", "已有人接手", "等待外部条件", "其余可推进"} {
+		if !strings.Contains(text, step) {
+			t.Errorf("续做提示缺少 %s：%s", step, text)
+		}
 	}
 }
 
