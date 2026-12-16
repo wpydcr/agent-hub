@@ -120,6 +120,8 @@ To confirm that the hooks are running, open a Codex session and have the agent r
 - In Codex, uninstall agent-hub from Plugins or run `codex plugin remove agent-hub@agent-hub`. Delete the agent-hub entries (status message `agent-hub: <event>`) from `~/.codex/hooks.json` so they stop calling the removed program. To remove the copy of Ponytail installed by setup, run `codex plugin remove ponytail@agent-hub`.
 - The `.agent/` directory in each project is the project record itself. Uninstalling doesn't delete it; remove it by hand if you want it gone. `~/.agent-hub` holds the project list, session state and rule audit status, and you can delete it once you no longer need it.
 
+Changing agent-hub itself? Read [AGENTS.md](AGENTS.md) first: what the plugin does and does not do, and how its text is kept short and project-neutral.
+
 ## Build
 
 With Go installed, from the repository root:

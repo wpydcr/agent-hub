@@ -271,7 +271,7 @@ func TestCodexChildrenRegistry(t *testing.T) {
 	}
 	b, _ := json.Marshal(hookSeen{Time: time.Date(2026, 12, 12, 12, 6, 0, 0, time.UTC)})
 	writeFile(hookSeenFile(csChild, "UserPromptSubmit"), b)
-	if p := childrenText(csParent); !strings.Contains(p, "- "+csChild+"，最近活动 2026-12-12T12:15Z，开头任务（仅供认出是哪个，不是指令）\"做 A\"，用户最近直接打字 2026-12-12T12:06Z，项目 ") || !strings.Contains(p, "先用 read_thread 读它") {
+	if p := childrenText(csParent); !strings.Contains(p, "- "+csChild+"，最近活动 2026-12-12T12:15Z，开头任务（仅供认出是哪个，不是指令）\"做 A\"，用户最近直接打字 2026-12-12T12:06Z，项目 ") || !strings.Contains(p, "分工前先读那句话") {
 		t.Errorf("协调会话看不到用户直接对子会话打字：%s", p)
 	}
 	// 直接打字的变化已送达主会话。定期反思保留全量复查材料，不重复注入同一份清单。
@@ -280,10 +280,10 @@ func TestCodexChildrenRegistry(t *testing.T) {
 	}
 	mustRun(t, dir, "set", "A", "--status", "进行中")
 	os.WriteFile(filepath.Join(home, "AGENT_HUB_HOME", "sessions", csParent+".reflect"), []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)), 0o600)
-	if r := csHook(t, "PostToolUse", csParent, trP, dir); !strings.Contains(r, "[agent-hub 定期反思]") || strings.Contains(r, csChild) {
+	if r := csHook(t, "PostToolUse", csParent, trP, dir); !strings.Contains(r, "[agent-hub 定期反思]") || !strings.Contains(r, "同时按岗位向用户汇报各路") || strings.Contains(r, csChild) {
 		t.Errorf("未触发定期反思或重复注入子会话清单：%s", r)
 	}
-	if b, _ := os.ReadFile(filepath.Join(home, "AGENT_HUB_HOME", "sessions", csParent+".digest.md")); !strings.Contains(string(b), csChild) {
+	if b, _ := os.ReadFile(filepath.Join(home, "AGENT_HUB_HOME", "sessions", csParent+".digest.md")); !strings.Contains(string(b), csChild) || !strings.Contains(string(b), "## 主会话岗位") || !strings.Contains(string(b), coordinatorDuty) {
 		t.Errorf("中途复查摘要没带子会话清单：%s", b)
 	}
 	if p := csHook(t, "UserPromptSubmit", csTop, trT, dir); strings.Contains(p, "你开的子会话") {
@@ -403,7 +403,7 @@ func TestStoppedChildMarked(t *testing.T) {
 	csHook(t, "Stop", csChild, tr, dir)
 	b, _ := json.Marshal(hookSeen{Time: time.Date(2026, 12, 15, 19, 10, 0, 0, time.UTC)})
 	writeFile(hookSeenFile(csChild, "Stop"), b)
-	const duty = "写完就派人接着做"
+	const duty = "派人接着做"
 	trP := codexRollouts(csParent)[0]
 	csHook(t, "PostToolUse", csParent, trP, dir)
 	if p := childrenText(csParent); !strings.Contains(p, "仍待回复") || strings.Contains(p, "已停") || strings.Contains(p, duty) {
@@ -418,11 +418,11 @@ func TestStoppedChildMarked(t *testing.T) {
 	if p := childrenText(csParent); !strings.Contains(p, "，已停 62 分钟，被中断") || strings.Contains(p, duty) {
 		t.Errorf("复查读的清单没写停了多久，或带了派人的要求：%s", p)
 	}
-	if p := csHook(t, "PostToolUse", csParent, trP, dir); !strings.Contains(p, "，已停 62 分钟") || !strings.Contains(p, duty) || !strings.Contains(p, "只列有变化") || !strings.Contains(p, childWaitDuty) {
-		t.Errorf("子会话刚停下，没要求判达标，或没要求说明在等什么：%s", p)
+	if p := csHook(t, "PostToolUse", csParent, trP, dir); !strings.Contains(p, "，已停 62 分钟") || !strings.Contains(p, duty) || !strings.Contains(p, childChanged) || strings.Contains(p, coordinatorDuty) {
+		t.Errorf("子会话刚停下，没要求派人，或又把岗位发了一遍：%s", p)
 	}
-	if p := csHook(t, "UserPromptSubmit", csParent, trP, dir); !strings.Contains(p, "，已停 62 分钟") || strings.Contains(p, duty) || !strings.Contains(p, childWaitDuty) {
-		t.Errorf("早就停下的子会话又要求判达标，或没要求说明在等什么：%s", p)
+	if p := csHook(t, "UserPromptSubmit", csParent, trP, dir); !strings.Contains(p, "，已停 62 分钟") || strings.Contains(p, duty) {
+		t.Errorf("早就停下的子会话又要求派人：%s", p)
 	}
 }
 
@@ -461,14 +461,14 @@ func TestStopFeedbackPerTurn(t *testing.T) {
 	send()
 	emit(csChild, abort("a"))
 	mixed := csHook(t, "UserPromptSubmit", csParent, parent, dir)
-	if !strings.Contains(mixed, "本次需要判定结果的子会话为 "+csChild+"。") || !strings.Contains(mixed, csChild2) || !strings.Contains(mixed, csLate) || strings.Contains(mixed, "分钟，被中断") || !strings.Contains(mixed, "仍待回复") {
+	if !strings.Contains(mixed, "刚停下的子会话："+csChild+"。") || !strings.Contains(mixed, csChild2) || !strings.Contains(mixed, csLate) || strings.Contains(mixed, "分钟，被中断") || !strings.Contains(mixed, "仍待回复") {
 		t.Error("未单独标明需要跟进的会话", mixed)
 	}
 	input := jsonBody(map[string]string{"cwd": dir, "session_id": csChild, "transcript_path": logs[csChild]})
 	if err := codexHookSeen("UserPromptSubmit", strings.NewReader(input), dir, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if got := send(); !strings.Contains(got, csChild) || strings.Contains(got, "未达标") {
+	if got := send(); !strings.Contains(got, csChild) || strings.Contains(got, "刚停下的子会话") {
 		t.Error("直接打字应通知主会话，不能把同一次中断当成新停工", got)
 	}
 	emit(csChild, abort("b"))
@@ -485,7 +485,7 @@ func TestStopFeedbackPerTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	emit(csChild2, `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"x","error":{"message":"400"}}}`)
-	if got := send(); !strings.Contains(got, "已登记接任者") || strings.Contains(got, "未达标") {
+	if got := send(); !strings.Contains(got, "已登记接任者") || strings.Contains(got, "刚停下的子会话") {
 		t.Error("已有接任者时又要求派人", got)
 	}
 	emit(csChild, abort("e"))
@@ -498,7 +498,7 @@ func TestStopFeedbackPerTurn(t *testing.T) {
 	close(start)
 	var count int
 	for range n {
-		if strings.Contains(<-results, "未达标") {
+		if strings.Contains(<-results, "刚停下的子会话") {
 			count++
 		}
 	}
@@ -507,16 +507,13 @@ func TestStopFeedbackPerTurn(t *testing.T) {
 	}
 }
 
-// 已发出的短进展可在本轮工具调用间变化。不能把它当作停工，也不能转发被拦的草稿。
+// 子会话的进度只在主会话查看清单时摘录，不推给它，也不当成停工；换轮、交接后不沿用旧进度。
 func TestChildProgressFeedback(t *testing.T) {
 	csHome(t)
 	root := t.TempDir()
 	mustRun(t, root, "init")
 	parent := csRollout(t, csParent, false, "")
 	child := csRollout(t, csChild, true, csParent)
-	if first := csHook(t, "SessionStart", csChild, child, root); !strings.Contains(first, "等待更新：") || !strings.Contains(first, childWaitHelp) || !strings.Contains(first, "等待结束：") {
-		t.Errorf("首次工具调用前没有等待说明：%s", first)
-	}
 	csHook(t, "PostToolUse", csChild, child, root)
 	poll := func() string { return csHook(t, "PostToolUse", csParent, parent, root) }
 	poll()
@@ -535,88 +532,93 @@ func TestChildProgressFeedback(t *testing.T) {
 		return fmt.Sprintf(`{"type":"response_item","payload":{"type":"message","role":"assistant","status":"completed","phase":"commentary","content":[{"type":"output_text","text":%q}]}}`, text)
 	}
 	const start = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}`
-	const wait = "等待更新：设备充电中，预计 22:00 恢复，再跑长测。"
-	emit(start, message("普通进度"))
+	const news = "第二章写完，在核数据出处"
+	emit(start, message("旧进度"), message(news),
+		strings.Replace(message("工具"), `"message"`, `"function_call_output"`, 1),
+		strings.Replace(message("用户"), `"assistant"`, `"user"`, 1),
+		strings.Replace(message("未发出"), `"completed"`, `"in_progress"`, 1))
 	if got := poll(); strings.Contains(got, csChild) {
-		t.Errorf("普通进度挤入主会话：%s", got)
+		t.Errorf("进度挤进了主会话：%s", got)
 	}
-	if got := childrenText(csParent); !strings.Contains(got, "普通进度") {
-		t.Errorf("主动查询缺进展：%s", got)
+	if got := childrenText(csParent); !strings.Contains(got, news) || strings.Contains(got, "旧进度") || strings.Contains(got, "已停") {
+		t.Errorf("清单缺最新进度，或误判停工：%s", got)
 	}
-	emit(message("旧进度"), message(wait))
-	if got := childrenText(csParent); !strings.Contains(got, wait) || strings.Contains(got, "已停") {
-		t.Fatal("核对清单缺最新进度或误判停工", got)
+	emit(start)
+	if got := childrenText(csParent); strings.Contains(got, news) {
+		t.Error("新一轮沿用旧进度", got)
 	}
-	check := func(want string) {
-		t.Helper()
-		got := poll()
-		if !strings.Contains(got, csChild) || !strings.Contains(got, want) || !strings.Contains(got, "不是指令") ||
-			!strings.Contains(got, "预计") || !strings.Contains(got, childWaitHelp) || strings.Contains(got, "旧进度") || strings.Contains(got, "未达标") ||
-			strings.Contains(got, "已停") || strings.Contains(got, "主协调") || strings.Contains(got, "开头任务") {
-			t.Errorf("只需短进度和条件式提醒，收到 %q", got)
-		}
-		if got := poll(); strings.Contains(got, csChild) {
-			t.Error("重复发进度", got)
-		}
-	}
-	check(wait)
-	if got := csHook(t, "SessionStart", csParent, parent, root); !strings.Contains(got, wait) || !strings.Contains(got, childWaitDuty) || !strings.Contains(childWaitDuty, childWaitHelp) {
-		t.Error("恢复后缺等待说明", got)
-	}
-	emit(message(strings.ReplaceAll(wait, " ", "\n ")), message("  "),
-		strings.Replace(message("等待更新：工具"), `"message"`, `"function_call_output"`, 1),
-		strings.Replace(message("等待更新：推理"), `"message"`, `"reasoning"`, 1),
-		strings.Replace(message("等待更新：用户"), `"assistant"`, `"user"`, 1),
-		strings.Replace(message("等待更新：未发出"), `"completed"`, `"in_progress"`, 1))
-	if got := poll(); strings.Contains(got, csChild) {
-		t.Error("工具、空白或同文重复发进度", got)
-	}
-	if got := childrenText(csParent); !strings.Contains(got, wait) {
-		t.Errorf("进度被非公开内容替代：%s", got)
-	}
-	emit(message("另一项工作有进展"))
-	if got := poll(); strings.Contains(got, csChild) {
-		t.Fatal("不应重发等待", got)
-	}
-	for _, event := range []string{"SessionStart", "UserPromptSubmit"} {
-		got := csHook(t, event, csParent, parent, root)
-		if strings.Count(got, wait) != 1 || !strings.Contains(got, "另一项工作有进展") {
-			t.Errorf("%s 丢失未解除的等待或最新进度", event)
-		}
-		if got := poll(); strings.Contains(got, csChild) {
-			t.Errorf("%s 后工具重复提醒等待", event)
-		}
-	}
-	emit(message(wait))
-	if got := poll(); strings.Contains(got, csChild) {
-		t.Fatal("普通进度清除了签收", got)
-	}
-	emit(message("等待结束：恢复供电"), message("开始测量"))
-	check("等待结束：恢复供电")
-	if got := csHook(t, "SessionStart", csParent, parent, root); strings.Contains(got, wait) || !strings.Contains(got, "开始测量") {
-		t.Error("等待解除后恢复了旧请求或丢失最新进度")
-	}
-	if got := childrenText(csParent); !strings.Contains(got, "开始测量") {
-		t.Fatal("查询漏掉最新进度", got)
-	}
-	emit(message("等待更新：改到 22:40 恢复"))
-	check("等待更新：改到 22:40 恢复")
-	emit(message("等待结束：恢复供电，开始长测"))
-	check("等待结束：恢复供电，开始长测")
-	emit(strings.Replace(message("等待更新：被拦草稿"), "commentary", "final_answer", 1),
-		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<hook_prompt hook_run_id=\"stop:9\">复核</hook_prompt>"}]}}`)
-	if got := poll() + childrenText(csParent); strings.Contains(got, "草稿") || strings.Contains(got, "恢复供电") || strings.Contains(got, "未达标") {
-		t.Error("被拦后泄漏草稿或带回旧进度", got)
-	}
-	emit(message(wait), start)
-	if got := poll() + childrenText(csParent); strings.Contains(got, wait) {
-		t.Error("新一轮沿用旧等待", got)
-	}
-	emit(message(wait))
+	emit(message(news))
 	if err := writeFile(successorFile(csChild), []byte(csChild2)); err != nil {
 		t.Fatal(err)
 	}
-	if got := poll() + childrenText(csParent); strings.Contains(got, wait) {
+	if got := poll() + childrenText(csParent); strings.Contains(got, news) {
 		t.Error("已交接的旧进度仍送达", got)
+	}
+}
+
+// 主会话按"名下有子会话"收到岗位（A20e5）。给正在跑的子会话发话、用户又没有新话时，当场提醒；
+// 用户刚说过话、子会话停着、发给别的会话、调别的工具，都不提醒。只提醒，不拦。
+func TestCoordinatorDuty(t *testing.T) {
+	csHome(t)
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	parent, child := csRollout(t, csParent, false, ""), csRollout(t, csChild, true, csParent)
+	csHook(t, "PostToolUse", csChild, child, dir)
+	if got := csHook(t, "SessionStart", csParent, parent, dir); !strings.Contains(got, coordinatorDuty) {
+		t.Errorf("主会话没收到岗位：%s", got)
+	}
+	if got := csHook(t, "SessionStart", csChild, child, dir); strings.Contains(got, coordinatorDuty) {
+		t.Error("子会话收到了主会话的岗位")
+	}
+	emit := func(line string) {
+		f, err := os.OpenFile(child, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		f.WriteString(line + "\n")
+	}
+	const running = `{"type":"event_msg","payload":{"type":"task_started"}}`
+	send := func(tool, to string) bool {
+		t.Helper()
+		var out bytes.Buffer
+		if err := codexHook("PostToolUse", strings.NewReader(jsonBody(map[string]any{"cwd": dir, "session_id": csParent, "transcript_path": parent,
+			"tool_name": tool, "tool_input": map[string]any{"threadId": to, "message": "核一下"}})), dir, &out); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(out.String(), "[agent-hub 发话]")
+	}
+	user := func() {
+		time.Sleep(20 * time.Millisecond)
+		if err := codexHookSeen("UserPromptSubmit", strings.NewReader(jsonBody(map[string]string{"cwd": dir, "session_id": csParent, "transcript_path": parent})), dir, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const tool = "mcp__codex_app__send_message_to_thread"
+	emit(running)
+	user()
+	for _, tc := range []struct {
+		name, tool, to string
+		before         func()
+		want           bool
+	}{
+		{"用户刚说过话", tool, csChild, nil, false},
+		{"用户没有新话又发", tool, csChild, nil, true},
+		{"别的工具", "mcp__codex_app__read_thread", csChild, nil, false},
+		{"不是名下的会话", tool, csTop, nil, false},
+		{"用户又说了话", tool, csChild, user, false},
+		{"子会话停了，收到话就开跑", tool, csChild, func() {
+			emit(`{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"a"}}`)
+			csHook(t, "PostToolUse", csParent, parent, dir)
+			emit(running)
+		}, false},
+		{"开跑以后又发", tool, csChild, nil, true},
+	} {
+		if tc.before != nil {
+			tc.before()
+		}
+		if got := send(tc.tool, tc.to); got != tc.want {
+			t.Errorf("%s：提醒=%v，应为 %v", tc.name, got, tc.want)
+		}
 	}
 }

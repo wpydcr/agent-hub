@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -759,7 +760,7 @@ func TestClaudeHandback(t *testing.T) {
 		{done + strings.ReplaceAll(todo, "10:00:", "10:01:"), "[1 5]"},
 	} {
 		write(child, tc.log)
-		_, _, _, must, _, err := reviewScan("claude", tr, sid)
+		_, _, must, _, err := reviewScan("claude", tr, sid)
 		if err != nil || fmt.Sprint(must) != tc.want {
 			t.Errorf("迟到交回，清单应为 %s，得到 %v %v", tc.want, must, err)
 		}
@@ -1126,7 +1127,7 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 		if err := os.WriteFile(tr, []byte(log), 0600); err != nil {
 			t.Fatal(err)
 		}
-		_, _, _, must, _, err := reviewScan("codex", tr, sid)
+		_, _, must, _, err := reviewScan("codex", tr, sid)
 		if err != nil || fmt.Sprint(must) != want {
 			t.Fatalf("要核对 %s，实际 %v，错误 %v", want, must, err)
 		}
@@ -1149,20 +1150,6 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 	double := round(missed, "交付\n"+ok+ok+last)
 	check(double, "[2 3]", "重复列出第 2 行")
 	check(round(double, "交付\n"+ok+last), "[3]", "")
-	// 第 1 行累计 9 次时，第 2 行刚满 8 次。后者应独立提醒。
-	stalled := round(burst, "继续\n- 第 1 行：未做｜A\n- 第 2 行：待用户｜B\n"+last)
-	for range stallEvery {
-		stalled = round(stalled, "继续\n- 第 1 行：未做｜A\n- 第 2 行：未做｜B\n"+last)
-	}
-	for _, tc := range []struct{ suffix, want string }{{"", "第 2 行已累计"}, {codexCorrection + "\n", sizeRule}} {
-		if err := os.WriteFile(tr, []byte(stalled+tc.suffix), 0600); err != nil {
-			t.Fatal(err)
-		}
-		_, _, notice, _, _, err := reviewScan("codex", tr, sid)
-		if err != nil || !strings.HasPrefix(notice, tc.want) {
-			t.Fatalf("提醒 %q，预期 %q：%v", notice, tc.want, err)
-		}
-	}
 
 	first := round(codexCorrection+"\n", "继续\n- 第 1 行：未做｜没达标")
 	later := strings.Replace(codexCorrection, "没做完你为什么停下来", "先做长测", 1) + "\n"
@@ -1207,7 +1194,7 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 			t.Errorf("%s：下一份材料应保留第 1 行=%v，读取错误=%v", tc.name, tc.keep, err)
 		}
 		// 上次的未做理由写在清单里，复核者不用去翻下面的摘录（A21b12c）。
-		list, _, _ := strings.Cut(string(body), "交回时第一行仍写决定")
+		list, _, _ := strings.Cut(string(body), "交回时第一行只写判词")
 		if strings.Contains(list, "- 第 1 行上次标未做｜") != tc.keep {
 			t.Errorf("%s：清单里应有第 1 行上次的未做理由=%v：%s", tc.name, tc.keep, list)
 		}
@@ -1219,27 +1206,27 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 	} {
 		lines := strings.SplitAfter(round(codexCorrection+"\n", tc.payload), "\n")
 		os.WriteFile(tr, []byte(strings.Join(lines[:3], "")+later+strings.Join(lines[3:], "")), 0600)
-		body, _, _, _, _, err := reviewScan("codex", tr, sid)
-		list, _, _ := strings.Cut(body, "交回时第一行仍写决定")
+		body, _, _, _, err := reviewScan("codex", tr, sid)
+		list, _, _ := strings.Cut(body, "交回时第一行只写判词")
 		if err != nil || !strings.Contains(list, "输入\n\n"+tc.want) || strings.Contains(list, "第 1 行上次标未做｜缺长测") != strings.HasPrefix(tc.payload, "继续") {
 			t.Errorf("复核中途来新输入，清单应为 %s：%v %s", tc.want, err, list)
 		}
 	}
 	// 误标过已做的行，后面的复核又标未做：最后一次标法为准，还要列（A21b12c）。
 	os.WriteFile(tr, []byte(round(round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜只查了最差一轮")+later, "继续\n- 第 1 行：未做｜其余几轮没查\n- 第 6 行：已做｜长测报告")+later), 0600)
-	if body, _, _, _, _, err := reviewScan("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、11 行") || !strings.Contains(body, "- 第 1 行上次标未做｜其余几轮没查\n") {
+	if body, _, _, _, err := reviewScan("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、11 行") || !strings.Contains(body, "- 第 1 行上次标未做｜其余几轮没查\n") {
 		t.Errorf("误标已做后又标未做的行应留在清单：%v %.400s", err, body)
 	}
 	// 已销的行被补标待用户（它要的同意还没答），下一份清单要再列（A21b12f）。
 	os.WriteFile(tr, []byte(round(round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜验收记录")+later, "提问\n- 第 6 行：已做｜长测报告\n- 第 1 行：待用户｜第 2 行的提问未答")+later), 0600)
-	if body, _, _, _, _, err := reviewScan("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、11 行") {
+	if body, _, _, _, err := reviewScan("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、11 行") {
 		t.Errorf("补标待用户的已销行应重新列出：%v %.400s", err, body)
 	}
 	// 做不到的行留在清单里，带着依据；以后标未做就改回来（A21b12g）。委派来的行同样处理。
 	for _, input := range []string{codexCorrection + "\n", relay} {
 		gone := round(input, "交付\n- 第 1 行：做不到｜差 5 毫秒，三种办法都量过") + later
 		os.WriteFile(tr, []byte(gone), 0600)
-		if body, _, _, _, _, err := reviewScan("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、6 行") || !strings.Contains(body, "- 第 1 行上次标做不到｜差 5 毫秒，三种办法都量过\n") {
+		if body, _, _, _, err := reviewScan("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、6 行") || !strings.Contains(body, "- 第 1 行上次标做不到｜差 5 毫秒，三种办法都量过\n") {
 			t.Errorf("做不到的行应留在清单：%v %.500s", err, body)
 		}
 		os.WriteFile(tr, []byte(round(gone, "交付\n- 第 1 行：未做｜又有新办法\n- 第 6 行：已做｜长测报告")), 0600)
@@ -1250,7 +1237,7 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 	// 用户连着说两句，第一句没等到复核，起点就移走了：第一句仍要列，交代过才离开（A21b12e）。转来的话不这样留。
 	for _, tc := range []struct{ input, want string }{{later, "第 6、7 行"}, {relay, "第 7 行"}} {
 		os.WriteFile(tr, []byte(round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜验收记录")+tc.input+later), 0600)
-		body, _, _, _, _, err := reviewScan("codex", tr, sid)
+		body, _, _, _, err := reviewScan("codex", tr, sid)
 		if err != nil || !strings.Contains(body, "输入\n\n"+tc.want) {
 			t.Errorf("没复核过的用户原话，清单应为 %s：%v %.300s", tc.want, err, body)
 		}
@@ -1270,55 +1257,93 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 	}
 }
 
-// 同一行反复标未做，判词一直是继续：review 输出每满 stallEvery 次要求对准瓶颈、报告进展（A21b12d）。
-// 中间误标一次已做不清零；待用户不计。输出仍要认得出是本次复核。
-func TestReviewStall(t *testing.T) {
-	isolateReview(t)
-	sid := codexParentID
-	tr := codexTranscript(t, codexCorrection)
-	log, undone, lastMark := codexCorrection+"\n", 0, ""
-	for i := 0; undone <= 2*stallEvery; i++ {
-		os.WriteFile(tr, []byte(log), 0600)
-		var out bytes.Buffer
-		if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
-			t.Fatal(err)
+// 用户本人的话标满 stuckAfter 次未做后，连着两次标已做才离开清单；转来的话、次数不够的一次就走（A21b12g）。
+func TestLongOpenLineNeedsTwoDone(t *testing.T) {
+	known, mine := map[int]bool{1: true, 5: false, 9: true}, map[int]bool{1: true, 5: false, 9: true}
+	pending, gaps := map[int]string{}, map[int][]string{}
+	list := func() string { return fmt.Sprint(reviewInputs([]int{1, 5, 9}, 9, 0, mine, pending, gaps)) }
+	mark := func(m string) { recordMarks("继续\n- 第 1 行："+m+"\n- 第 5 行："+m, known, pending, gaps) }
+	for range stuckAfter - 1 {
+		mark("未做｜缺出处")
+	}
+	mark("已做｜只查了一章")
+	if got := list(); got != "[9]" {
+		t.Errorf("次数不够，标一次已做就离开：%s", got)
+	}
+	mark("未做｜缺出处")
+	mark("已做｜只查了一章")
+	if got := list(); got != "[1 9]" {
+		t.Errorf("标满次数的用户原话要再核一遍，转来的不用：%s", got)
+	}
+	for _, first := range []string{"已做｜同一份", "用户说不做｜第 9 行"} {
+		recordMarks("交付\n- 第 1 行："+first+"\n- 第 1 行：已做｜重复", known, pending, gaps)
+		if got := list(); got != "[1 9]" {
+			t.Errorf("重复列出不能算第二次确认：%s", got)
 		}
-		mark := "未做｜没达标"
-		switch i {
-		case 3:
-			mark = "已做｜只查了最差一轮"
-		case 5:
-			mark = "待用户｜缺授权"
-		case stallEvery + 4:
-			mark = "做不到｜差 5 毫秒，三种办法都量过"
-		case stallEvery + 6:
-			mark = "已做｜只查了最差一轮"
+	}
+	mark("已做｜逐章核过")
+	if got := list(); got != "[9]" {
+		t.Errorf("连着两次已做应离开：%s", got)
+	}
+	for range stuckAfter {
+		mark("未做｜又坏了")
+	}
+	recordMarks("继续\n- 第 1 行：用户说不做｜第 9 行", known, pending, gaps)
+	if got := list(); got != "[5 9]" {
+		t.Errorf("用户撤回的不再核：%s", got)
+	}
+}
+
+// 同一条要求标满 stuckAfter 次未做，材料按时间列历次缺口，要求没有更接近就换路线；中途复查也带这一节（A21b12d3）。
+// 次数不够、做成后、用户撤回后、上次不是未做时都不列：稳步做完的小任务不多读一个字。
+func TestStuckLedger(t *testing.T) {
+	known := map[int]bool{1: true, 5: true, 9: true}
+	report := []string{"缺第三章", "第三章有了，缺数据出处", "出处补了一半", "出处又对不上", "换了表格，出处仍对不上", "改了措辞，出处仍对不上", "重排脚注，出处仍对不上", "又换表格，出处仍对不上", "又改措辞，出处仍对不上"}
+	page := []string{"按钮点了没反应", "改了样式，仍没反应", "改了延时，仍没反应", "又改延时，仍没反应", "再改延时，仍没反应", "改了层级，仍没反应", "又改层级，仍没反应", "重写样式，仍没反应"}
+	for _, tc := range []struct {
+		name  string
+		marks []string
+		want  []string // 空表示不应有这一节
+	}{
+		{"多会话写报告，反复对不上出处", report, report[4:]},
+		{"单会话反复改同一个网页问题", page, page[3:]},
+		{"次数不够", page[:stuckAfter-1], nil},
+		{"最后标已做", append(slices.Clone(page), "已做"), nil},
+		{"用户撤回", append(slices.Clone(page), "用户说不做｜第 9 行"), nil},
+		{"最后在等用户", append(slices.Clone(page), "待用户｜给登录账号"), nil},
+		{"误标一次已做，不从头数", append(slices.Clone(page), "已做", "还是没反应"), append(slices.Clone(page[4:]), "还是没反应")},
+		{"两次核过做成后又坏，从头数", append(slices.Clone(page), "已做", "已做", page[0]), nil},
+	} {
+		pending, gaps := map[int]string{}, map[int][]string{}
+		for _, m := range tc.marks {
+			switch {
+			case m == "已做":
+				m = "已做｜点开看过"
+			case !strings.Contains(m, "｜"):
+				m = "未做｜" + m
+			}
+			recordMarks("继续\n- 第 5 行："+m, known, pending, gaps)
 		}
-		want := undone > 0 && undone%stallEvery == 0
-		if got := strings.Contains(out.String(), "第 1 行已累计标了"); got != want {
-			t.Fatalf("已标 %d 次未做，提醒应为 %v：%s", undone, want, &out)
+		got := stuckText([]int{1, 5}, pending, gaps)
+		if len(tc.want) == 0 {
+			if got != "" {
+				t.Errorf("%s：不该有这一节：%s", tc.name, got)
+			}
+			continue
 		}
-		// 复核材料每次都带，只看上次标未做、累计满次数的行。
-		body, err := os.ReadFile(filepath.Join(hubHome(), "sessions", sid+".review.md"))
-		list, _, _ := strings.Cut(string(body), "交回时第一行仍写决定")
-		want = undone >= stallEvery && lastMark == "未做｜没达标"
-		if got := strings.Contains(list, fmt.Sprintf("- 第 1 行上次标未做｜没达标（累计 %d 次）\n", undone)) && strings.Contains(list, "标了累计次数的行，先看整体") && strings.Contains(list, sizeRule) && strings.Contains(out.String(), sizeRule); err != nil || got != want || !want && strings.Contains(list, "标了累计次数的行") {
-			t.Fatalf("已标 %d 次未做、上次标 %s，材料应要求先看整体=%v：%v %s", undone, lastMark, want, err, list)
+		if !strings.Contains(got, "第 5 行已标 ") || !strings.Contains(got, strings.Join(tc.want, " → ")+"\n") || !strings.Contains(got, "动作写换路线") {
+			t.Errorf("%s：缺历次缺口或换路线：%s", tc.name, got)
 		}
-		name := "/root/" + reviewTask(t, out.String())
-		event := func(item map[string]any) string {
-			b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}})
-			return string(b) + "\n"
+		t.Setenv("AGENT_HUB_HOME", t.TempDir())
+		f := filepath.Join(hubHome(), "sessions", csChild+".review.md")
+		os.MkdirAll(filepath.Dir(f), 0o777)
+		writeFile(f, []byte("## 清单\n\n"+got+"## 后面一节\n\n别的内容\n"))
+		if mid := lastStuck(csChild); !strings.Contains(mid, tc.want[0]) || strings.Contains(mid, "别的内容") {
+			t.Errorf("%s：中途复查没带这一节，或带了别的：%s", tc.name, mid)
 		}
-		msg := "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n继续\n- 第 1 行：" + mark
-		b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": name, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
-		log += event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": out.String()}) +
-			event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "started", "agent_thread_id": "t" + name}) +
-			event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "completed", "agent_thread_id": "t" + name}) + string(b) + "\n"
-		if strings.HasPrefix(mark, "未做") {
-			undone++
-		}
-		lastMark = mark
+	}
+	if got := lastStuck(csParent); got != "" {
+		t.Errorf("没复核过的会话不该有这一节：%s", got)
 	}
 }
 
@@ -1405,42 +1430,5 @@ func TestStopListKeepsFirstInput(t *testing.T) {
 		event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "completed", "agent_thread_id": "t" + name}) + string(b) + "\n"
 	if got := list(first + later); strings.HasPrefix(got, "第 1、") {
 		t.Fatalf("列过且已做的最初委托不再强列：%q", got)
-	}
-}
-
-// 用户本人的话累计标满 stallEvery 次未做后，连着两次标已做才离开清单；转来的话、次数不够的一次就走（A21b12g）。
-func TestLongOpenLineNeedsTwoDone(t *testing.T) {
-	known, mine := map[int]bool{1: true, 5: false, 9: true}, map[int]bool{1: true, 5: false, 9: true}
-	pending, undone := map[int]string{}, map[int]int{}
-	list := func() string { return fmt.Sprint(reviewInputs([]int{1, 5, 9}, 9, 0, mine, pending, undone)) }
-	mark := func(m string) { recordMarks("继续\n- 第 1 行："+m+"\n- 第 5 行："+m, known, pending, undone) }
-	for range stallEvery - 1 {
-		mark("未做｜差 5 毫秒")
-	}
-	mark("已做｜只查了一轮")
-	if got := list(); got != "[9]" {
-		t.Errorf("次数不够，标一次已做就离开：%s", got)
-	}
-	mark("未做｜差 5 毫秒")
-	mark("已做｜只查了一轮")
-	if got := list(); got != "[1 9]" {
-		t.Errorf("标满次数的用户原话要再核一遍，转来的不用：%s", got)
-	}
-	for _, first := range []string{"已做｜同一份", "用户说不做｜第 9 行"} {
-		recordMarks("交付\n- 第 1 行："+first+"\n- 第 1 行：已做｜重复", known, pending, undone)
-		if got := list(); got != "[1 9]" {
-			t.Errorf("重复列出不能算第二次确认：%s", got)
-		}
-	}
-	mark("已做｜验收记录")
-	if got := list(); got != "[9]" {
-		t.Errorf("连着两次已做应离开：%s", got)
-	}
-	for range stallEvery {
-		mark("未做｜又坏了")
-	}
-	recordMarks("继续\n- 第 1 行：用户说不做｜第 9 行", known, pending, undone)
-	if got := list(); got != "[5 9]" {
-		t.Errorf("用户撤回的不再核：%s", got)
 	}
 }

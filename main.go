@@ -1002,7 +1002,7 @@ const (
 	// 核查持续多久没有进展才再派中途复查。自定，沿用原来的两小时。
 	checkerStall   = 2 * time.Hour
 	reflectMins    = int(reflectEvery / time.Minute)
-	reflectHead    = "[agent-hub 定期反思] 距上次反思已过 %d 分钟。这一轮先%s，派活说明写：%s。checker 交回后，不论结论，用三行告诉用户：用户要什么；你在做什么、在追谁定的标准；checker 的结论和该停在哪里。判为停下报告时：停掉当前这一步，先向用户报告已有结果和卡点，按 checker 写的停在哪里收住，不为自定的门槛再开一轮，把原因记进 .agent/lessons.md。判为重开时：停掉当前这一步，不再按本会话的前提做，也不给前提已错的会话发纠正。"
+	reflectHead    = "[agent-hub 定期反思] 距上次反思已过 %d 分钟。这一轮先%s，派活说明写：%s。checker 交回后，不论结论，用三行告诉用户：用户要什么；你在做什么、在追谁定的标准；checker 的结论和该停在哪里。判为停下报告时：停掉当前这一步，先向用户报告已有结果和卡点，按 checker 写的停在哪里收住，不为自定的门槛再开一轮，把原因记进 .agent/lessons.md。checker 写了换路线的，报告后就照它做，不等用户回复。判为重开时：停掉当前这一步，不再按本会话的前提做，也不给前提已错的会话发纠正。"
 	reflectTail    = "不问别的。判为继续时：报告后接着做，不等用户回复。\n"
 	replaceSession = "有用户授权开新会话（全局或项目规则写了，或用户本人在会话里说过）时：用宿主开会话的工具新开一个用户看得到的会话，第一条消息只放 checker 列的用户原话和节点路径。"
 	reportRestart  = "向用户报告前提已错，给出新会话第一条消息的原文。"
@@ -1038,7 +1038,7 @@ func saveReflection(sid, summary string) (string, error) {
 			return nil
 		}
 		file = base + ".digest.md"
-		if err := writeFile(file, []byte(summary)); err != nil {
+		if err := writeFile(file, []byte(summary+lastStuck(sid))); err != nil {
 			return err
 		}
 		return writeFile(base+".reflect", []byte(now().Format(time.RFC3339)))

@@ -175,7 +175,7 @@ func TestMainContactAfterHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := csHook(t, "PostToolUse", csNewTop, tr[csNewTop], dir)
-	for _, want := range []string{csChild, csChild2, "统一汇总", "主协调"} {
+	for _, want := range []string{csChild, csChild2, coordinatorDuty, "主协调"} {
 		if !strings.Contains(first, want) {
 			t.Errorf("写进度后缺接任任务 %q", want)
 		}
@@ -220,7 +220,7 @@ func TestMainContactAfterHandoff(t *testing.T) {
 	}
 	mustRun(t, dir, "review", "--tool", "codex", "--session", csNewTop, "--transcript", tr[csNewTop])
 	review := readFile(t, filepath.Join(hubHome(), "sessions", csNewTop+".review.md"))
-	if !strings.Contains(review, "待修复延迟") || !strings.Contains(review, "已验收播放") || !strings.Contains(review, "协调复核") {
+	if !strings.Contains(review, "待修复延迟") || !strings.Contains(review, "已验收播放") || !strings.Contains(review, "协调复核") || !strings.Contains(review, coordinatorDuty) {
 		t.Error("未复核实际反馈")
 	}
 	for _, id := range []string{csChild, csNewTop, csParent} {
@@ -229,7 +229,7 @@ func TestMainContactAfterHandoff(t *testing.T) {
 			if !strings.Contains(got, link) {
 				t.Errorf("%s %s 找不到现任", id, event)
 			}
-			if id == csNewTop && (!strings.Contains(got, csChild2) || !strings.Contains(got, "统一汇总")) {
+			if id == csNewTop && (!strings.Contains(got, csChild2) || !strings.Contains(got, coordinatorDuty)) {
 				t.Error("恢复后丢失职责")
 			}
 		}

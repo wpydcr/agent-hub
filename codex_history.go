@@ -91,7 +91,6 @@ func codexChildTail(sid string) []byte {
 type childReply struct {
 	text     string
 	progress string // 本轮已发出的进度。只供协调，不算答复或停工。
-	notice   string // 最近一次等待变化，不能被无关进度覆盖。
 	event    string // 原生结束事件的签名。没有结束事件时为空。
 	at       time.Time
 	assigned bool // 已指定接任者，等接手确认
@@ -127,12 +126,12 @@ func latestChildReply(sid string) childReply {
 			case "task_started":
 				return waiting
 			case "turn_aborted":
-				if completed != "" || waiting.progress != "" {
+				if completed != "" {
 					return waiting
 				}
 				return e.stoppedReply("被中断，这一轮没有答复")
 			case "task_complete":
-				if completed != "" || waiting.progress != "" {
+				if completed != "" {
 					return waiting
 				}
 				if kind := e.childErrorKind(); kind != "" {
@@ -151,17 +150,11 @@ func latestChildReply(sid string) childReply {
 		if e.opensRound() || p.Role == "user" && len(p.Content) > 0 && strings.HasPrefix(p.Content[0].Text, `<hook_prompt hook_run_id="stop:`) {
 			return waiting
 		}
-		// 分别取最近的进度和等待变化。不能跨轮读取，不能把进度当成交付。
+		// 只取本轮最近的进度。不能跨轮读取，不能把进度当成交付。
 		if completed == "" && p.Phase == "commentary" && p.Status == "completed" && p.Recipient == "" {
 			if s := e.assistantText(); s != "" {
-				s = cut(strings.Join(strings.Fields(s), " "), 180)
-				if waiting.progress == "" {
-					waiting.progress = s
-				}
-				if strings.HasPrefix(s, childWaitUpdate) || strings.HasPrefix(s, childWaitEnd) {
-					waiting.notice = s
-					return waiting
-				}
+				waiting.progress = cut(strings.Join(strings.Fields(s), " "), 180)
+				return waiting
 			}
 		}
 		if p.Phase == "final_answer" {

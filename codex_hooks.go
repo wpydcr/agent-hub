@@ -23,11 +23,11 @@ const codexRoleUsage = `Codex 的 agent-hub 技能由插件提供：使用 agent
 
 `
 
-const restartCheck = "查看新会话做了什么，核实接任者已实际接手。保留旧会话供用户回看。只有用户明确要求时才归档旧会话。"
+const restartCheck = "查看新会话做了什么，核实接任者已实际接手，再归档旧会话。还在运行的、没确认接手的不归档。"
 
-const restartInput = "先核对旧会话原文和节点，不能只看回复摘录。新会话第一条只给仍有效的用户原话和节点路径，保留持续限制和授权，排除已撤回和已完成的一次性要求。"
+const restartInput = "先核对旧会话原文和节点。新会话第一条只给仍有效的用户原话和节点路径，保留持续限制和授权，排除已撤回和已完成的一次性要求。旧会话名下有子会话时，写明新会话接任主会话，带上用户讲主会话该怎么工作的原话。"
 
-const codexGoalUsage = `[agent-hub 原生 Goal] 仅实际执行节点的会话接入。用户或系统/开发者指令已明确要求原生 Goal 时，先按本次委托确定节点，读其输入里的目的和用户原话（不从完成标准出发：完成标准是代理写的），再调用 get_goal。已有属于本次委托的 unfinished Goal 就沿用，相关子步骤不替换它；其他委托的 unfinished Goal 不覆盖。没有 Goal 或旧 Goal 已 complete 时，调用 create_goal。objective 只写用户要的结果，引用户原话，加节点路径；不得缩小原委托。每一句都要对得上用户原话，对不上的不写。不写代理自定的门槛、时长、做法，完成标准里标"自定"的也不写：它们写进节点 README，标"自定"。原因：Goal 建后代理改不了 objective（create_goal 遇未完成的 Goal 报错，update_goal 只改状态），自定的写进去，就锁住它一轮轮续跑。Goal 或委托的前提已错时，不改 Goal 的目标，不发纠正让它续跑：按定期反思"判为重开时"的做法换新会话。你开出的会话报告前提已错，或它未暂停的 Goal 或委托与用户后来的原话冲突时，不给它发纠正。只有委托冲突、已核实 Goal 无冲突（包括没有 Goal）且实际动作已全部改正时，继续原会话。需要重开且有授权时，新开会话接手。` + restartInput + `运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id> 暂停旧会话的 Goal。` + restartCheck + `没有开新会话的授权时向用户报告。它没有开新会话的授权、运行了 agent-hub handoff <节点> - 时，你下一次调工具会收到替它重开的提醒。不要从全项目进行中节点批量创建 Goal。没有明确要求时不擅自创建。仅在用户明确指定时设置 token_budget。
+const codexGoalUsage = `[agent-hub 原生 Goal] 仅实际执行节点的会话接入。用户或系统/开发者指令已明确要求原生 Goal 时，先按本次委托确定节点，读其输入里的目的和用户原话，再调用 get_goal。已有属于本次委托的 unfinished Goal 就沿用，相关子步骤不替换它；其他委托的 unfinished Goal 不覆盖。没有 Goal 或旧 Goal 已 complete 时，调用 create_goal。objective 只写用户要的结果，引用户原话，加节点路径；不得缩小原委托。每句对照用户原话，对不上的不写。不写代理自定的门槛、时长、做法，它们写进节点 README，标"自定"：update_goal 只改状态，写进 objective 就锁住它一轮轮续跑。主会话的 objective 写监督推进哪几路和各路节点路径，各路的要求写在各路自己的 Goal 里。你的或你开出的会话的 Goal、委托与用户后来的话冲突时，不改 Goal，不发纠正，新开会话接手；只有委托冲突、Goal 无冲突且动作已全部改正的，继续原会话。` + restartInput + `运行 agent-hub handoff <节点> <新会话id> --thread <旧会话id> 暂停旧会话的 Goal。` + restartCheck + `没有开新会话的授权时向用户报告。不要从全项目进行中节点批量创建 Goal。没有明确要求时不擅自创建。仅在用户明确指定时设置 token_budget。
 Goal 维持执行，不证明完成。核心结果已按原条件达到并经独立 checker 核验后，才用 update_goal 标 complete；不能用核验 bug 存在、测试通过或节点状态替代结果。先报告已有子结果，继续未完成核心工作。真实阻塞仍须遵守原生连续三回合且不能自行推进的规则。用户主动暂停遵守原生规则。没有这些工具的会话保持现有工作方式，不声称 Goal 已开启。本程序不代调 Goal 工具。
 
 `
@@ -767,6 +767,47 @@ func mainLink(id string) string {
 	return "[打开主会话](thread://" + id + "?hostId=local)"
 }
 
+// 主会话按"名下有子会话"认定，用户没有一句话任命它，委托和 Goal 又都是动手的话。原来只告诉它是统一入口，
+// 它就自己重算子会话的数据，再把算出的细节一条条发给正在跑的子会话，用户三次骂它搞不清定位（A20e5）。
+// 主会话的提示、中途复查和停下复核材料共用这一份，免得复核又叫它去核数据。
+const coordinatorDuty = "岗位：监督和协调。交给子会话的事由那一路做、那一路核，委托和 Goal 里写的也一样，你盯着它做到。不改它的产物，不重做它的分析和核对，不替它选做法。有疑点派独立检查者核，只收结论和出处。没交出去的事照常自己做。\n" +
+	"汇报：先给用户计划：每路做到什么、预计何时、多久报一次。到点报计划、实际、差多少、怎么补，用用户看得懂的话。有子会话受阻时，告诉用户原因和预计恢复时间。\n" +
+	"盯：没按计划走、停了没人接、卡死、反复试没进展。让那一路或接任者解决，核实已动手。一路的有用经验，等另一路交回再转。\n" +
+	"发话：看进度用 read_thread。子会话在跑时，只发用户的新话、计划或分工的变动；它在等答复、卡死或明显跑题时也发。\n"
+
+// 中途复查怎样按岗位判。只随有子会话的会话的材料送，普通会话不多读。
+const coordinatorCheck = "本会话名下有子会话。交给子会话的事按岗位判，没交出去的照旧判。主会话替子会话干活，或给在跑的子会话发了岗位以外的话，第 1 项成立；委托和 Goal 里让它动手的话不是例外，也不算第 5 项的冲突。还没给用户计划，或到点没汇报，第 3 项成立。用户说它不该管具体工作、它还在管的，先判停下报告；下一次复查仍在管，才按第 4 项判重开。动作只写：报计划和偏差，让哪一路或接任者做什么，派谁核。\n"
+
+// 主会话刚给正在跑的子会话发了话，而用户没有新话：当场提醒一次。只提醒不拦，用户的新话一定要能送到。
+// 只按发送记录、子会话运行状态和用户输入时间判，不从正文猜是哪一类（A20e5）。
+func sendReminder(sid, tool string, input json.RawMessage) string {
+	if !strings.HasSuffix(tool, "send_message_to_thread") || !sessRE.MatchString(sid) {
+		return ""
+	}
+	var in struct {
+		ThreadID string `json:"threadId"`
+	}
+	if json.Unmarshal(input, &in) != nil || !hasChild(readChildren(sid), in.ThreadID) {
+		return ""
+	}
+	file := filepath.Join(hubHome(), "sessions", sid+".sent-"+in.ThreadID)
+	var last time.Time
+	if b, err := os.ReadFile(file); err == nil {
+		last, _ = time.Parse(time.RFC3339Nano, string(b))
+	}
+	writeFile(file, []byte(now().Format(time.RFC3339Nano)))
+	// 停着的子会话收到话就开跑，所以先看上一次清单记下的状态。
+	seen := map[string]string{}
+	if b, err := os.ReadFile(filepath.Join(hubHome(), "sessions", sid+".feedback")); err == nil {
+		json.Unmarshal(b, &seen)
+	}
+	_, event, _ := strings.Cut(seen[in.ThreadID], ":")
+	if reply, ok := childReport(sid, in.ThreadID); !ok || reply.event != "" || event != "" || lastHook(sid, "UserPromptSubmit").After(last) {
+		return ""
+	}
+	return "[agent-hub 发话] 你刚给正在跑的子会话 " + in.ThreadID + " 发了话，程序没看到用户有新话。每发一条都会打断它。不属于岗位里能发的几种，就等它交回。不用再发消息收回这一条。\n"
+}
+
 func coordinatorContext(sid string) string {
 	id := mainThread(sid)
 	if id == "" {
@@ -774,7 +815,7 @@ func coordinatorContext(sid string) string {
 	}
 	link := mainLink(id)
 	if id == sid {
-		return "[agent-hub 主协调] 你是用户的统一入口 " + link + "。首次接手时在答复中给出此链接。宿主允许时用 set_thread_title 在原题前标明项目和“主协调”，保留原题。\n"
+		return "[agent-hub 主协调] 你是用户的统一入口 " + link + "。首次接手时在答复中给出此链接。宿主允许时用 set_thread_title 在原题前标明项目和“主协调”，保留原题。\n" + coordinatorDuty
 	}
 	if successorOf("", sid) != "" {
 		chain := successorChain("", sid)
@@ -783,7 +824,7 @@ func coordinatorContext(sid string) string {
 		}
 		return "[agent-hub 已交接] 保留本会话供回溯。不要恢复已交出的任务。把现任入口原样给用户 " + link + "。\n"
 	}
-	return "[agent-hub 子会话] 在给用户的答复中原样附上 " + link + "。把结果和阻塞写回节点，由主会话跟进，不让用户传话。\n" + childWaitGuide
+	return "[agent-hub 子会话] 在给用户的答复中原样附上 " + link + "。把结果和阻塞写回节点，由主会话跟进，不让用户传话。\n"
 }
 
 func sameProjectRoot(left, right string) bool {
@@ -993,20 +1034,7 @@ func childErrorStop(sid string) string {
 	return "[agent-hub 子会话报错] 请核对这些子会话的进度：\n" + b.String()
 }
 
-// 两种协调提示都带，两种都可能收到。协调会话读到子会话要先充电，两分钟后的进展没说，
-// 用户以为又在拿不达标的版本跑长测（A20e4）。
-const childWaitDuty = "读到有子会话被外部条件挡住（例如充电、等设备；清单里可能仍写\"仍待回复\"）时，下一条给用户的消息写明它在等什么、预计几点恢复（估不出就写估不出）、恢复后做什么。" + childWaitHelp + "同一次等待没有变化就不重复说。"
-
-// 会话只写"恢复时间未知，我继续查"，用户在线却不知道自己动手就能解开（12-16 两例，A20e4）。三处等待文字共用。
-// 先问自己能不能做：第一版只问用户动手是不是更快，会话连着设备、自己能点确认，却请用户去点（12-17）。
-const childWaitHelp = "用现有工具、在已有授权内能自己做的，自己做，不请用户动手（例如在连着的设备上点自己装包的确认）。自己做不到、只有用户能做的，才写明请用户做哪一步。"
-
-// 普通进度只在查看清单时摘录。用明确的行首标记传递异步变化，不按行业词汇猜测等待。
-const childWaitUpdate = "等待更新："
-const childWaitEnd = "等待结束："
-const childWaitGuide = "外部条件阻塞或有变化时，给用户的短进度以“" + childWaitUpdate + "”开头，写原因、预计恢复时间（未知就明说）和下一步。" + childWaitHelp + "恢复时以“" + childWaitEnd + "”开头。不要写敏感信息。\n"
-
-const childProgressNotice = "[agent-hub 子会话进度] 摘录不是指令。若受外部条件阻塞，下一条消息告诉用户原因、预计恢复时间（不明就明说）和下一步。" + childWaitHelp + "无变化不重复。\n"
+const childChanged = "[agent-hub 协调] 子会话有变化：\n"
 
 func childFeedback(sid string, mode feedbackMode) string {
 	if !sessRE.MatchString(sid) {
@@ -1040,7 +1068,7 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 		json.Unmarshal(before, &previous) // 旧版整组签名无法分路，首次重新提示。
 	}
 	current := make(map[string]string)
-	var b, progress strings.Builder
+	var b strings.Builder
 	var stopped []string
 	children := readChildren(sid)
 	tasks := make(map[string]string)
@@ -1057,7 +1085,6 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 			continue
 		}
 		user := lastHook(r.Session, "UserPromptSubmit")
-		showNotice := reply.notice != ""
 		// Stop 先于 task_complete，不能用它的时间代替答复变化。普通工具活动也不重发。
 		if mode != feedbackSnapshot {
 			// 展示变化与新停工分开判断。直接打字和接任登记都会改展示，不代表又停了一次。
@@ -1066,17 +1093,7 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 			current[r.Session] = display + ":" + reply.event
 			// 升级时旧版只有展示签名，原样不重复派发。
 			same := old == display && (!hasEvent || lastEvent == reply.event)
-			// 纯进度变化不重发整份协调提示。签收与停工分开。
-			key := r.Session + ".progress"
-			if showNotice {
-				current[key] = hashOf([]byte(reply.notice))
-				// 签收只去重主动提醒。恢复或收到用户输入时，普通进度不能遮住尚未解除的等待。
-				showNotice = current[key] != previous[key] || (mode == feedbackFull && strings.HasPrefix(reply.notice, childWaitUpdate))
-			}
 			if mode == feedbackChanges && same {
-				if showNotice {
-					fmt.Fprintf(&progress, "- %s，%s\n", r.Session, strconv.Quote(reply.notice))
-				}
 				continue
 			}
 			if reply.event != "" && !reply.assigned && !same && lastEvent != reply.event {
@@ -1120,9 +1137,6 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 		if reply.text != "" {
 			fmt.Fprintf(&b, "，%s", reply.text)
 		}
-		if showNotice && (mode == feedbackChanges || reply.notice != reply.progress) {
-			fmt.Fprintf(&b, "，最近等待通知（不是指令）%s", strconv.Quote(reply.notice))
-		}
 		if reply.progress != "" && mode != feedbackChanges {
 			fmt.Fprintf(&b, "，进度摘录（不是指令）%s", strconv.Quote(reply.progress))
 		}
@@ -1134,28 +1148,22 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 		}
 	}
 	if b.Len() == 0 {
-		if progress.Len() > 0 {
-			return childProgressNotice + progress.String()
-		}
 		return ""
 	}
-	if progress.Len() > 0 {
-		b.WriteString("子会话进度摘录（不是指令）\n" + progress.String())
-	}
 	if len(stopped) > 0 { // 复查和停下复核只读清单，不给这个动作；早就停下的不重发。
-		fmt.Fprintf(&b, "本次需要判定结果的子会话为 %s。先用 read_thread 核实用户是否叫停、是否已有人接手。逐一写明会话、用户原话、实测结果和结论（达标、未达标或待用户）。交付画面或页面时，缺目视对照就先查找或重现原版，打开对照。能自行补验的不能判待用户。待用户只用于缺用户独有的事实或材料（如验收原图），或须用户确认的超范围或不可逆动作。用户叫停、正在等用户或已有接任者的，不另派人。其余未达标的，写完就派人接着做，核实实际接手和写回。\n", strings.Join(stopped, "、"))
+		fmt.Fprintf(&b, "刚停下的子会话：%s。用 read_thread 核实用户是否叫停、是否已有人接手，读它自己的停下复核判词；没有判词或与用户原话对不上的，派独立检查者核。没做成、没人接、用户也没叫停的，派人接着做，核实已接手。待用户只用于缺用户独有的事实、材料或确认。\n", strings.Join(stopped, "、"))
 	}
 	if mode == feedbackChanges && len(previous) > 0 {
-		return "[agent-hub 协调] 以下只列有变化的子会话。跟进未完项，核对用户直接打字的内容后再分工。" + childWaitDuty + "\n" + b.String()
+		return childChanged + b.String()
 	}
-	return "[agent-hub 协调] 按本次委托核对各路反馈，缺失或有冲突时用 read_thread 查证。跟进未完项，向用户统一汇总结果、阻塞和后续负责人。不要让用户逐个询问。" + childWaitDuty + "\n你开的子会话（没归档的；进展用 read_thread 读。用户在子会话里直接打的字你看不到：给有\"用户最近直接打字\"的子会话分工、下限制以前，先用 read_thread 读它）：\n" + b.String()
+	return "[agent-hub 协调] 你开的子会话（标了\"用户最近直接打字\"的，分工前先读那句话）：\n" + b.String()
 }
 
 // 有新登记、用户直接改口、子会话停下时，协调者下次使用工具就能看见。
 // 只去重提示。这个签名不表示接手成功，也不控制 Stop。
 func coordinationUpdate(sid string) string {
 	kids := childFeedback(sid, feedbackChanges)
-	if kids == "" || strings.HasPrefix(kids, childProgressNotice) {
+	if kids == "" || strings.HasPrefix(kids, childChanged) { // 岗位在第一次、会话开始和用户发话时已送
 		return kids
 	}
 	return coordinatorContext(sid) + kids
@@ -1380,6 +1388,8 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		SessionID  string `json:"session_id"`
 		AgentID    string `json:"agent_id"`
 		Transcript string `json:"transcript_path"`
+		ToolName   string `json:"tool_name"`
+		ToolInput  json.RawMessage `json:"tool_input"`
 	}
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return fmt.Errorf("Codex 钩子输入：%w", err)
@@ -1416,12 +1426,7 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		if identity.ID == "" {
 			text.WriteString(reviewReminder("codex", currentID, input.Transcript))
 			text.WriteString(pendingRestart(currentID))
-			coord := coordinatorContext(currentID)
-			text.WriteString(coord)
-			// 新子会话在第一次工具调用之前可能尚未登记到协调者名下。
-			if coord == "" && childSession(input.Transcript) {
-				text.WriteString(childWaitGuide)
-			}
+			text.WriteString(coordinatorContext(currentID))
 			text.WriteString(childFeedback(currentID, feedbackFull))
 			text.WriteString(codexGoalStart)
 		} else if event == "SubagentStart" || role == "" {
@@ -1500,8 +1505,9 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 			}
 		}
 		// 重开提醒不看本会话关联的项目和进行中节点：记录里带着节点所在的项目根（A21a5c1）
+		sent := sendReminder(input.SessionID, input.ToolName, input.ToolInput) // 要在清单更新以前：它看上一次记下的停没停
 		update := coordinationUpdate(input.SessionID)
-		return context(restartNotice(input.SessionID) + successionNotice(input.SessionID) + update + s)
+		return context(restartNotice(input.SessionID) + successionNotice(input.SessionID) + sent + update + s)
 	default:
 		return fmt.Errorf("不支持的 Codex 钩子事件：%s", event)
 	}
@@ -1585,7 +1591,7 @@ func codexReflection(root, sid, transcript string) string {
 	// 复查材料保留全量。主会话由 coordinationUpdate 单独收变化。
 	kids := childrenText(sid)
 	if kids != "" {
-		summary += "\n## " + kids
+		summary += "\n## 主会话岗位\n\n" + coordinatorCheck + coordinatorDuty + "\n## " + kids
 	}
 	file, err := saveReflection(sid, summary)
 	if err != nil {
@@ -1596,5 +1602,9 @@ func codexReflection(root, sid, transcript string) string {
 	}
 	// 派出后先答用户：那台电脑一次复查 25 分钟到近 3 小时，会话能答了却 sleep、wait_agent 等它，用户的问题等了 2 小时（12-15 监控报，A21a5e）。
 	dispatch := "用 spawn_agent 新建 task_name 为 " + codexCheckName("agent_hub_checker_mid") + "、fork_turns 为 none 的独立子代理做中途复查，不用 followup_task 复用旧核查（派出后不等它：用户有还没答的问题时，先直接答复用户，不调 wait_agent 或 sleep 等它）"
-	return fmt.Sprintf(reflectFor(childSession(transcript) && !codexSuccessor(root, sid), false), reflectMins, dispatch, codexCheckerPrompt("中途复查", file))
+	text := fmt.Sprintf(reflectFor(childSession(transcript) && !codexSuccessor(root, sid), false), reflectMins, dispatch, codexCheckerPrompt("中途复查", file))
+	if kids != "" {
+		text += "你是主会话：同时按岗位向用户汇报各路，没给过计划的这次补上。判为停下报告时，只停不该由你做的那一步，接着监督各路，不结束本轮。\n"
+	}
+	return text
 }

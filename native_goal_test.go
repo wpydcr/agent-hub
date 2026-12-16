@@ -164,12 +164,12 @@ func TestRestartKeepsPreviousConversationVisible(t *testing.T) {
 		"定期反思":    reflectText,
 		"重开提醒":    request.notice(),
 	} {
-		for _, want := range []string{"核实接任者已实际接手", "保留旧会话供用户回看", "只有用户明确要求时才归档"} {
+		for _, want := range []string{"核实接任者已实际接手，再归档旧会话", "没确认接手的不归档"} {
 			if !strings.Contains(instruction, want) {
 				t.Errorf("%s 缺 %q", source, want)
 			}
 		}
-		for _, unwanted := range []string{"接手，归档旧会话", "然后归档", "set_thread_archived", "%!"} {
+		for _, unwanted := range []string{"set_thread_archived", "%!"} {
 			if strings.Contains(instruction, unwanted) {
 				t.Errorf("%s 仍包含 %q", source, unwanted)
 			}

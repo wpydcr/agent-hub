@@ -553,7 +553,7 @@ func codexStopTurn(transcript, sid, last string) (stopTurn, bool) {
 	t.ask = strings.ContainsAny(lastPara(last), "？?")
 	check := t.check
 	if check.path != "" && check.completed && check.reason() == "" {
-		if _, _, _, must, all, err := reviewScan("codex", transcript, sid); err == nil {
+		if _, _, must, all, err := reviewScan("codex", transcript, sid); err == nil {
 			t.list = listGap(check.reply, must, all)
 		} else {
 			t.list = "无法核对本轮输入，请重新复核。" + err.Error()
@@ -722,7 +722,7 @@ func claudeList(transcript, sid, id, status, reply string) string {
 	default:
 		return "停下复核 " + id + " 没有交回有效决定，请重派检查者。"
 	}
-	_, _, _, must, all, err := reviewScan("claude", transcript, sid)
+	_, _, must, all, err := reviewScan("claude", transcript, sid)
 	if err != nil {
 		return "无法核对停下复核清单：" + err.Error() + "。"
 	}
@@ -780,13 +780,12 @@ func (c *claudeReview) receive(e record, transcript, sid string) (reply string, 
 // 最早的委托和用户本人说的每一句，在被清单交代过以前始终保留（A21b12a、A21b12e）。
 // 只列本轮的不够：用户连着发话，起点一直后移，前面几句从没被复核过。
 // 只从 ledger 以后算：旧会话里清单出现以前的话全列，本机会一次多出 80 到 180 行，其中多是早已交付的。
-// 用户本人的话累计标满 stallEvery 次未做的，头一次标已做后再列一次，独立核过两遍才离开（A21b12g）：
-// 一条标了 48 次未做的要求，被两次"做不到"标成已做，从此没人再问。
-func reviewInputs(inputs []int, start, ledger int, all map[int]bool, pending map[int]string, undone map[int]int) []int {
+// 用户本人的话标满 stuckAfter 次未做的，头一次标已做后再列一次，独立核过两遍才离开（A21b12g）：反复没做成的最容易被误标。
+func reviewInputs(inputs []int, start, ledger int, all map[int]bool, pending map[int]string, gaps map[int][]string) []int {
 	var must []int
 	for i, n := range inputs {
 		last, listed := pending[n]
-		if n >= start || last != "" || (i == 0 || all[n] && n > ledger) && !listed || all[n] && undone[n] >= stallEvery {
+		if n >= start || last != "" || (i == 0 || all[n] && n > ledger) && !listed || all[n] && len(gaps[n]) >= stuckAfter {
 			must = append(must, n)
 		}
 	}
@@ -831,11 +830,11 @@ func listVerdict(reply string) string {
 // 历史按行记，最后一次有效标法为准（A21b12c）。放行才要求整份清单有效（listGap）。
 // 按整份记时，旧清单少列一行，之后每次的已做都不算；只认当时该列的行时，误标过已做的行再也改不回未做。
 // known 是当时已有的输入行，pending 的空值表示交代过、已销。
-// undone 累计标了几次未做，头一次标已做不清零：误标一次已做就从头数，打转的行永远数不满。接着又标已做，或用户撤回，才清零。
+// gaps 按时间记每次标未做时写的缺口；撤回、取代或连着两次标已做才清空：误标一次已做就从头数，打转的行永远数不满。
 // 做不到的行留在清单里，以后能改回未做（A21b12g）。
-func recordMarks(reply string, known map[int]bool, pending map[int]string, undone map[int]int) (due []int) {
+func recordMarks(reply string, known map[int]bool, pending map[int]string, gaps map[int][]string) {
 	marks := map[int]string{}
-	// Stop 先更新历史再查整份清单。重复行不能先销项或清掉二次复核的计数。
+	// Stop 先更新历史再查整份清单。重复行不能先销项。
 	counts := map[int]int{}
 	lines := listRE.FindAllStringSubmatch(reply, -1)
 	for _, m := range lines {
@@ -854,20 +853,16 @@ func recordMarks(reply string, known map[int]bool, pending map[int]string, undon
 		} else if counts[n] == 1 && listVerdict(reply) != "" && markGap(m, known) == "" {
 			marks[n] = ""
 			if last, listed := pending[n]; m[2] != "已做" || listed && last == "" {
-				undone[n] = 0
+				delete(gaps, n)
 			}
 		}
 	}
 	for n, mark := range marks {
 		pending[n] = mark
-		if strings.HasPrefix(mark, "未做") {
-			undone[n]++
-			if undone[n]%stallEvery == 0 {
-				due = append(due, n)
-			}
+		if gap, ok := strings.CutPrefix(mark, "未做｜"); ok {
+			gaps[n] = append(gaps[n], cut(gap, 120))
 		}
 	}
-	return due
 }
 
 // 放行校验：整份清单都要有效。
