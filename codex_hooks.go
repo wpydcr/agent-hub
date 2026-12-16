@@ -744,6 +744,14 @@ func successorChain(root, id string) []string {
 
 // 归属只看登记和交接，不从标题、所在目录或最近活动猜。沿多级委派回到最上层。
 func mainThread(sid string) string {
+	if top := groupTop(sid); top != "" && !codexArchived(top) && len(readChildren(top)) > 0 {
+		return top
+	}
+	return ""
+}
+
+// 最上层的会话，已归档的也算；认不出编号或绕成圈时为空。
+func groupTop(sid string) string {
 	seen := map[string]bool{}
 	for sessRE.MatchString(sid) && !seen[sid] {
 		seen[sid] = true
@@ -755,12 +763,82 @@ func mainThread(sid string) string {
 			sid = parent
 			continue
 		}
-		if !codexArchived(sid) && len(readChildren(sid)) > 0 {
-			return sid
-		}
-		break
+		return sid
 	}
 	return ""
+}
+
+// 用户在本会话打的字。同组别的会话复查时要看（A21b12d3）。
+// 打字当场记，不事后读原生记录：会话归档或久不用，记录会移走、压缩成 zstd，标准库读不了。UserPromptSubmit 只在人打字时跑。
+type saidRecord struct {
+	Time time.Time
+	Text string
+	From string `json:"-"`
+}
+
+func saidFile(sid string) string { return filepath.Join(hubHome(), "sessions", sid+".said.jsonl") }
+
+// 记不上不影响用户发话。ponytail: 只追加不清理，每条最多 300 字；文件大到拖慢复查时再截。
+func rememberSaid(sid, text string) {
+	text = strings.Join(strings.Fields(myRequest(text)), " ")
+	if !sessRE.MatchString(sid) || text == "" {
+		return
+	}
+	os.MkdirAll(filepath.Dir(saidFile(sid)), 0o777)
+	f, err := os.OpenFile(saidFile(sid), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	b, _ := json.Marshal(saidRecord{Time: now(), Text: cut(text, 300)})
+	f.Write(append(b, '\n'))
+}
+
+// 用户在同一主会话名下别的会话（主会话、前任、其他子会话，含已归档的）说的话，按时间排。没有同组会话的为空。
+// 从最上层往下收成员，不逐个会话往上找：40 组、360 个会话时后者要 2 秒。
+func groupSaid(sid string) string {
+	before := map[string][]string{} // 接任者 → 前任
+	files, _ := filepath.Glob(successorFile("*"))
+	for _, f := range files {
+		old := strings.TrimSuffix(filepath.Base(f), ".successor")
+		if next := successorOf("", old); next != "" {
+			before[next] = append(before[next], old)
+		}
+	}
+	group := []string{groupTop(sid)}
+	var all []saidRecord
+	for i := 0; i < len(group); i++ {
+		id := group[i]
+		next := before[id]
+		for _, c := range readChildren(id) {
+			next = append(next, c.Session)
+		}
+		for _, n := range next {
+			if !slices.Contains(group, n) {
+				group = append(group, n)
+			}
+		}
+		if id == sid {
+			continue
+		}
+		b, _ := os.ReadFile(saidFile(id))
+		for _, line := range bytes.Split(b, []byte("\n")) {
+			r := saidRecord{From: id}
+			if json.Unmarshal(line, &r) == nil && r.Text != "" {
+				all = append(all, r)
+			}
+		}
+	}
+	if len(all) == 0 {
+		return ""
+	}
+	slices.SortStableFunc(all, func(a, b saidRecord) int { return a.Time.Compare(b.Time) })
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n## 用户在同组别的会话说的话\n\n共 %d 条，列最近 12 条，全部在 %s。和用户在本会话说的话一起按时间比，同一件事以最后一句为准。只用来核本会话这件事有没有被他改口、叫停或批评而会话没照做；说别的事的不管，不写进清单。\n", len(all), saidFile("*"))
+	for _, r := range all[max(0, len(all)-12):] { // 12 条：自定，无出处
+		fmt.Fprintf(&b, "- %sZ 会话 %s：%s\n", r.Time.UTC().Format(timeFmt), r.From, r.Text)
+	}
+	return b.String()
 }
 
 func mainLink(id string) string {
@@ -1390,6 +1468,7 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		Transcript string `json:"transcript_path"`
 		ToolName   string `json:"tool_name"`
 		ToolInput  json.RawMessage `json:"tool_input"`
+		Prompt     string `json:"prompt"`
 	}
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return fmt.Errorf("Codex 钩子输入：%w", err)
@@ -1473,6 +1552,7 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		if input.AgentID != "" {
 			return nil
 		}
+		rememberSaid(currentID, input.Prompt)
 		// 首次用户输入也会建立项目绑定，登记时要读到这个工作区。
 		codexRegisterChild(raw, cwd)
 		var text strings.Builder
@@ -1593,7 +1673,7 @@ func codexReflection(root, sid, transcript string) string {
 	if kids != "" {
 		summary += "\n## 主会话岗位\n\n" + coordinatorCheck + coordinatorDuty + "\n## " + kids
 	}
-	file, err := saveReflection(sid, summary)
+	file, err := saveReflection(sid, summary+groupSaid(sid))
 	if err != nil {
 		return fmt.Sprintf("[agent-hub 定期反思] 已过 %d 分钟，但摘要写入失败：%v。先按项目目标复查本轮工作。\n", reflectMins, err)
 	}

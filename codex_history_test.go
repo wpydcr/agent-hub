@@ -377,3 +377,16 @@ func TestChildErrorEpisodes(t *testing.T) {
 		t.Errorf("另一类错误被吞：%s", got)
 	}
 }
+
+// A21a5b1：平台包在原话前的会话引用不进摘要。没有引用时原样返回，用户自己写的同名标题不截。
+func TestMyRequest(t *testing.T) {
+	for in, want := range map[string]string{
+		"\n## Referenced chats with Codex:\nThese are live references.\n[{\"hostId\":\"local\"}]\n## My request:\n接着修\n": "接着修",
+		"先看\n## My request:\n接着修": "先看\n## My request:\n接着修",
+		" 接着修 ": "接着修",
+	} {
+		if got := myRequest(in); got != want {
+			t.Errorf("%q → %q，应为 %q", in, got, want)
+		}
+	}
+}

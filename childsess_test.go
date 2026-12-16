@@ -622,3 +622,71 @@ func TestCoordinatorDuty(t *testing.T) {
 		}
 	}
 }
+
+// 用户在同组别的会话说的话，按时间送进本会话的停下复核和中途复查材料（A21b12d3）。
+// 主会话、已归档的兄弟会话、被换掉的前任都算；本会话自己的、别的组的不算；没有主会话的会话不多出这一节。
+func TestGroupSaid(t *testing.T) {
+	home := csHome(t)
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	logs := map[string]string{}
+	for _, id := range []string{csParent, csChild, csChild2, csLate, csTop} {
+		parent := csParent
+		if id == csParent || id == csTop || id == csLate {
+			parent = ""
+		}
+		logs[id] = csRollout(t, id, parent != "", parent)
+		if parent != "" {
+			csHook(t, "PostToolUse", id, logs[id], dir)
+		}
+	}
+	say := func(id, text string, at int) {
+		t.Helper()
+		old := now
+		now = func() time.Time { return time.Date(2026, 12, 12, 12, at, 0, 0, time.UTC) }
+		defer func() { now = old }()
+		body := jsonBody(map[string]string{"cwd": dir, "session_id": id, "transcript_path": logs[id], "prompt": text})
+		if err := codexHook("UserPromptSubmit", strings.NewReader(body), dir, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say(csChild2, "表格别再手工对了", 3)
+	say(csParent, "## Referenced chats with Codex:\n"+strings.Repeat("引用", 200)+"\n## My request:\n报告先交第一章", 1)
+	say(csChild, "本会话自己的话", 2)
+	say(csTop, "别的组的话", 4)
+	say(csParent, "改了，\n先交第二章", 5)
+	say(csLate, "前任会话里说的", 0)
+	writeFile(successorFile(csLate), []byte(csChild2))
+	arch := filepath.Join(home, "CODEX_HOME", "archived_sessions")
+	os.MkdirAll(arch, 0o777)
+	for _, id := range []string{csChild2, csParent} {
+		os.Rename(logs[id], filepath.Join(arch, filepath.Base(logs[id])+".zst"))
+	}
+
+	var out bytes.Buffer
+	if err := review([]string{"--tool", "codex", "--transcript", logs[csChild], "--session", csChild}, "", &out); err != nil {
+		t.Fatal(err)
+	}
+	got := readFile(t, filepath.Join(hubHome(), "sessions", csChild+".review.md"))
+	last := -1
+	for _, want := range []string{"前任会话里说的", "报告先交第一章", "表格别再手工对了", "会话 " + csParent + "：改了， 先交第二章"} {
+		i := strings.Index(got, want)
+		if i <= last {
+			t.Errorf("缺 %q，或没按时间排：%s", want, got)
+		}
+		last = i
+	}
+	if s := groupSaid(csChild); strings.Contains(s, "本会话自己的话") || strings.Contains(s, "别的组的话") || strings.Contains(s, "引用") {
+		t.Errorf("混进了自己的或别组的话：%s", s)
+	}
+	if s := groupSaid(csTop); s != "" {
+		t.Errorf("没有主会话的会话多出一节：%s", s)
+	}
+	mustRun(t, dir, "new", "-", "写报告")
+	mustRun(t, dir, "set", "A", "--status", "进行中")
+	writeFile(filepath.Join(hubHome(), "sessions", csChild+".reflect"), []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)))
+	csHook(t, "PostToolUse", csChild, logs[csChild], dir)
+	if s := readFile(t, filepath.Join(hubHome(), "sessions", csChild+".digest.md")); !strings.Contains(s, "先交第二章") {
+		t.Errorf("中途复查的摘要没带：%s", s)
+	}
+}
