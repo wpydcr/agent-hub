@@ -399,7 +399,7 @@ func TestCheckerStartRefreshesDigest(t *testing.T) {
 	os.MkdirAll(filepath.Dir(dg), 0o777)
 	gaps := map[int][]string{1: strings.Fields("说明不全 仍缺出处 缺第二章 缺第三章 未核数值 未核日期 图表缺失 仍缺结论")}
 	reviewFile := filepath.Join(filepath.Dir(dg), sid+".review.md")
-	writeFile(reviewFile, []byte(listFormat+stuckText([]int{1}, map[int]string{1: "未做｜仍缺结论"}, gaps)))
+	writeFile(reviewFile, []byte(listFormat+stuckText([]int{1}, map[int]string{1: "未做｜仍缺结论"}, gaps, nil)))
 	writeFile(filepath.Join(filepath.Dir(dg), sid+".reflect"), []byte(now().Add(-reflectEvery-time.Minute).Format(time.RFC3339)))
 	if reflection(sid, tr) == "" || !strings.Contains(readFile(t, dg), "缺第三章 → 未核数值") {
 		t.Fatal("中途复查没有收到缺口")

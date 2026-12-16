@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -86,9 +87,9 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 // 起点总是一条输入：本轮没有新输入（Goal、插件续跑）时停在最近一条输入上，清单不会空。all 的值标明该行是否为本会话的用户原话。
 // listFormat：清单格式随材料走（A21b12）。Claude 会话只在开始时加载角色，插件升级前开的会话拿到的是没有清单格式的旧角色，
 // 复核不交清单，Stop 每轮多拦一次（本机 12-14 原生第 27255 行）。
-const listFormat = "交回时第一行只写判词，再给上面每一行写一行清单：\n" +
+const listFormat = "交回时第一行只写判词，第二行写动作，最后给上面每一行写一行清单：\n" +
 	"- 第 N 行：已做｜证据（文件路径、命令结果或原生行号）\n- 第 N 行：未做｜缺什么\n- 第 N 行：做不到｜差什么，查明解决不了的依据\n- 第 N 行：用户说不做｜第 M 行\n- 第 N 行：已被取代｜第 M 行\n- 第 N 行：待用户｜只有用户能提供的事实或材料，或要用户确认的超范围、不可逆动作\n" +
-	"判这条输入要的结果做成没有，不判有没有回了话。没全部达到就不写已做。代理自己能做的，不写待用户。有未做的行，判词写继续。第 M 行是第 N 行以后本会话用户本人撤回或改掉这项要求的话。做不到不拦交付，以后仍会列出；头一次写它时，动作里写明现在就告诉用户。\n\n"
+	"判这条输入要的结果做成没有，不判有没有回了话。没全部达到就不写已做。代理自己能做的，不写待用户。有未做的行，判词写继续。第 M 行是第 N 行以后本会话用户本人撤回或改掉这项要求的话。做不到不拦交付，以后仍会列出；头一次写它，动作写现在就告诉用户。\n\n"
 
 // stuckAfter：同一条要求标满几次未做，就把历次缺口按时间列给复核和中途复查，没有更接近就换路线（A21b12d3）。
 // 8 自定：真实会话 51 段里，核过的正常做完的最长 7 次（A21b12d）。程序只列记录，不判"近了没有"：次数分不出在变好还是没变，也分不出是在等交回。
@@ -98,7 +99,8 @@ const stuckHead = "## 反复未做的要求\n"
 // 逐项填，不只给原则：只写"没有更近就换路线"时，复核把"换一段接着查"叫作换路线，三样都没写（A21b12d3 首个真实样本）。
 const stuckRule = "写成：- 第 N 行：未做｜缺什么｜试过几次、留下几次、近了多少｜换什么做法、怎么比。换一处接着查不算换。稳步接近、用户指定或只在等交回的，写不换的理由。已分派的让该路换。"
 
-func stuckText(must []int, pending map[int]string, gaps map[int][]string) string {
+// orders 是历次复核叫做的事。没有它，复核每次都当第一次叫：四个真实样本都又叫"再查一处"，也都没写出试过几次（A21b12d3）。
+func stuckText(must []int, pending map[int]string, gaps map[int][]string, orders []string) string {
 	s := ""
 	for _, n := range must {
 		if g := gaps[n]; len(g) >= stuckAfter && strings.HasPrefix(pending[n], "未做") {
@@ -108,8 +110,13 @@ func stuckText(must []int, pending map[int]string, gaps map[int][]string) string
 	if s == "" {
 		return ""
 	}
+	if last := orders[max(0, len(orders)-5):]; len(last) > 0 {
+		s += fmt.Sprintf("最近 %d 次复核叫做的事，从旧到新：\n- %s\n", len(last), strings.Join(last, "\n- "))
+	}
 	return stuckHead + "\n" + s + stuckRule + "\n\n"
 }
+
+var actionRE = regexp.MustCompile(`(?m)^[\s#*-]*(?:接下来的)?(?:具体)?动作`)
 
 // 中途复查用上次停下复核留下的同一节，不重扫记录。
 func lastStuck(sid string) string {
@@ -152,6 +159,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 	var scope, checkScope string
 	owner := map[int]string{}
 	all, pending, gaps := map[int]bool{}, map[int]string{}, map[int][]string{}
+	orders := map[string][]string{}
 	var check stopCheck
 	seen := reviewPaths{}
 	var claude claudeReview
@@ -169,6 +177,16 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 	}
 	applyReply := func(reply string) {
 		recordMarks(reply, known, pending, gaps)
+		if _, rest, _ := strings.Cut(strings.TrimSpace(reply), "\n"); listVerdict(reply) == "继续" {
+			// 复核不总按顺序写：本机 23 份真实判词里，6 份先写清单，3 份先写依据。去掉清单行，从写"动作"处取，没有就取开头。
+			rest = listRE.ReplaceAllString(rest, "")
+			if at := actionRE.FindStringIndex(rest); at != nil {
+				rest = rest[at[0]:]
+			}
+			if s := strings.Join(strings.Fields(rest), " "); s != "" {
+				orders[checkScope] = append(orders[checkScope], cut(s, 120))
+			}
+		}
 		if checkScope == "" && ledger < 0 && listRE.MatchString(reply) {
 			ledger = knownFloor
 		}
@@ -428,7 +446,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 		open = "已弹给用户、没有提问框答复的提问：\n" + open + "用户在那之后打字答过的，按那句核。没答又确实要用户同意或提供的，它管到的输入标待用户。\n\n"
 	}
 	list := "## 停下复核清单要逐条交代的输入\n\n第 " + lineList(must) + " 行（原文见来源索引）。\n\n" + carried + last + open + listFormat
-	return boundary + list + stuckText(must, pending, gaps) + checkIndex + fmt.Sprintf("最近输入之后的原生范围：第 %d–%d 行。以下保留助手可见原文、工具参数、结果及源行。完整原要求见来源索引。成败不按输出关键词推断；退出码只代表该命令，不能证明用户结果。\n\n## 最近输入之后的原生记录\n\n%s", start, end, &records) + latest, sourceIndex, must, all, nil
+	return boundary + list + stuckText(must, pending, gaps, orders[scope]) + checkIndex + fmt.Sprintf("最近输入之后的原生范围：第 %d–%d 行。以下保留助手可见原文、工具参数、结果及源行。完整原要求见来源索引。成败不按输出关键词推断；退出码只代表该命令，不能证明用户结果。\n\n## 最近输入之后的原生记录\n\n%s", start, end, &records) + latest, sourceIndex, must, all, nil
 }
 
 func lineList(lines []int) string {
@@ -596,7 +614,7 @@ const reviewReuseText = reviewReusePrefix + "%s 判了继续，尚无新结果�
 // 复核按要求排出先后，这里原来只说"接着做清单里标未做的事"：判词先指最大的一段，会话先做了后面的（A21b12d1）。
 func reviewDispatch(tool, file, transcript string) string {
 	if tool == "codex" {
-		return codexStopDispatch + codexCheckName("agent_hub_checker_stop") + "，fork_turns 为 none。用本次生成的名字，不用 followup_task 复用旧核查。派活说明写：" + codexCheckerPrompt("停下复核", file) + "。本命令没有派发。等该检查者最终交回。" + continueOrder + "中途不重跑复核：写节点、报阶段结论都不算做完。清单里标未做的事做成了，或者要结束这一轮时，再运行本命令复核。仅判为交付且结果核实后才结束委托和完成 Goal。正常回复用户，不以一行核对代替答复。"
+		return codexStopDispatch + codexCheckName("agent_hub_checker_stop") + "，fork_turns 为 none。用本次生成的名字，不用 followup_task 复用旧核查。派活说明写：" + codexCheckerPrompt("停下复核", file) + "。本命令没有派发。等该检查者最终交回。" + continueOrder + "中途不重跑复核：写节点、报阶段结论都不算做完。清单里标未做的事做成了，或者不是因为等子会话而要结束这一轮时，再运行本命令复核。仅判为交付且结果核实后才结束委托和完成 Goal。正常回复用户，不以一行核对代替答复。"
 	}
 	return "下一步必须派独立的 agent-hub:checker，派活说明写：停下复核，摘要文件 " + file + "。本命令没有派发。" + claudeWaitText(transcript) + "父代理按结论执行。" + continueOrder + "中途不重跑复核。最后正常回复用户，不以一行核对代替答复。"
 }

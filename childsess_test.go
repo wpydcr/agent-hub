@@ -940,6 +940,52 @@ func TestFollowUpIsNotRequest(t *testing.T) {
 	}
 }
 
+// 子会话在跑、兜底提醒开着，复核判"继续"只拦一次，主会话才能结束一轮，提醒才进得来（A20e6）。
+func TestStopWhileWatchingChildren(t *testing.T) {
+	csHome(t)
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	child := csRollout(t, csChild, true, csParent)
+	parent := csRollout(t, csParent, false, "")
+	csHook(t, "PostToolUse", csChild, child, dir)
+	writeFile(hookSeenFile(csChild, "PostToolUse"), []byte(jsonBody(hookSeen{Time: now()})))
+	timer := filepath.Join(os.Getenv("CODEX_HOME"), "automations", "a", "automation.toml")
+	os.MkdirAll(filepath.Dir(timer), 0o777)
+	on := []byte(fmt.Sprintf("kind = \"heartbeat\"\nprompt = %q\nstatus = \"ACTIVE\"\ntarget_thread_id = %q\n", timerMark+"核进度", csParent))
+	os.WriteFile(timer, on, 0o600)
+	turn := stopTurn{round: 5, acted: true, actedAt: 10, check: stopCheck{path: "/root/x", completed: true, verdict: "继续"}}
+	if got := stopReason("codex", csParent, parent, turn); !strings.Contains(got, stopWatchedText) || strings.Contains(got, "review --tool") {
+		t.Fatalf("第一次应叫它做完能做的就结束：%s", got)
+	}
+	turn.actedAt = 20 // 查过子会话，又停
+	if got := stopReason("codex", csParent, parent, turn); got != "" {
+		t.Errorf("只剩等子会话还拦：%s", got)
+	}
+	realNow := now
+	now = func() time.Time { return realNow().Add(2 * stopWaitMax) }
+	if got := stopReason("codex", csParent, parent, turn); !strings.Contains(got, stopActText) {
+		t.Errorf("子会话很久没活动，还当它在跑：%s", got)
+	}
+	now = realNow
+	os.Remove(filepath.Join(hubHome(), "sessions", csParent+".stop.json"))
+	stopReason("codex", csParent, parent, turn)
+	os.Remove(timer)
+	if got := stopReason("codex", csParent, parent, turn); !strings.Contains(got, stopActText) {
+		t.Errorf("没有兜底提醒也放行：%s", got)
+	}
+	os.WriteFile(timer, on, 0o600)
+	f, _ := os.OpenFile(child, os.O_APPEND|os.O_WRONLY, 0o600)
+	f.WriteString(`{"timestamp":"2026-12-12T12:09:59Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"做完了"}]}}` + "\n" +
+		`{"timestamp":"2026-12-12T12:10:00Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"做完了"}}` + "\n")
+	f.Close()
+	os.Remove(filepath.Join(hubHome(), "sessions", csParent+".stop.json"))
+	stopReason("codex", csParent, parent, turn)
+	turn.actedAt = 30
+	if got := stopReason("codex", csParent, parent, turn); !strings.Contains(got, stopActText) {
+		t.Errorf("子会话都停了，没要求交付前复核：%s", got)
+	}
+}
+
 func TestNestedCoordinatorHandoff(t *testing.T) {
 	csHome(t)
 	realPause := codexPause

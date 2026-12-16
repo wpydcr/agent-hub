@@ -951,7 +951,7 @@ func mainLink(id string) string {
 // 主会话的提示、中途复查和停下复核材料共用这一份，免得复核又叫它去核数据。
 const supervision = "岗位：监督和协调。委派后由子会话执行和核对，包括委托和 Goal 里的。不改、不重算其产物，不替它决策。疑点派独立检查者核。未委派的事自己做。接任来的分工照管，不问用户。\n" +
 	"子会话主动报进度。到点没报、跑偏、停工或反复无进展时，用 read_thread 核，让该路或接任者解决。\n" +
-	"运行中只转用户新话、计划和分工变化，或答它的提问，其他等交回。久跑的一路开独立会话并起名，用户才找得到，不用子代理。派活附上用户许可子会话发消息的原话，没有就问。\n"
+	"运行中只转用户新话、计划和分工变化，答它的提问。久跑的一路开独立会话并起名，用户才找得到，不用子代理。开会话和子会话发消息要用户许可：派活附原话，没有就问。\n"
 
 const coordinatorDuty = supervision + "先报各路目标、完成时间和汇报间隔。按时用白话报进度、偏差、补救，受阻的原因和恢复时间。\n"
 
@@ -1034,15 +1034,33 @@ func sessionTimers(sid string) (prompts []string) {
 	return prompts
 }
 
+// 取本程序钩子记录里的时间，不取 rollout 修改时间：Windows 上 Codex 一直开着 rollout 追加写，
+// 修改时间停在创建时（那台电脑 12-12：4 个在跑的子会话都显示两个多小时前）。
+func lastActive(sid string) (last time.Time) {
+	for _, e := range codexEvents {
+		if t := lastHook(sid, e.name); t.After(last) {
+			last = t
+		}
+	}
+	return last
+}
+
+// 没看到结束事件就算在跑：开始事件可能已被挤出尾部窗口。within 不为零时，这么久没活动的不算：中断的会话没有结束事件。
+func childrenRunning(sid string, within time.Duration) bool {
+	return slices.ContainsFunc(readChildren(sid), func(r childRecord) bool {
+		reply, visible := childReport(sid, r.Session)
+		return visible && reply.event == "" && (within == 0 || now().Sub(lastActive(r.Session)) < within)
+	})
+}
+
+func hasTimer(sid string) bool {
+	return slices.ContainsFunc(sessionTimers(sid), func(s string) bool { return strings.HasPrefix(s, timerMark) })
+}
+
 // 主会话的定时检查要有宿主的定时提醒，不能只靠上下文里一句话（A20e6）。建好以后这段话不再出现。
 // 主会话原来在同一轮里 sleep 等，又反复读子会话；同一轮不结束，或 Goal 让它一轮接一轮，提醒都送不进来。
-// 没看到结束事件就算在跑：开始事件可能已被挤出尾部窗口。
 func timerNotice(sid string, opened bool) string {
-	running := opened || slices.ContainsFunc(readChildren(sid), func(r childRecord) bool {
-		reply, visible := childReport(sid, r.Session)
-		return visible && reply.event == ""
-	})
-	ours := slices.ContainsFunc(sessionTimers(sid), func(s string) bool { return strings.HasPrefix(s, timerMark) })
+	running, ours := opened || childrenRunning(sid, 0), hasTimer(sid)
 	switch {
 	case running && !ours:
 		return "[agent-hub 定时兜底] 有归你协调的子会话在跑，本会话没有兜底的定时提醒。现在用 automation_update 建：kind 为 heartbeat，destination 为 thread，间隔按计划定。正文以“" + timerMark + "”开头，写：核子会话有没有跑偏目标、到点没报、停了没人接；全部结束就删掉本提醒。不在本轮里 sleep 等，只剩等子会话时 Goal 照原生规则标 blocked，否则提醒送不到。\n"
@@ -1317,14 +1335,7 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 				stopped = append(stopped, r.Session)
 			}
 		}
-		// 取本程序钩子记录里的时间，不取 rollout 修改时间：Windows 上 Codex 一直开着 rollout 追加写，
-		// 修改时间停在创建时（那台电脑 12-12：4 个在跑的子会话都显示两个多小时前）。
-		var last time.Time
-		for _, e := range codexEvents {
-			if t := lastHook(r.Session, e.name); t.After(last) {
-				last = t
-			}
-		}
+		last := lastActive(r.Session)
 		if reply.at.After(last) {
 			last = reply.at
 		}

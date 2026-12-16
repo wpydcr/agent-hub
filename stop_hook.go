@@ -38,6 +38,7 @@ const (
 	stopActedText = "复核派出以后你动过手。未做的都已做完，就现在运行下面的 review 命令复核；还有没做的，"
 	// 只剩"继续做"的理由（复核判继续、清单有未做）时不叫立刻复核：96c3 被拦 3 秒后没做事就重派了一次（A21b2c1e）
 	stopLaterText = "现在不要重派复核。" + continueOrder + "写节点、报阶段结论都不算做成。未做项处理完后，再在 %s 运行 `%s` 复核；确实做不下去，写明卡点和缺什么再结束。"
+	stopWatchedText = "先做完本会话能做的。只剩等子会话时，Goal 照原生规则标 blocked，结束本轮：兜底提醒会叫醒你，等的时候不用再复核。"
 	listTodo      = "停下复核的清单标了未做：" // 只有未做时用它开头；漏列、引错行、待用户判交付或阻塞是复核本身无效，要立刻重做
 	stopDoText    = "现在在 %s 运行 `%s`，按输出派停下复核（材料里有本轮记录和你的问句）。按复核结论做：自己能定的就接着做，复核判该问才问，并附上依据。最后照常给用户完整答复，不以一行核对代替。"
 )
@@ -153,7 +154,10 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	if t.ask && !s.Ask {
 		s.Ask, text, now = true, text+stopAskText, true
 	}
-	if t.acted && !pending && !s.Act && t.actedAt > s.Later {
+	// 子会话在跑、兜底提醒也开着：判"继续"只拦一次，不因查过进度又叫它复核。真实主会话被反复拦，
+	// 只好在同一轮里等，提醒就进不来（A20e6）。子会话都停了，照旧要复核，交付前的检查没有省。
+	watched := s.Continue && childrenRunning(sid, stopWaitMax) && hasTimer(sid)
+	if t.acted && !pending && !s.Act && t.actedAt > s.Later && !watched {
 		// 照"继续"的判词做事必然动手。并进来就一律叫它立刻重派，越照做越空转。
 		// 没做完就接着做，做完了才复核；之后又动了手，再停时照旧要求复核（A21b2c1f）。
 		if text != "" && !now && !t.ask {
@@ -175,6 +179,9 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	}
 	if pending && !t.check.completed && t.work == "" && restart == "" {
 		return "[agent-hub 停下复核] 已生成本次材料。按原派发指令启动 " + t.check.path + "。已经启动就等它交回。不要重复生成材料。"
+	}
+	if watched && !now {
+		return "[agent-hub 停下复核] " + text + stopWatchedText
 	}
 	if !now {
 		return "[agent-hub 停下复核] " + text + fmt.Sprintf(stopLaterText, shellName, command)
@@ -934,7 +941,7 @@ func stopHook(tool string, raw []byte, _ string, out io.Writer) error {
 			reason = stopReason(tool, input.SessionID, input.Transcript, claudeStopTurn(input.Transcript, input.SessionID, input.Last))
 		} else if t, child := codexStopTurn(input.Transcript, input.SessionID, input.Last); !child {
 			if input.Active {
-				t.ask = false
+				t.ask = t.ask && t.check.verdict == "继续" // 等子会话时只拦一次，续跑里改成问用户也要拦；同一份复核只拦一次提问
 				if t.check.path == "" {
 					t.acted = false
 				}

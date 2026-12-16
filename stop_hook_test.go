@@ -370,6 +370,13 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 			check(done, active, false)
 			check(result(name, "FINAL_ANSWER", "继续")+"\n", active, true)
 			check("", active, false)
+			for _, want := range []bool{true, false} { // 判了继续，续跑里改成问用户：拦一次
+				raw, _ := json.Marshal(map[string]any{"session_id": sid, "transcript_path": tr, "stop_hook_active": active, "last_assistant_message": "用甲还是乙？"})
+				var buf bytes.Buffer
+				if err := stopHook("codex", raw, "", &buf); err != nil || strings.Contains(buf.String(), stopAskText) != want {
+					t.Errorf("结尾提问应拦=%v：%s %v", want, buf.String(), err)
+				}
+			}
 			var fresh bytes.Buffer
 			if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &fresh); err != nil {
 				t.Fatal(err)
@@ -1201,6 +1208,20 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 			t.Errorf("复核中途来新输入，清单应为 %s：%v %s", tc.want, err, list)
 		}
 	}
+	// 反复未做时，材料列出历次复核叫做的事，最近 5 次；判交付的不算（A21b12d3）。
+	orders := codexCorrection + "\n"
+	for i := 1; i <= stuckAfter; i++ {
+		form := "继续\n动作：再查第 %d 处\n- 第 1 行：未做｜仍差 5 分"
+		if i == 4 { // 清单和依据写在动作前面
+			form = "继续\n清单：\n- 第 1 行：未做｜仍差 5 分\n依据：步骤 7\n动作：再查第 %d 处"
+		}
+		orders = round(orders, fmt.Sprintf(form, i))
+	}
+	orders = round(orders, "交付\n动作：收尾\n- 第 1 行：未做｜仍差 5 分")
+	os.WriteFile(tr, []byte(orders+later), 0600)
+	if body, _, _, _, err := reviewScan("codex", tr, sid); err != nil || !strings.Contains(body, "最近 5 次复核叫做的事，从旧到新：\n- 动作：再查第 4 处\n- 动作：再查第 5 处\n") || !strings.Contains(body, "- 动作：再查第 8 处\n"+stuckRule) {
+		t.Errorf("材料没列历次复核叫做的事：%v %.1500s", err, body)
+	}
 	// 误标过已做的行，后面的复核又标未做：最后一次标法为准，还要列（A21b12c）。
 	os.WriteFile(tr, []byte(round(round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜只查了最差一轮")+later, "继续\n- 第 1 行：未做｜其余几轮没查\n- 第 6 行：已做｜长测报告")+later), 0600)
 	if body, _, _, _, err := reviewScan("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、11 行") || !strings.Contains(body, "- 第 1 行上次标未做｜其余几轮没查\n") {
@@ -1313,7 +1334,7 @@ func TestStuckLedger(t *testing.T) {
 			}
 			recordMarks("继续\n- 第 5 行："+m, known, pending, gaps)
 		}
-		got := stuckText([]int{1, 5}, pending, gaps)
+		got := stuckText([]int{1, 5}, pending, gaps, nil)
 		if len(tc.want) == 0 {
 			if got != "" {
 				t.Errorf("%s：不该有这一节：%s", tc.name, got)
