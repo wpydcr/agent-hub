@@ -709,16 +709,16 @@ func TestClaudeHandback(t *testing.T) {
 			t.Errorf("每次派发或续跑分别提醒：%q", r)
 		}
 	}
-	// 父记录只报 waiting。下一轮要采用迟到的成功交回，不能提前采用下一轮的交回。
+	// 父记录只报 waiting。迟到的成功交回要采用，新输入来了以后才到的也算：它答的是派出时的清单（A21b12c）。新输入第 5 行仍要交代。
 	next := `{"type":"user","timestamp":"2026-12-15T10:02:00Z","message":{"content":"下一件事"}}` + "\n"
 	write(tr, launch+waiting+next)
 	for _, tc := range []struct{ log, want string }{
 		{strings.ReplaceAll(done, "10:00:", "10:01:"), "[5]"},
-		{strings.ReplaceAll(done, "10:00:", "10:03:"), "[1 5]"},
+		{strings.ReplaceAll(done, "10:00:", "10:03:"), "[5]"},
 		{done + strings.ReplaceAll(todo, "10:00:", "10:01:"), "[1 5]"},
 	} {
 		write(child, tc.log)
-		_, _, must, _, err := reviewScan("claude", tr, sid)
+		_, _, _, must, _, err := reviewScan("claude", tr, sid)
 		if err != nil || fmt.Sprint(must) != tc.want {
 			t.Errorf("迟到交回，清单应为 %s，得到 %v %v", tc.want, must, err)
 		}
@@ -1052,8 +1052,8 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 	}{
 		{"错误引用", later, "交付\n- 第 1 行：已被取代｜第 9999 行\n" + next, true},
 		{"纯转述", relay, "交付\n- 第 1 行：用户说不做｜第 6 行\n" + next, true},
-		{"整份清单漏列", later, "交付\n- 第 1 行：已做｜验收记录", true},
-		{"同份清单另一行无效", later, "交付\n- 第 1 行：已做｜验收记录\n- 第 6 行：已做｜", true},
+		{"漏列别的行，本行照销", later, "交付\n- 第 1 行：已做｜验收记录", false},
+		{"别的行无效，本行照销", later, "交付\n- 第 1 行：已做｜验收记录\n- 第 6 行：已做｜", false},
 		{"未知判词", later, "好\n- 第 1 行：已做｜验收记录\n" + next, true},
 		{"用户取代", strings.Replace(later, "先做长测", "取消上一项，只做长测", 1), "交付\n- 第 1 行：已被取代｜第 6 行\n" + next, false},
 		{"启动与完成线程不同", later, "交付\n- 第 1 行：已做｜验收记录\n" + next, true},
@@ -1076,6 +1076,37 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 		if err != nil || strings.Contains(string(body), "清单要逐条交代的输入\n\n第 1、6 行") != tc.keep {
 			t.Errorf("%s：下一份材料应保留第 1 行=%v，读取错误=%v", tc.name, tc.keep, err)
 		}
+		// 上次的未做理由写在清单里，复核者不用去翻下面的摘录（A21b12c）。
+		list, _, _ := strings.Cut(string(body), "交回时第一行仍写决定")
+		if strings.Contains(list, "- 第 1 行上次标未做｜") != tc.keep {
+			t.Errorf("%s：清单里应有第 1 行上次的未做理由=%v：%s", tc.name, tc.keep, list)
+		}
+	}
+	// 复核派出以后、判词到达以前来了新输入：标法照记，新输入照列（A21b12c）。
+	for _, tc := range []struct{ payload, want string }{
+		{"继续\n- 第 1 行：未做｜缺长测", "第 1、4 行"},
+		{"交付\n- 第 1 行：已做｜验收记录", "第 4 行"},
+	} {
+		lines := strings.SplitAfter(round(codexCorrection+"\n", tc.payload), "\n")
+		os.WriteFile(tr, []byte(strings.Join(lines[:3], "")+later+strings.Join(lines[3:], "")), 0600)
+		body, _, _, _, _, err := reviewScan("codex", tr, sid)
+		list, _, _ := strings.Cut(body, "交回时第一行仍写决定")
+		if err != nil || !strings.Contains(list, "输入\n\n"+tc.want) || strings.Contains(list, "第 1 行上次标未做｜缺长测") != strings.HasPrefix(tc.payload, "继续") {
+			t.Errorf("复核中途来新输入，清单应为 %s：%v %s", tc.want, err, list)
+		}
+	}
+	// 误标过已做的行，后面的复核又标未做：最后一次标法为准，还要列（A21b12c）。
+	os.WriteFile(tr, []byte(round(round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜只查了最差一轮")+later, "继续\n- 第 1 行：未做｜其余几轮没查\n- 第 6 行：已做｜长测报告")+later), 0600)
+	if body, _, _, _, _, err := reviewScan("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、11 行") || !strings.Contains(body, "- 第 1 行上次标未做｜其余几轮没查\n") {
+		t.Errorf("误标已做后又标未做的行应留在清单：%v %.400s", err, body)
+	}
+	// 用户连着说两句，第一句没等到复核，起点就移走了：第一句仍要列，交代过才离开（A21b12e）。转来的话不这样留。
+	for _, tc := range []struct{ input, want string }{{later, "第 6、7 行"}, {relay, "第 7 行"}} {
+		os.WriteFile(tr, []byte(round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜验收记录")+tc.input+later), 0600)
+		body, _, _, _, _, err := reviewScan("codex", tr, sid)
+		if err != nil || !strings.Contains(body, "输入\n\n"+tc.want) {
+			t.Errorf("没复核过的用户原话，清单应为 %s：%v %.300s", tc.want, err, body)
+		}
 	}
 	// 首条已交付。第 6 行只能靠有效历史清单保留，不能靠强列首条兜底。
 	done := round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜核对原生记录")
@@ -1089,6 +1120,46 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 	turn, _ = codexStopTurn(tr, sid, "done")
 	if !strings.Contains(turn.list, "漏了第 6 行") {
 		t.Fatalf("无效回信消掉首条以外的欠项：%q", turn.list)
+	}
+}
+
+// 同一行反复标未做，判词一直是继续：review 输出每满 stallEvery 次要求对准瓶颈、报告进展（A21b12d）。
+// 中间误标一次已做不清零；待用户不计。输出仍要认得出是本次复核。
+func TestReviewStall(t *testing.T) {
+	isolateReview(t)
+	sid := codexParentID
+	tr := codexTranscript(t, codexCorrection)
+	log, undone := codexCorrection+"\n", 0
+	for i := 0; undone <= 2*stallEvery; i++ {
+		os.WriteFile(tr, []byte(log), 0600)
+		var out bytes.Buffer
+		if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+			t.Fatal(err)
+		}
+		mark := "未做｜没达标"
+		switch i {
+		case 3:
+			mark = "已做｜只查了最差一轮"
+		case 5:
+			mark = "待用户｜缺授权"
+		}
+		want := undone > 0 && undone%stallEvery == 0
+		if got := strings.Contains(out.String(), "第 1 行已累计标了"); got != want {
+			t.Fatalf("已标 %d 次未做，提醒应为 %v：%s", undone, want, &out)
+		}
+		name := "/root/" + reviewTask(t, out.String())
+		event := func(item map[string]any) string {
+			b, _ := json.Marshal(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}})
+			return string(b) + "\n"
+		}
+		msg := "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n继续\n- 第 1 行：" + mark
+		b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": name, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
+		log += event(map[string]any{"type": "CommandExecution", "exit_code": 0, "aggregated_output": out.String()}) +
+			event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "started", "agent_thread_id": "t" + name}) +
+			event(map[string]any{"type": "SubAgentActivity", "agent_path": name, "kind": "completed", "agent_thread_id": "t" + name}) + string(b) + "\n"
+		if strings.HasPrefix(mark, "未做") {
+			undone++
+		}
 	}
 }
 

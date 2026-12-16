@@ -561,7 +561,7 @@ func TestWrappedCodexReview(t *testing.T) {
 	if err := os.WriteFile(tr, []byte(rows), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, must, _, err := reviewScan("codex", tr, sid)
+	_, _, _, must, _, err := reviewScan("codex", tr, sid)
 	if err != nil || len(must) != 1 || must[0] == 1 {
 		t.Fatalf("重复追问已完成项 %v %v", must, err)
 	}

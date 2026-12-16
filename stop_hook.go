@@ -535,7 +535,7 @@ func codexStopTurn(transcript, sid, last string) (stopTurn, bool) {
 	t.ask = strings.ContainsAny(lastPara(last), "？?")
 	check := t.check
 	if check.path != "" && check.completed && check.reason() == "" {
-		if _, _, must, all, err := reviewScan("codex", transcript, sid); err == nil {
+		if _, _, _, must, all, err := reviewScan("codex", transcript, sid); err == nil {
 			t.list = listGap(check.reply, must, all)
 		} else {
 			t.list = "无法核对本轮输入，请重新复核。" + err.Error()
@@ -704,7 +704,7 @@ func claudeList(transcript, sid, id, status, reply string) string {
 	default:
 		return "停下复核 " + id + " 没有交回有效决定，请重派检查者。"
 	}
-	_, _, must, all, err := reviewScan("claude", transcript, sid)
+	_, _, _, must, all, err := reviewScan("claude", transcript, sid)
 	if err != nil {
 		return "无法核对停下复核清单：" + err.Error() + "。"
 	}
@@ -733,7 +733,7 @@ func (c claudeReview) reply(transcript, until string) string {
 	return reply
 }
 
-func (c *claudeReview) receive(e record, transcript, sid string) string {
+func (c *claudeReview) receive(e record, transcript, sid string) (reply string, reviewed bool) {
 	if e.Type == "assistant" && bytes.Contains(e.Message.Content, []byte("review --tool")) {
 		var parts []struct {
 			Type, Name string
@@ -744,7 +744,7 @@ func (c *claudeReview) receive(e record, transcript, sid string) string {
 			if p.Type == "tool_use" && claudeActs[p.Name] && isReview(p.Input.Command, sid) {
 				reply := c.reply(transcript, e.Timestamp)
 				*c = claudeReview{tasks: claudeTasks{}}
-				return reply
+				return reply, true
 			}
 		}
 	}
@@ -753,18 +753,20 @@ func (c *claudeReview) receive(e record, transcript, sid string) string {
 		if review {
 			reply := c.reply(transcript, e.Timestamp)
 			c.agent = id
-			return reply
+			return reply, false
 		}
 	}
-	return ""
+	return "", false
 }
 
-// 最早的委托在被有效清单交代前始终保留（A21b12a）。
-func reviewInputs(inputs []int, start int, pending map[int]bool) []int {
+// 最早的委托和用户本人说的每一句，在被清单交代过以前始终保留（A21b12a、A21b12e）。
+// 只列本轮的不够：用户连着发话，起点一直后移，前面几句从没被复核过。
+// 只从 ledger 以后算：旧会话里清单出现以前的话全列，本机会一次多出 80 到 180 行，其中多是早已交付的。
+func reviewInputs(inputs []int, start, ledger int, all map[int]bool, pending map[int]string) []int {
 	var must []int
 	for i, n := range inputs {
-		open, listed := pending[n]
-		if n >= start || open || i == 0 && !listed {
+		last, listed := pending[n]
+		if n >= start || last != "" || (i == 0 || all[n] && ledger > 0 && n > ledger) && !listed {
 			must = append(must, n)
 		}
 	}
@@ -776,22 +778,70 @@ var (
 	lineRE = regexp.MustCompile(`^第\s*(\d+)\s*行`)
 )
 
-func listGap(reply string, must []int, all map[int]bool) string {
-	return checkList(reply, must, all, nil)
+// 一行标法哪里不合格。未做、待用户不在这里判。
+func markGap(m []string, all map[int]bool) string {
+	n, _ := strconv.Atoi(m[1])
+	evidence := strings.TrimSpace(m[3])
+	switch m[2] {
+	case "已做":
+		if evidence == "" {
+			return "第 " + m[1] + " 行已做但缺证据"
+		}
+	case "用户说不做", "已被取代":
+		ref, later := lineRE.FindStringSubmatch(evidence), 0
+		if ref != nil {
+			later, _ = strconv.Atoi(ref[1])
+		}
+		if later <= n || !all[later] {
+			return "第 " + m[1] + " 行标" + m[2] + "，须引这条要求之后用户本人的输入行"
+		}
+	}
+	return ""
 }
 
-// Stop 和历史清单共用校验。只有整份清单有效才能销项。明确标出的未做和待用户仍需保留。
-func checkList(reply string, must []int, all, pending map[int]bool) string {
+func listVerdict(reply string) string {
 	verdict, _, _ := strings.Cut(strings.TrimSpace(reply), "\n")
-	verdict = strings.Trim(verdict, " *#\r")
+	switch verdict = strings.Trim(verdict, " *#\r"); verdict {
+	case "交付", "提问", "阻塞", "继续":
+		return verdict
+	}
+	return ""
+}
+
+// 历史按行记，最后一次有效标法为准（A21b12c）。放行才要求整份清单有效（listGap）。
+// 按整份记时，旧清单少列一行，之后每次的已做都不算；只认当时该列的行时，误标过已做的行再也改不回未做。
+// known 是当时已有的输入行，pending 的空值表示交代过、已销。
+// undone 累计标了几次未做，标过已做也不清零：误标一次已做就从头数，打转的行永远数不满。
+func recordMarks(reply string, known map[int]bool, pending map[int]string, undone map[int]int) {
+	marks := map[int]string{}
+	for _, m := range listRE.FindAllStringSubmatch(reply, -1) {
+		n, _ := strconv.Atoi(m[1])
+		if _, ok := known[n]; !ok {
+			continue
+		}
+		if m[2] == "未做" || m[2] == "待用户" {
+			marks[n] = m[2] + "｜" + strings.TrimSpace(m[3])
+		} else if listVerdict(reply) != "" && markGap(m, known) == "" {
+			marks[n] += "" // 同一份里列两次时，保留未做或待用户
+		}
+	}
+	for n, mark := range marks {
+		pending[n] = mark
+		if strings.HasPrefix(mark, "未做") {
+			undone[n]++
+		}
+	}
+}
+
+// 放行校验：整份清单都要有效。
+func listGap(reply string, must []int, all map[int]bool) string {
+	verdict := listVerdict(reply)
 	got, want := map[int]bool{}, map[int]bool{}
 	for _, n := range must {
 		want[n] = true
 	}
 	var gaps []string
-	switch verdict {
-	case "交付", "提问", "阻塞", "继续":
-	default:
+	if verdict == "" {
 		gaps = append(gaps, "未给出有效决定")
 	}
 	todo := 0
@@ -800,48 +850,27 @@ func checkList(reply string, must []int, all, pending map[int]bool) string {
 		if !want[n] {
 			continue
 		}
-		if _, seen := got[n]; seen {
+		if got[n] {
 			gaps = append(gaps, "重复列出第 "+m[1]+" 行")
 		}
-		got[n] = got[n] || m[2] == "未做" || m[2] == "待用户"
-		evidence := strings.TrimSpace(m[3])
-		switch m[2] {
-		case "已做":
-			if evidence == "" {
-				gaps = append(gaps, "第 "+m[1]+" 行已做但缺证据")
-			}
-		case "未做":
+		got[n] = true
+		switch gap := markGap(m, all); {
+		case gap != "":
+			gaps = append(gaps, gap)
+		case m[2] == "未做":
 			gaps, todo = append(gaps, "第 "+m[1]+" 行未做"), todo+1
-		case "待用户":
-			if verdict == "交付" || verdict == "阻塞" {
-				gaps = append(gaps, "第 "+m[1]+" 行待用户，判词却是"+verdict+"，应写提问并向用户问清")
-			}
-		case "用户说不做", "已被取代":
-			ref, later := lineRE.FindStringSubmatch(evidence), 0
-			if ref != nil {
-				later, _ = strconv.Atoi(ref[1])
-			}
-			if later <= n || !all[later] {
-				gaps = append(gaps, "第 "+m[1]+" 行标"+m[2]+"，须引这条要求之后用户本人的输入行")
-			}
+		case m[2] == "待用户" && (verdict == "交付" || verdict == "阻塞"):
+			gaps = append(gaps, "第 "+m[1]+" 行待用户，判词却是"+verdict+"，应写提问并向用户问清")
 		}
 	}
 	var missing []string
 	for _, n := range must {
-		if _, ok := got[n]; !ok {
+		if !got[n] {
 			missing = append(missing, strconv.Itoa(n))
 		}
 	}
 	if len(missing) > 0 {
 		gaps = append(gaps, "清单漏了第 "+strings.Join(missing, "、")+" 行")
-	}
-	if pending != nil {
-		valid := len(gaps) == 0 || verdict == "继续" && todo == len(gaps)
-		for n, open := range got {
-			if valid || open {
-				pending[n] = open
-			}
-		}
 	}
 	if len(gaps) == 0 {
 		return ""
