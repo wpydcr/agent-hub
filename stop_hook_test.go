@@ -1195,7 +1195,7 @@ func TestReviewStall(t *testing.T) {
 	isolateReview(t)
 	sid := codexParentID
 	tr := codexTranscript(t, codexCorrection)
-	log, undone := codexCorrection+"\n", 0
+	log, undone, lastMark := codexCorrection+"\n", 0, ""
 	for i := 0; undone <= 2*stallEvery; i++ {
 		os.WriteFile(tr, []byte(log), 0600)
 		var out bytes.Buffer
@@ -1208,10 +1208,21 @@ func TestReviewStall(t *testing.T) {
 			mark = "已做｜只查了最差一轮"
 		case 5:
 			mark = "待用户｜缺授权"
+		case stallEvery + 4:
+			mark = "做不到｜差 5 毫秒，三种办法都量过"
+		case stallEvery + 6:
+			mark = "已做｜只查了最差一轮"
 		}
 		want := undone > 0 && undone%stallEvery == 0
 		if got := strings.Contains(out.String(), "第 1 行已累计标了"); got != want {
 			t.Fatalf("已标 %d 次未做，提醒应为 %v：%s", undone, want, &out)
+		}
+		// 复核材料每次都带，只看上次标未做、累计满次数的行。
+		body, err := os.ReadFile(filepath.Join(hubHome(), "sessions", sid+".review.md"))
+		list, _, _ := strings.Cut(string(body), "交回时第一行仍写决定")
+		want = undone >= stallEvery && lastMark == "未做｜没达标"
+		if got := strings.Contains(list, fmt.Sprintf("- 第 1 行上次标未做｜没达标（累计 %d 次）\n", undone)) && strings.Contains(list, "标了累计次数的行，先看整体"); err != nil || got != want || !want && strings.Contains(list, "标了累计次数的行") {
+			t.Fatalf("已标 %d 次未做、上次标 %s，材料应要求先看整体=%v：%v %s", undone, lastMark, want, err, list)
 		}
 		name := "/root/" + reviewTask(t, out.String())
 		event := func(item map[string]any) string {
@@ -1226,6 +1237,7 @@ func TestReviewStall(t *testing.T) {
 		if strings.HasPrefix(mark, "未做") {
 			undone++
 		}
+		lastMark = mark
 	}
 }
 
