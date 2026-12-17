@@ -269,6 +269,15 @@ func TestCodexReflectionSkipsIdleGaps(t *testing.T) {
 	if check(csParent, 61) {
 		t.Fatal("子会话都停了，主会话刚醒来就要求中途复查")
 	}
+	// 中间层停着，下一层仍在跑。主会话仍要按时复查。
+	csRollout(t, csChild2, true, csChild)
+	if err := os.WriteFile(childrenFile(csChild), []byte(`[{"session":"`+csChild2+`"}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, csParent+".reflect"), []byte(ts(0)), 0600)
+	if !check(csParent, 61) {
+		t.Error("间接下级在跑，漏掉到期复查")
+	}
 }
 
 // 父会话只收到 started。用子会话本轮的终态或最后进展判断能否再派。

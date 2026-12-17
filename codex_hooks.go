@@ -1130,7 +1130,7 @@ func coordinatorRole(sid, id string, opened bool) string {
 
 const timerMark = "[子会话兜底]" // 提醒正文的开头，认出它是为原来的要求服务，不当新委托
 
-// 指向本会话、生效的宿主定时提醒的正文。宿主把它记在 automations/<id>/automation.toml，顶层键一行一个。
+// 指向本会话、生效的兜底提醒正文。宿主把它记在 automations/<id>/automation.toml，顶层键一行一个。
 func sessionTimers(sid string) (prompts []string) {
 	files, _ := filepath.Glob(filepath.Join(codexHome(), "automations", "*", "automation.toml"))
 	for _, f := range files {
@@ -1141,7 +1141,7 @@ func sessionTimers(sid string) (prompts []string) {
 				keys[k], _ = strconv.Unquote(strings.TrimSpace(v))
 			}
 		}
-		if keys["kind"] == "heartbeat" && keys["status"] == "ACTIVE" && keys["target_thread_id"] == sid {
+		if keys["kind"] == "heartbeat" && keys["status"] == "ACTIVE" && keys["target_thread_id"] == sid && strings.HasPrefix(keys["prompt"], timerMark) {
 			prompts = append(prompts, keys["prompt"])
 		}
 	}
@@ -1160,27 +1160,43 @@ func lastActive(sid string) (last time.Time) {
 }
 
 // 没看到结束事件就算在跑：开始事件可能已被挤出尾部窗口。within 不为零时，这么久没活动的不算：中断的会话没有结束事件。
+// 直属协调者可能先停下来等它派出的会话。复查、兜底和 Stop 必须看到同一批下级。
 func childrenRunning(sid string, within time.Duration) bool {
-	return slices.ContainsFunc(readChildren(sid), func(r childRecord) bool {
-		reply, visible := childReport(sid, r.Session)
-		return visible && reply.event == "" && (within == 0 || now().Sub(lastActive(r.Session)) < within)
-	})
+	for id := range reportingThreads(sid) {
+		if within != 0 && now().Sub(lastActive(id)) >= within {
+			continue
+		}
+		if reply, visible := childReport(sid, id); visible && reply.event == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func hasTimer(sid string) bool {
-	return slices.ContainsFunc(sessionTimers(sid), func(s string) bool { return strings.HasPrefix(s, timerMark) })
+	return len(sessionTimers(sid)) != 0
 }
 
-// 主会话的定时检查要有宿主的定时提醒，不能只靠上下文里一句话（A20e6）。建好以后这段话不再出现。
-// 主会话原来在同一轮里 sleep 等，又反复读子会话；同一轮不结束，或 Goal 让它一轮接一轮，提醒都送不进来。
 func timerNotice(sid string, opened bool) string {
-	running, ours := opened || childrenRunning(sid, 0), hasTimer(sid)
-	switch {
-	case running && !ours:
-		return "[agent-hub 定时兜底] 有子会话在跑，还没建兜底提醒。用 automation_update 建：kind heartbeat，destination thread，间隔按计划定。正文以“" + timerMark + "”开头，写：核子会话有没有跑偏目标、到点没报、停了没人接；全做成或用户叫停才删本提醒。不在本轮里 sleep 等，只剩等子会话时 Goal 照原生规则标 blocked，否则提醒送不到。\n"
-	// 刚派出、还没登记的不算停了。原来写"都结束了就删"，主会话把都停了当成结束：一天两次各路受阻、没做成就删了，条件恢复后没有会话会醒（A20e3a）。
-	case !running && ours && (len(readChildren(sid)) > 0 || successorOf(sid) != ""):
-		return "[agent-hub 定时兜底] 子会话都停了，“" + timerMark + "”还开着。没做成的派人接，全做成、已交接或用户叫停才删它。\n"
+	return timerAction(sid, opened, false)
+}
+
+const timerEnd = "全做成、整项已接手或用户叫停才删"
+
+// 旧正文已存进宿主。只在调工具时提示原会话修改旧条件，不为升级拦停。
+func timerAction(sid string, opened, migrate bool) string {
+	timers := sessionTimers(sid)
+	if migrate && slices.ContainsFunc(timers, func(p string) bool {
+		return strings.Contains(p, "；全部结束就删掉本提醒。")
+	}) && successorOf(sid) == "" {
+		return "[agent-hub 定时兜底] automation_update 只改" + timerMark + "删除条件：" + timerEnd + "。\n"
+	}
+	if opened || childrenRunning(sid, 0) {
+		if len(timers) == 0 {
+			return "[agent-hub 定时兜底] automation_update 建 kind heartbeat，destination thread，按计划定时：“" + timerMark + "查跑偏、迟报、停工无人接；" + timerEnd + "。”仅等下级时勿 sleep，Goal 按原生规则标 blocked 才能唤醒。\n"
+		}
+	} else if len(timers) > 0 && (len(readChildren(sid)) > 0 || successorOf(sid) != "") {
+		return "[agent-hub 定时兜底] 下级全停，" + timerMark + "未关。未完派人接，" + timerEnd + "它。\n"
 	}
 	return ""
 }
@@ -1192,7 +1208,7 @@ func timerOnce(sid, event string) string {
 		return ""
 	}
 	file := filepath.Join(hubHome(), "sessions", sid+".timer-"+event)
-	text := timerNotice(sid, false)
+	text := timerAction(sid, false, event == "PostToolUse")
 	if old, _ := os.ReadFile(file); text == string(old) {
 		return ""
 	}
@@ -1541,7 +1557,7 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 		return ""
 	}
 	if len(stopped) > 0 { // 复查和停下复核只读清单，不给这个动作；早就停下的不重发。
-		fmt.Fprintf(&b, "刚停下的子会话：%s。用 read_thread 核用户是否叫停、是否有人接手，读它的停下复核判词；没判词或对不上用户原话的，派独立检查者核。没做成、没人接、用户也没叫停的，派人接着做，核实已接手；等外部恢复的，叫它留好接续脚本或提醒。待用户只用于缺用户独有的事实、材料或确认。\n", strings.Join(stopped, "、"))
+		fmt.Fprintf(&b, "刚停下的子会话：%s。用 read_thread 查叫停、接手和停下判词。缺判词或违背原话，派独立复核。未完、无人接且用户没叫停，派人接着做，核实已接手；等外部恢复的，叫它留好接续脚本或提醒。仅缺用户独有的事实、材料或确认才等用户。\n", strings.Join(stopped, "、"))
 	}
 	b.WriteString(tell)
 	if mode == feedbackChanges && len(previous) > 0 {
@@ -1920,7 +1936,7 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		update := coordinationUpdate(input.SessionID, parent, opened)
 		if !opened {
 			if n := timerOnce(input.SessionID, event); strings.Contains(n, "automation_update") && !strings.Contains(update, n) {
-				update += n // 只送要建的；该删的等结束一轮再说。第一次送岗位时已带着
+				update += n // 只送要建或改的；该删的等结束一轮再说。第一次送岗位时已带着
 			}
 		}
 		return context(restartNotice(input.SessionID) + cannotNotice(input.SessionID) + sent + update + s)
@@ -1977,8 +1993,7 @@ func codexReflection(root, sid, transcript string) string {
 	}
 	// exec 长等时内部调用仍触发钩子，模型不采样，注入会叠起来，返回后一次派多个复查（那台电脑 12-13，A21a5d）。
 	// 间隔从模型看到上一条注入时起算；还没看到时只刷新摘要，不再注入。
-	// 有子会话在跑的主会话照挂钟算：它停着时子会话还在干活。都停了只剩兜底提醒叫醒它，照干活时间算，否则每半小时派一次复查。
-	// ponytail: 只看直属。直属停了、间接下级还在跑时也照干活时间算；真实出现再沿 reportingThreads 查
+	// 有下级在跑的主会话照挂钟算：它停着时子会话还在干活。都停了只剩兜底提醒叫醒它，照干活时间算，否则每半小时派一次复查。
 	seen, pending, checking := codexReflectSeen(transcript, !childrenRunning(sid, 0))
 	if now().Sub(seen) < reflectEvery {
 		writeFile(filepath.Join(hubHome(), "sessions", sid+".reflect"), []byte(seen.Format(time.RFC3339)))

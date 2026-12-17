@@ -808,6 +808,55 @@ func TestGroupSaidDuringHandoff(t *testing.T) {
 	}
 }
 
+// A parent waiting for a delegated task can finish its own turn before the worker.
+func TestNestedTimer(t *testing.T) {
+	csHome(t)
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	mid := csRollout(t, csChild, true, csParent)
+	leaf := csRollout(t, csChild2, true, csChild)
+	csHook(t, "PostToolUse", csChild, mid, dir)
+	raw := jsonBody(map[string]string{"cwd": dir, "session_id": csChild2, "transcript_path": leaf})
+	if err := codexHookSeen("PostToolUse", strings.NewReader(raw), dir, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	appendEvent := func(path, event string) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := fmt.Fprintln(f, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendEvent(leaf, `{"type":"event_msg","payload":{"type":"task_started"}}`)
+	appendEvent(mid, `{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"等待网页更新"}]}}`)
+	appendEvent(mid, `{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"等待网页更新"}}`)
+	if !childrenRunning(csParent, stopWaitMax) {
+		t.Error("等待中的主会话看不到仍在执行的下级")
+	}
+	if got := timerNotice(csParent, false); !strings.Contains(got, "automation_update") {
+		t.Errorf("中间层已停，下级还在执行，漏建提醒：%s", got)
+	}
+	timer := filepath.Join(os.Getenv("CODEX_HOME"), "automations", "a", "automation.toml")
+	os.MkdirAll(filepath.Dir(timer), 0700)
+	if err := os.WriteFile(timer, []byte(fmt.Sprintf("kind = \"heartbeat\"\nstatus = \"ACTIVE\"\nprompt = %q\ntarget_thread_id = %q\n", timerMark+"检查", csParent)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := timerOnce(csParent, "Stop"); got != "" {
+		t.Errorf("下级还在执行却提示全停：%s", got)
+	}
+	appendEvent(leaf, `{"type":"event_msg","payload":{"type":"turn_aborted"}}`)
+	if got := timerOnce(csParent, "Stop"); !strings.Contains(got, "用户叫停") {
+		t.Errorf("最后一个下级中断后漏报：%s", got)
+	}
+	if got := timerOnce(csParent, "Stop"); got != "" {
+		t.Errorf("同一次中断重复拦：%s", got)
+	}
+}
+
 // A20e6：有子会话在跑、又没有宿主的定时提醒时，要主会话建一个；建好以后不再出现。子会话都停了还开着，提一次。
 func TestTimerNotice(t *testing.T) {
 	csHome(t)
@@ -861,7 +910,7 @@ func TestTimerNotice(t *testing.T) {
 		t.Errorf("每次调工具都送：%s", got)
 	}
 	// 正文存进宿主后每次醒来都读它。写成"结束就删"，各路受阻、没做成也会被删（A20e3a）。
-	if got := csHook(t, "UserPromptSubmit", csParent, parent, dir); !strings.Contains(got, "automation_update") || !strings.Contains(got, "全做成或用户叫停才删本提醒") {
+	if got := csHook(t, "UserPromptSubmit", csParent, parent, dir); !strings.Contains(got, "automation_update") || !strings.Contains(got, "全做成、整项已接手或用户叫停才删") {
 		t.Errorf("没提醒建定时，或删除条件不对：%s", got)
 	}
 	for _, bad := range [][4]string{{"cron", "ACTIVE", csParent}, {"heartbeat", "PAUSED", csParent}, {"heartbeat", "ACTIVE", csChild2}, {"heartbeat", "ACTIVE", csParent, "每天核对订单"}} {
@@ -881,17 +930,34 @@ func TestTimerNotice(t *testing.T) {
 	if got := csHook(t, "UserPromptSubmit", csParent, parent, dir); strings.Contains(got, "定时兜底") {
 		t.Errorf("建好了还提醒：%s", got)
 	}
+	// 旧提醒仍在投递。不能重建、改用户提醒或每次调工具都要求更新。
+	const oldRule = "全部结束就删掉本提醒。"
+	toml("heartbeat", "ACTIVE", csParent, "整理报告，"+oldRule)
+	if got := timerNotice(csParent, false); strings.Contains(got, "只改") || !strings.Contains(got, "automation_update") {
+		t.Errorf("把普通任务当成兜底：%s", got)
+	}
+	toml("heartbeat", "ACTIVE", csParent, timerMark+" 核子会话有没有跑偏目标、到点没报、停了没人接；"+oldRule+"保留报告要求。")
+	if got := csHook(t, "PostToolUse", csParent, parent, dir); !strings.Contains(got, "automation_update") || !strings.Contains(got, "只改") || !strings.Contains(got, "全做成") || !strings.Contains(got, "用户叫停") {
+		t.Errorf("旧提醒仍按停工删除，未要求只更新删除条件：%s", got)
+	}
+	if got := csHook(t, "PostToolUse", csParent, parent, dir); strings.Contains(got, "automation_update") {
+		t.Errorf("旧提醒重复通知：%s", got)
+	}
+	toml("heartbeat", "ACTIVE", csParent, timerMark+"核进度")
+	if got := csHook(t, "PostToolUse", csParent, parent, dir); strings.Contains(got, "automation_update") {
+		t.Errorf("正常提醒仍要改：%s", got)
+	}
 	timerOnce(csParent, "Stop")
 	emit(`{"timestamp":"2026-12-12T12:09:59Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"做完了"}]}}`)
 	emit(`{"timestamp":"2026-12-12T12:10:00Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"做完了"}}`)
-	if got := timerOnce(csParent, "Stop"); !strings.Contains(got, "全做成、已交接或用户叫停才删它") {
+	if got := timerOnce(csParent, "Stop"); !strings.Contains(got, "全做成、整项已接手或用户叫停才删它") {
 		t.Errorf("子会话都停了，没提醒删定时：%s", got)
 	}
 	// 子会话交接走以后，旧主会话自己的提醒也要删。
 	os.Remove(childrenFile(csParent))
 	writeFile(successorFile(csParent), []byte(csLate))
 	writeFile(filepath.Join(hubHome(), "sessions", csParent+".timer-Stop"), nil)
-	if got := timerOnce(csParent, "Stop"); !strings.Contains(got, "全做成、已交接或用户叫停才删它") {
+	if got := timerOnce(csParent, "Stop"); !strings.Contains(got, "全做成、整项已接手或用户叫停才删它") {
 		t.Errorf("子会话转走后没提醒删定时：%s", got)
 	}
 	toml("heartbeat", "ACTIVE", csParent, "每周账目")
