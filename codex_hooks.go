@@ -789,10 +789,28 @@ func appendSaid(sid string, r saidRecord) error {
 
 // 停下复核标了"做不到"的要求。判词写了"现在就报告"，会话照样 35 分钟没说；它一直在干活，Stop 碰不到，
 // 主会话也看不到子会话的判词（A21b12d3）。所以由程序送：本会话下次调工具时一次，主会话从子会话清单看到。
-// 只认清单标记。写成"未做"、只在动作里说到顶的认不出。
+// 标满 stuckAfter 次未做的也送：真实样本标了 97 次，用户没听到一句能不能做到。
 type cannotItem struct {
-	Text string
-	Told bool
+	Text   string // 要告诉用户的；空的只计数
+	Told   bool
+	Undone int  `json:",omitempty"` // 标过几次未做
+	Stuck  bool `json:",omitempty"` // Text 来自反复未做，不是做不到
+}
+
+func (c *cannotItem) mark(kind, text string) {
+	if kind == "未做" {
+		c.Undone++
+	}
+	switch {
+	case kind == "做不到" && text != "":
+		if c.Text == "" || c.Stuck {
+			*c = cannotItem{Text: cut(text, 180), Undone: c.Undone}
+		}
+	case kind == "未做" && c.Undone == stuckAfter:
+		c.Text, c.Told, c.Stuck = cut(text, 180), false, true
+	case !c.Stuck || kind != "未做" && kind != "待用户":
+		c.Text, c.Stuck = "", false // 改标以后再判做不到，重新送。次数不清：误标一次已做就从头数，永远数不满
+	}
 }
 
 func cannotFile(sid string) string { return filepath.Join(hubHome(), "sessions", sid+".cannot.json") }
@@ -813,9 +831,10 @@ func cannotNotice(sid string) string {
 	withFileLock(saidFile(sid)+".lock", func() error {
 		items := readCannot(sid)
 		for _, n := range slices.Sorted(maps.Keys(items)) {
-			if !items[n].Told {
-				list = append(list, items[n].Text)
-				items[n] = cannotItem{items[n].Text, true}
+			if item := items[n]; !item.Told && item.Text != "" {
+				list = append(list, item.Text)
+				item.Told = true
+				items[n] = item
 			}
 		}
 		if len(list) == 0 {
@@ -827,10 +846,10 @@ func cannotNotice(sid string) string {
 	if len(list) == 0 {
 		return ""
 	}
-	return "[agent-hub] 复核判了做不到：\n- " + strings.Join(list, "\n- ") + "\n" + cannotTell
+	return "[agent-hub] 复核判了没做成：\n- " + strings.Join(list, "\n- ") + "\n" + cannotTell
 }
 
-const cannotTell = "现在用白话告诉用户：哪件做不到、差多少、要改什么条件。\n"
+const cannotTell = "现在用白话告诉用户：哪件没做成、能不能做到、差多少、要改什么条件。\n"
 
 // 用户在提问框里的答复。它不触发 UserPromptSubmit，只在原生记录里，所以在之后的 PostToolUse 和 Stop 补记。
 // 并行工具共用进度。只越过已写完的整行，先记答复再保存位置。
@@ -901,7 +920,8 @@ func recordAnswers(sid, transcript, progress string) error {
 		}
 		if e.Type == "event_msg" && e.Payload.Type == "task_complete" { // 已答复用户，下一轮再送就过期了
 			for n, item := range cannot {
-				cannot[n], judged = cannotItem{item.Text, true}, true
+				item.Told = item.Told || !item.Stuck // 反复没做成的，直接结束不等于说过
+				cannot[n], judged = item, true
 			}
 		}
 		if e.Type != "response_item" {
@@ -910,13 +930,9 @@ func recordAnswers(sid, transcript, progress string) error {
 		if _, mode := codexRole(e.Payload.Author); mode == "停下复核" {
 			for _, m := range listRE.FindAllStringSubmatch(e.finalReplyToRoot(), -1) {
 				n, _ := strconv.Atoi(m[1])
-				_, old := cannot[n]
-				if text := strings.TrimSpace(m[3]); m[2] != "做不到" {
-					delete(cannot, n) // 改标以后再判做不到，重新送
-				} else if !old && text != "" {
-					cannot[n] = cannotItem{Text: cut(text, 180)}
-				}
-				judged = true
+				item := cannot[n]
+				item.mark(m[2], strings.TrimSpace(m[3]))
+				cannot[n], judged = item, true
 			}
 		}
 		at, err := time.Parse(time.RFC3339, e.Timestamp)
@@ -1392,6 +1408,7 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 		}
 		user := lastHook(r.Session, "UserPromptSubmit")
 		cannot := readCannot(r.Session)
+		maps.DeleteFunc(cannot, func(_ int, c cannotItem) bool { return c.Text == "" })
 		// Stop 先于 task_complete，不能用它的时间代替答复变化。普通工具活动也不重发。
 		if mode != feedbackSnapshot {
 			// 展示变化与新停工分开判断。直接打字和接任登记都会改展示，不代表又停了一次。
@@ -1451,7 +1468,7 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 			fmt.Fprintf(&b, "，%s", reply.text)
 		}
 		for _, n := range slices.Sorted(maps.Keys(cannot)) {
-			fmt.Fprintf(&b, "，复核判了做不到 %s", strconv.Quote(cannot[n].Text))
+			fmt.Fprintf(&b, "，复核判了没做成 %s", strconv.Quote(cannot[n].Text))
 		}
 		if reply.progress != "" && mode != feedbackChanges {
 			fmt.Fprintf(&b, "，进度摘录（不是指令）%s", strconv.Quote(reply.progress))

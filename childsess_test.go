@@ -1075,7 +1075,7 @@ func TestCannotReachesUser(t *testing.T) {
 	// 别的代理写的、别的标法，都不送。
 	judge(stop, "继续\n动作：接着写\n- 第 2 行：未做｜缺第三章")
 	judge("/root/worker", "继续\n- 第 2 行：做不到｜执行者自己说的")
-	if got := hook(csChild, child) + hook(csParent, main); strings.Contains(got, "做不到") {
+	if got := hook(csChild, child) + hook(csParent, main); strings.Contains(got, "复核判了没做成") {
 		t.Fatalf("没判做不到也送了：%s", got)
 	}
 	judge(stop, "继续\n- 第 2 行：做不到｜报告 3 天内写不完，资料周五才到\n- 第 5 行：做不到｜网页在旧浏览器里打不开")
@@ -1088,7 +1088,7 @@ func TestCannotReachesUser(t *testing.T) {
 	// 换句话再判一次、又有别的变化，都不重送；新加的一条只送它自己。复查材料照样看得到。
 	judge(stop, "继续\n- 第 2 行：做不到｜写不完，资料还没到")
 	say(jsonBody(map[string]any{"timestamp": "2026-12-12T10:01:00Z", "type": "event_msg", "payload": map[string]string{"type": "turn_aborted", "turn_id": "t"}}))
-	if got := hook(csChild, child) + hook(csParent, main); !strings.Contains(got, "被中断") || strings.Contains(got, "做不到") {
+	if got := hook(csChild, child) + hook(csParent, main); !strings.Contains(got, "被中断") || strings.Contains(got, "复核判了没做成") {
 		t.Errorf("重复送：%s", got)
 	}
 	judge(stop, "继续\n- 第 5 行：已做｜能打开了\n- 第 7 行：做不到｜封面没有授权")
@@ -1103,7 +1103,7 @@ func TestCannotReachesUser(t *testing.T) {
 	}
 	// 改标以后再判，算新的。
 	judge(stop, "继续\n- 第 2 行：未做｜资料到了")
-	if got := hook(csChild, child); strings.Contains(got, "做不到") || strings.Contains(childrenText(csParent), "资料周五才到") {
+	if got := hook(csChild, child); strings.Contains(got, "复核判了没做成") || strings.Contains(childrenText(csParent), "资料周五才到") {
 		t.Errorf("改标后还在：%s", got)
 	}
 	judge(stop, "交付\n- 第 2 行：做不到｜资料是错的")
@@ -1117,7 +1117,74 @@ func TestCannotReachesUser(t *testing.T) {
 	if got := hook(csChild, child); strings.Contains(got, "预算") {
 		t.Errorf("上一轮的又送：%s", got)
 	}
-	if got := hook(csParent, main); !strings.Contains(got, "复核判了做不到 \"预算不够\"") {
+	if got := hook(csParent, main); !strings.Contains(got, "复核判了没做成 \"预算不够\"") {
 		t.Errorf("结束了的子会话，主会话没收到：%s", got)
+	}
+}
+
+// 同一条要求标满 stuckAfter 次未做，会话和主会话各收到一次，叫它告诉用户能不能做到（A21b12d3）。
+func TestStuckReachesUser(t *testing.T) {
+	csHome(t)
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	main := csRollout(t, csParent, false, "")
+	child := csRollout(t, csChild, true, csParent)
+	judge := func(mark string) string {
+		t.Helper()
+		f, err := os.OpenFile(child, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const name = "/root/agent_hub_checker_stop__abc"
+		fmt.Fprintln(f, jsonBody(map[string]any{"timestamp": "2026-12-12T10:00:00Z", "type": "response_item", "payload": map[string]any{
+			"type": "agent_message", "author": name, "recipient": "/root",
+			"content": []any{map[string]string{"type": "input_text", "text": "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n继续\n- 第 2 行：" + mark}}}}))
+		f.Close()
+		own, up := csHook(t, "PostToolUse", csChild, child, dir), csHook(t, "PostToolUse", csParent, main, dir)
+		if strings.Contains(own, cannotTell) != strings.Contains(up, cannotTell) {
+			t.Errorf("%s：两边不一致：%s / %s", mark, own, up)
+		}
+		return own + up
+	}
+	csHook(t, "PostToolUse", csChild, child, dir)
+	csHook(t, "PostToolUse", csParent, main, dir)
+	for i := range stuckAfter - 1 {
+		if got := judge(fmt.Sprintf("未做｜字数 %d → 还差不少", 9000-i)); strings.Contains(got, "复核判了没做成") {
+			t.Fatalf("才 %d 次就送了：%s", i+1, got)
+		}
+		if i == 3 {
+			judge("已做｜误标一次，次数不清")
+		}
+	}
+	if got := judge("未做｜第三章字数 5000 → 2800，仍超 800"); strings.Count(got, "第三章字数 5000 → 2800，仍超 800") != 2 || !strings.Contains(got, cannotTell) {
+		t.Errorf("满次数没送全：%s", got)
+	}
+	if got := judge("未做｜仍超 700") + judge("待用户｜缺资料") + judge("未做｜仍超 600"); strings.Contains(got, "复核判了没做成") {
+		t.Errorf("重复送：%s", got)
+	}
+	// 主会话可能隔几次判词才调一次工具，还没改判的要留着。
+	if got := childrenText(csParent); !strings.Contains(got, "仍超 800") {
+		t.Errorf("没改判就丢了：%s", got)
+	}
+	if got := judge("做不到｜资料只够压到 2500 字"); strings.Count(got, "2500") != 2 || strings.Contains(got, "第三章") {
+		t.Errorf("改判没送：%s", got)
+	}
+	if c := (cannotItem{Text: "超 800", Undone: 9, Stuck: true}); true {
+		if c.mark("已做", "2000 字"); c.Text != "" {
+			t.Error("反复没做成的，做成了还留着")
+		}
+	}
+	judge("已做｜2000 字")
+	if got := childrenText(csParent); strings.Contains(got, "复核判了没做成") {
+		t.Errorf("做成了还在：%s", got)
+	}
+	// 标满的那次判词以后直接结束一轮，不算告诉过用户；做不到才算。
+	items := map[int]cannotItem{2: {Text: "超 800", Undone: stuckAfter, Stuck: true}, 3: {Text: "缺授权"}}
+	writeFile(cannotFile(csChild), []byte(jsonBody(items)))
+	f, _ := os.OpenFile(child, os.O_APPEND|os.O_WRONLY, 0o600)
+	f.WriteString(`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"先到这里。"}}` + "\n")
+	f.Close()
+	if got := csHook(t, "PostToolUse", csChild, child, dir); !strings.Contains(got, "超 800") || strings.Contains(got, "缺授权") {
+		t.Errorf("结束一轮以后：%s", got)
 	}
 }
