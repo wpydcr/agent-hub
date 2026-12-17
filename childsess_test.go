@@ -930,6 +930,11 @@ func TestTimerNotice(t *testing.T) {
 	if got := csHook(t, "UserPromptSubmit", csParent, parent, dir); strings.Contains(got, "定时兜底") {
 		t.Errorf("建好了还提醒：%s", got)
 	}
+	// 暂停的原提醒仍在，另建一个会绕过暂停，且留下两条任务。
+	toml("heartbeat", "PAUSED", csParent, timerMark+"核进度")
+	if got := timerNotice(csParent, false); !strings.Contains(got, "授权") || !strings.Contains(got, "恢复原提醒") || strings.Contains(got, "建 ") {
+		t.Errorf("已有暂停提醒，仍建议新建：%s", got)
+	}
 	// 旧提醒仍在投递。不能重建、改用户提醒或每次调工具都要求更新。
 	const oldRule = "全部结束就删掉本提醒。"
 	toml("heartbeat", "ACTIVE", csParent, "整理报告，"+oldRule)

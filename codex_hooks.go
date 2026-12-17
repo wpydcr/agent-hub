@@ -1130,8 +1130,8 @@ func coordinatorRole(sid, id string, opened bool) string {
 
 const timerMark = "[子会话兜底]" // 提醒正文的开头，认出它是为原来的要求服务，不当新委托
 
-// 指向本会话、生效的兜底提醒正文。宿主把它记在 automations/<id>/automation.toml，顶层键一行一个。
-func sessionTimers(sid string) (prompts []string) {
+// 本会话兜底提醒的状态和旧版删除条件。宿主把它记在 automations/<id>/automation.toml，顶层键一行一个。
+func sessionTimers(sid string) (active, paused, legacy bool) {
 	files, _ := filepath.Glob(filepath.Join(codexHome(), "automations", "*", "automation.toml"))
 	for _, f := range files {
 		b, _ := os.ReadFile(f)
@@ -1141,11 +1141,19 @@ func sessionTimers(sid string) (prompts []string) {
 				keys[k], _ = strconv.Unquote(strings.TrimSpace(v))
 			}
 		}
-		if keys["kind"] == "heartbeat" && keys["status"] == "ACTIVE" && keys["target_thread_id"] == sid && strings.HasPrefix(keys["prompt"], timerMark) {
-			prompts = append(prompts, keys["prompt"])
+		prompt := keys["prompt"]
+		if keys["kind"] != "heartbeat" || keys["target_thread_id"] != sid || !strings.HasPrefix(prompt, timerMark) {
+			continue
+		}
+		switch keys["status"] {
+		case "ACTIVE":
+			active = true
+			legacy = legacy || strings.Contains(prompt, "；全部结束就删掉本提醒。")
+		case "PAUSED":
+			paused = true
 		}
 	}
-	return prompts
+	return
 }
 
 // 取本程序钩子记录里的时间，不取 rollout 修改时间：Windows 上 Codex 一直开着 rollout 追加写，
@@ -1174,7 +1182,8 @@ func childrenRunning(sid string, within time.Duration) bool {
 }
 
 func hasTimer(sid string) bool {
-	return len(sessionTimers(sid)) != 0
+	active, _, _ := sessionTimers(sid)
+	return active
 }
 
 func timerNotice(sid string, opened bool) string {
@@ -1185,18 +1194,19 @@ const timerEnd = "全做成、整项已接手或用户叫停才删"
 
 // 旧正文已存进宿主。只在调工具时提示原会话修改旧条件，不为升级拦停。
 func timerAction(sid string, opened, migrate bool) string {
-	timers := sessionTimers(sid)
-	if migrate && slices.ContainsFunc(timers, func(p string) bool {
-		return strings.Contains(p, "；全部结束就删掉本提醒。")
-	}) && successorOf(sid) == "" {
-		return "[agent-hub 定时兜底] automation_update 只改" + timerMark + "删除条件：" + timerEnd + "。\n"
+	active, paused, legacy := sessionTimers(sid)
+	if migrate && legacy && successorOf(sid) == "" {
+		return "[定时兜底] automation_update 只改" + timerMark + "删除条件：" + timerEnd + "。\n"
 	}
 	if opened || childrenRunning(sid, 0) {
-		if len(timers) == 0 {
-			return "[agent-hub 定时兜底] automation_update 建 kind heartbeat，destination thread，按计划定时：“" + timerMark + "查跑偏、迟报、停工无人接；" + timerEnd + "。”仅等下级时勿 sleep，Goal 按原生规则标 blocked 才能唤醒。\n"
+		if !active && paused {
+			return "[定时兜底] " + timerMark + "已暂停，核原因。有授权才用 automation_update 恢复原提醒。\n"
 		}
-	} else if len(timers) > 0 && (len(readChildren(sid)) > 0 || successorOf(sid) != "") {
-		return "[agent-hub 定时兜底] 下级全停，" + timerMark + "未关。未完派人接，" + timerEnd + "它。\n"
+		if !active {
+			return "[定时兜底] automation_update 按计划建 heartbeat 到 thread：“" + timerMark + "查跑偏、迟报、停工无人接；" + timerEnd + "。”只等下级勿 sleep，Goal 按原生规则标 blocked 才能唤醒。\n"
+		}
+	} else if active && (len(readChildren(sid)) > 0 || successorOf(sid) != "") {
+		return "[定时兜底] 下级全停，" + timerMark + "未关。未完派人接，" + timerEnd + "它。\n"
 	}
 	return ""
 }
