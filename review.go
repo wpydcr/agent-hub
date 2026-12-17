@@ -147,6 +147,20 @@ func lastStuck(sid string) string {
 }
 
 func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bool, error) {
+	return scanReview(tool, transcript, sid, nil, 0)
+}
+
+func noticeRecord(line []byte) bool {
+	for _, token := range []string{`"agent_message"`, `"user"`, `"create_thread"`, `"send_message_to_thread"`, `"automation_run"`, `"task_complete"`, "agent_hub_checker_stop__"} {
+		if bytes.Contains(line, []byte(token)) {
+			return true
+		}
+	}
+	return false
+}
+
+// 钩子只取已核实的提醒，和生成复核材料走同一本账。
+func scanReview(tool, transcript, sid string, notices map[int]cannotItem, limit int64) (string, string, []int, map[int]bool, error) {
 	fail := func(err error) (string, string, []int, map[int]bool, error) { return "", "", nil, nil, err }
 	f, err := os.Open(transcript)
 	if err != nil {
@@ -159,7 +173,10 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 		return fail(err)
 	}
 	// 固定本次字节边界。复核期间的追加不属于这次快照。
-	r := bufio.NewReaderSize(io.NewSectionReader(f, 0, stat.Size()), 1<<20)
+	if notices == nil {
+		limit = stat.Size()
+	}
+	r := bufio.NewReaderSize(io.NewSectionReader(f, 0, limit), 1<<20)
 	meta := map[string]bool{}
 	if tool == "claude" {
 		meta = metaSetReader(io.NewSectionReader(f, 0, stat.Size()))
@@ -191,8 +208,16 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 		known, knownFloor, checkScope = maps.Clone(all), floor, scope
 		maps.DeleteFunc(known, func(n int, _ bool) bool { return owner[n] != scope })
 	}
+	var offset int64
 	applyReply := func(reply string) {
+		if reply == "" {
+			return
+		}
 		marks := recordMarks(reply, known, pending, gaps)
+		if notices != nil {
+			applyCannot(notices, marks, gaps, offset)
+			return
+		}
 		for n := range marks {
 			if len(gaps[n]) == 0 {
 				delete(orders, n)
@@ -248,6 +273,11 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 		line, readErr := r.ReadBytes('\n')
 		if len(line) > 0 {
 			end = n
+		}
+		offset += int64(len(line))
+		// 提醒只需输入、复核派发与交回、结束事件。跳过长工具输出，候选仍按原生结构核验。
+		if notices != nil && readErr == nil && !noticeRecord(line) {
+			continue
 		}
 		if len(bytes.TrimSpace(line)) > 0 {
 			var e record
@@ -313,6 +343,9 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 						}
 					}
 				} else if tool == "codex" && e.Type == "event_msg" && e.Payload.Type == "task_complete" {
+					if notices != nil {
+						finishCannot(notices)
+					}
 					var end codexRecord
 					if scope == "" && json.Unmarshal(line, &end) == nil && end.Payload.LastAgentMessage != "" && end.childErrorKind() == "" {
 						completed = n
@@ -382,7 +415,7 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 				if check.path != path {
 					ask()
 				}
-				if start > 0 && len(selected) > 0 && job == "" {
+				if notices == nil && start > 0 && len(selected) > 0 && job == "" {
 					fmt.Fprintf(&records, "### 第 %d 行\n\n本条结构化退出码：%s\n\n", n, reviewExitCode(selected))
 					// 缩进的原生 JSON 不会被工具输出中的 Markdown 围栏截断。
 					fmt.Fprintf(&records, "    %s\n\n", bytes.TrimRight(selected, "\r\n"))
@@ -408,6 +441,9 @@ func reviewScan(tool, transcript, sid string) (string, string, []int, map[int]bo
 			}
 			break
 		}
+	}
+	if notices != nil {
+		return "", "", nil, nil, nil
 	}
 	if start == 0 {
 		return fail(errors.New("未找到真实用户或已有 opener 确定的输入起点；未生成即时材料"))

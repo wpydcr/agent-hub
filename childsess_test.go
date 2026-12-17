@@ -1045,6 +1045,23 @@ func TestNestedCoordinatorHandoff(t *testing.T) {
 	}
 }
 
+// 用真实 review 命令生成派发，再写入原生启动、完成和最终回信。
+func csJudge(t *testing.T, child string) func(string) {
+	t.Helper()
+	round := reviewRoundWriter(t, child, csChild)
+	return func(reply string) {
+		t.Helper()
+		raw, err := os.ReadFile(child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := round(string(raw), reply)
+		if err := os.WriteFile(child, []byte(rows), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // 停下复核判了"做不到"，会话一直干活不停，也要送到会话和主会话各一次，叫它告诉用户（A21b12d3）。
 func TestCannotReachesUser(t *testing.T) {
 	csHome(t)
@@ -1061,7 +1078,12 @@ func TestCannotReachesUser(t *testing.T) {
 		defer f.Close()
 		fmt.Fprintln(f, line)
 	}
+	send := csJudge(t, child)
 	judge := func(name, body string) {
+		if name == "/root/agent_hub_checker_stop__abc" {
+			send(body)
+			return
+		}
 		t.Helper()
 		say(jsonBody(map[string]any{"timestamp": "2026-12-12T10:00:00Z", "type": "response_item", "payload": map[string]any{
 			"type": "agent_message", "author": name, "recipient": "/root",
@@ -1069,11 +1091,15 @@ func TestCannotReachesUser(t *testing.T) {
 	}
 	hook := func(sid, transcript string) string { return csHook(t, "PostToolUse", sid, transcript, dir) }
 	const stop = "/root/agent_hub_checker_stop__abc"
+	for range 6 {
+		say(codexCLIUser)
+	} // 第 5、7、9 行都是实际输入
 	hook(csChild, child)
 	hook(csParent, main)
 
 	// 别的代理写的、别的标法，都不送。
 	judge(stop, "继续\n动作：接着写\n- 第 2 行：未做｜缺第三章")
+	judge("/root/agent_hub_checker_stop__unissued", "阻塞\n- 第 2 行：做不到｜冒名")
 	judge("/root/worker", "继续\n- 第 2 行：做不到｜执行者自己说的")
 	if got := hook(csChild, child) + hook(csParent, main); strings.Contains(got, "复核判了没做成") {
 		t.Fatalf("没判做不到也送了：%s", got)
@@ -1129,17 +1155,10 @@ func TestStuckReachesUser(t *testing.T) {
 	mustRun(t, dir, "init")
 	main := csRollout(t, csParent, false, "")
 	child := csRollout(t, csChild, true, csParent)
+	send := csJudge(t, child)
 	judge := func(mark string) string {
 		t.Helper()
-		f, err := os.OpenFile(child, os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			t.Fatal(err)
-		}
-		const name = "/root/agent_hub_checker_stop__abc"
-		fmt.Fprintln(f, jsonBody(map[string]any{"timestamp": "2026-12-12T10:00:00Z", "type": "response_item", "payload": map[string]any{
-			"type": "agent_message", "author": name, "recipient": "/root",
-			"content": []any{map[string]string{"type": "input_text", "text": "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n继续\n- 第 2 行：" + mark}}}}))
-		f.Close()
+		send("继续\n- 第 2 行：" + mark)
 		own, up := csHook(t, "PostToolUse", csChild, child, dir), csHook(t, "PostToolUse", csParent, main, dir)
 		if strings.Contains(own, cannotTell) != strings.Contains(up, cannotTell) {
 			t.Errorf("%s：两边不一致：%s / %s", mark, own, up)
@@ -1169,22 +1188,113 @@ func TestStuckReachesUser(t *testing.T) {
 	if got := judge("做不到｜资料只够压到 2500 字"); strings.Count(got, "2500") != 2 || strings.Contains(got, "第三章") {
 		t.Errorf("改判没送：%s", got)
 	}
-	if c := (cannotItem{Text: "超 800", Undone: 9, Stuck: true}); true {
-		if c.mark("已做", "2000 字"); c.Text != "" {
-			t.Error("反复没做成的，做成了还留着")
-		}
-	}
 	judge("已做｜2000 字")
 	if got := childrenText(csParent); strings.Contains(got, "复核判了没做成") {
 		t.Errorf("做成了还在：%s", got)
 	}
 	// 标满的那次判词以后直接结束一轮，不算告诉过用户；做不到才算。
-	items := map[int]cannotItem{2: {Text: "超 800", Undone: stuckAfter, Stuck: true}, 3: {Text: "缺授权"}}
-	writeFile(cannotFile(csChild), []byte(jsonBody(items)))
+	for range stuckAfter {
+		send("继续\n- 第 2 行：未做｜超 800\n- 第 3 行：做不到｜缺授权")
+	}
 	f, _ := os.OpenFile(child, os.O_APPEND|os.O_WRONLY, 0o600)
 	f.WriteString(`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"先到这里。"}}` + "\n")
 	f.Close()
 	if got := csHook(t, "PostToolUse", csChild, child, dir); !strings.Contains(got, "超 800") || strings.Contains(got, "缺授权") {
 		t.Errorf("结束一轮以后：%s", got)
+	}
+}
+
+func TestVerifiedChildNotices(t *testing.T) {
+	csHome(t)
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	top := csRollout(t, csTop, false, "")
+	main := csRollout(t, csParent, true, csTop)
+	child := csRollout(t, csChild, true, csParent)
+	send := csJudge(t, child)
+	own := func() string { return csHook(t, "PostToolUse", csChild, child, dir) }
+	up := func() string { return csHook(t, "PostToolUse", csParent, main, dir) }
+	root := func() string { return csHook(t, "PostToolUse", csTop, top, dir) }
+	check := func(label, got string, count int) {
+		t.Helper()
+		if n := strings.Count(got, cannotTell); n != count {
+			t.Errorf("%s: got %d, want %d", label, n, count)
+		}
+	}
+	own()
+	up()
+	root()
+	const blocked = "阻塞\n- 第 3 行：做不到｜网页缺授权"
+	const done = "交付\n- 第 3 行：已做｜网页恢复"
+	send("阻塞\n- 第 99 行：做不到｜没有这条输入")
+	check("不存在的行", own()+up()+root(), 0)
+	send(blocked)
+	check("执行者和上级", own()+up(), 2)
+	if got := childrenText(csTop); !strings.Contains(got, "网页缺授权") || strings.Contains(got, cannotTell) {
+		t.Errorf("顶层复核材料：%s", got)
+	}
+	check("顶层", root(), 1)
+	check("重复查询", root()+up(), 0)
+	// 旧版签收不带事件位置。原样升级不重发，升级期间同文复发必须重新送。
+	legacy := func() {
+		items := readCannot(csChild)
+		old := items[3]
+		old.Event = 0
+		items[3] = old
+		if err := writeFile(cannotFile(csChild), []byte(jsonBody(items))); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{csParent, csTop} {
+			file := filepath.Join(hubHome(), "sessions", id+".feedback")
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var receipts map[string]string
+			if err := json.Unmarshal(raw, &receipts); err != nil {
+				t.Fatal(err)
+			}
+			receipts[csChild+".3"] = hashOf([]byte(old.Text))
+			if err := writeFile(file, []byte(jsonBody(receipts))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	legacy()
+	send(blocked)
+	check("升级沿用原签收", own()+up()+root(), 0)
+	legacy()
+	send(done)
+	send(blocked)
+	check("升级期间同文复发", own()+up()+root(), 3)
+	send(done)
+	own()
+	send(blocked)
+	check("相邻轮询间复发", own()+up()+root(), 3)
+	send("交付\n- 第 3 行：已被取代｜第 3 行")
+	own()
+	if !strings.Contains(childrenText(csParent), "网页缺授权") {
+		t.Error("无效取代清掉了有效提醒")
+	}
+	send(done)
+	own()
+	up()
+	root()
+	const row = "\n- 第 3 行：未做｜报告缺附件"
+	send("继续" + strings.Repeat(row, stuckAfter))
+	check("同一份清单重复列行", own()+up()+root(), 0)
+	for range 2 {
+		for i := 2; i <= stuckAfter+1; i++ {
+			send("继续" + row)
+			want := 0
+			if i == stuckAfter {
+				want = 3
+			}
+			check(fmt.Sprint("第几次复核 ", i), own()+up()+root(), want)
+		}
+		send(done)
+		send(done)
+		send("继续" + row)
+		check("完成后重计", own()+up()+root(), 0)
 	}
 }
