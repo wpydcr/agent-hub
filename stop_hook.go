@@ -56,8 +56,9 @@ type stopTurn struct {
 	hub        []string // Claude：本轮派出、还没交回的 agent-hub 子代理（A21a12）
 	check      stopCheck
 	work       string
-	list       string // 停下复核清单没交代清的地方；空表示清单合格或本轮不查（A21b12）；也放答复链接失效的文件
-	handoff    bool   // 本会话已交出任务、接任者已开工，且交接后无新工作
+	list       string   // 停下复核清单没交代清的地方；空表示清单合格或本轮不查（A21b12）
+	links      []string // 复核后改过或已不在的答复链接文件
+	handoff    bool     // 本会话已交出任务、接任者已开工，且交接后无新工作
 }
 
 // 本会话的 review：命令参数里有 review --tool 和本会话 ID。在别的会话记录上跑的 review（测试、回放）不算（a14b3501 第 6174 行）。
@@ -95,7 +96,7 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	if tool == "codex" {
 		reason = t.check.reason()
 	}
-	if !t.ask && !t.acted && reason == "" && t.work == "" && restart == "" && len(t.hub) == 0 && t.list == "" {
+	if !t.ask && !t.acted && reason == "" && t.work == "" && restart == "" && len(t.hub) == 0 && t.list == "" && len(t.links) == 0 {
 		return ""
 	}
 	f := filepath.Join(hubHome(), "sessions", sid+".stop.json")
@@ -105,7 +106,8 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 		Ask, Act, Work, Restart    bool
 		Pending, Invalid, Continue bool
 		Hub, List                  bool
-		Later                      int // 只叫继续做时，已动手到的行号
+		Links                      map[string]bool `json:",omitempty"`
+		Later                      int             // 只叫继续做时，已动手到的行号
 	}
 	var s stopState
 	if b, err := os.ReadFile(f); err == nil {
@@ -154,6 +156,22 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	// 每份清单只提醒一次。新检查者的结论单独核验。
 	if t.list != "" && !s.List {
 		s.List, text, now = true, text+t.list, now || !strings.HasPrefix(t.list, listTodo)
+	}
+	// 同一次复核中，修正一个链接后仍可能出现另一个。只记已提醒的文件，不占清单的提醒。
+	var fresh []string
+	for _, path := range t.links {
+		if s.Links == nil {
+			s.Links = make(map[string]bool)
+		}
+		key := hashOf([]byte(path))
+		if !s.Links[key] {
+			s.Links[key] = true
+			fresh = append(fresh, strconv.Quote(path))
+		}
+	}
+	if len(fresh) > 0 {
+		text += "请复查文件，修正失效链接：" + strings.Join(fresh, "、") + "。"
+		now = true
 	}
 	if t.ask && !s.Ask {
 		s.Ask, text, now = true, text+stopAskText, true
@@ -581,21 +599,26 @@ var deliveryLink = regexp.MustCompile(`\]\(((?:[^()\r\n]|\([^()\r\n]*\))+)\)`)
 // 答复常写"文件:行号"或"文件:行:列"。
 var lineSuffix = regexp.MustCompile(`(:\d+)+$`)
 
-// 返回复核派出后改过或已不在的那个文件；没有返回空。
-func changedDelivery(last string, since time.Time) string {
+func changedDelivery(last string, since time.Time) []string {
+	var paths []string
 	for _, link := range deliveryLink.FindAllStringSubmatch(last, -1) {
 		target, _, _ := strings.Cut(link[1], "#")
 		path, err := url.PathUnescape(target)
+		// Windows 本地链接也会写成 /D:/...。只去掉盘符前的斜杠，网络路径仍跳过。
+		if filepath.Separator == '\\' && len(path) > 3 && path[0] == '/' && path[2] == ':' {
+			path = path[1:]
+		}
 		if err != nil || !filepath.IsAbs(path) || strings.HasPrefix(filepath.ToSlash(path), "//") {
 			continue
 		}
 		path = lineSuffix.ReplaceAllString(path, "")
 		info, err := os.Stat(path)
-		if os.IsNotExist(err) || (err == nil && info.Mode().IsRegular() && !since.IsZero() && info.ModTime().After(since)) {
-			return path
+		// 同一时刻也可能已写入。只有更早的文件能确定先于复核。
+		if os.IsNotExist(err) || (err == nil && info.Mode().IsRegular() && !since.IsZero() && !info.ModTime().Before(since)) {
+			paths = append(paths, filepath.ToSlash(filepath.Clean(path)))
 		}
 	}
-	return ""
+	return paths
 }
 
 func codexStopTurn(transcript, sid, last string) (stopTurn, bool) {
@@ -611,10 +634,7 @@ func codexStopTurn(transcript, sid, last string) (stopTurn, bool) {
 		// 清单完整且没有新工作时，查询和清理免重核。派出后改写或移走交付物的仍要核对。
 		if t.list == "" && check.verdict == "交付" && !t.recheck && !t.edited {
 			t.acted = false
-			// 写明是哪个文件：只说"跑过命令"，会话不知道要改链接，重核后照样被拦，停不下来。
-			if path := changedDelivery(last, t.reviewedAt); path != "" {
-				t.list = "复核派出后，答复链接的文件改过或已不在：" + path + "。已不在的先改掉链接。"
-			}
+			t.links = changedDelivery(last, t.reviewedAt)
 		}
 	}
 	return t, child

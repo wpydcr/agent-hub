@@ -476,6 +476,37 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 			}
 		})
 	}
+	t.Run("successive delivery links", func(t *testing.T) {
+		t.Setenv("AGENT_HUB_HOME", t.TempDir())
+		root := filepath.ToSlash(t.TempDir())
+		rows := codexCorrection + "\n" + prepare + "\n" + done + ok + "\n"
+		if err := os.WriteFile(tr, []byte(rows), 0600); err != nil {
+			t.Fatal(err)
+		}
+		link := func(file string) string { return "[file](" + root + "/" + file + ")" }
+		check := func(last string, want ...string) {
+			t.Helper()
+			turn, _ := codexStopTurn(tr, sid, last)
+			reason := stopReason("codex", sid, tr, turn)
+			if (reason != "") != (len(want) > 0) {
+				t.Errorf("want %v, got %q", want, reason)
+			}
+			for _, name := range want {
+				if strings.Count(reason, name) != 1 {
+					t.Errorf("want %q once, got %q", name, reason)
+				}
+			}
+		}
+		a, b := link("report.md:3"), link("appendix.csv#L2")
+		check(a+b+a, "report.md", "appendix.csv")
+		check(b + link("report.md:4:9"))
+		check(link("index.html"), "index.html")
+		check(a + link("index.html"))
+		if filepath.Separator == '\\' {
+			check("[file](/"+root+"/style.css:3:4)", "style.css")
+			check(link("style.css"))
+		}
+	})
 	t.Run("linked delivery", func(t *testing.T) {
 		root := t.TempDir()
 		for _, file := range []string{"report final.md", "index.html", "report (2).md"} {
@@ -497,8 +528,8 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 					t.Fatal(err)
 				}
 				turn, _ := codexStopTurn(tr, sid, last)
-				if got := strings.Contains(stopReason("codex", sid, tr, turn), filepath.Base(path)); got != want {
-					t.Errorf("%s: recheck=%v, want %v", last, got, want)
+				if reason := stopReason("codex", sid, tr, turn); (reason != "") != want || (want && !strings.Contains(reason, filepath.Base(path))) {
+					t.Errorf("%s: want block %v, got %q", last, want, reason)
 				}
 			}
 			// 带行号的链接指同一个文件。漏去行号时，每次重核后答复还是这个链接，会一直拦。
@@ -511,6 +542,7 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 			tool := event(map[string]any{"type": "McpToolCall", "server": "node_repl", "tool": "js", "status": "completed"})
 			test(after, link, false, tool)
 			test(before, link, true, tool)
+			test(info.ModTime(), link, true, tool)
 			test(after, link, false, tidy)
 			test(before, link, true, tidy)
 			test(before, "[source](https://example.org/index.html)", false, tidy)
