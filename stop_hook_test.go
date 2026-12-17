@@ -340,6 +340,10 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 		return string(b)
 	}
 	ok := result(name, "FINAL_ANSWER", "交付")
+	tidy := event(map[string]any{"type": "CommandExecution", "exit_code": 0})
+	started := `{"type":"event_msg","payload":{"type":"task_started"}}`
+	report := jsonBody(map[string]any{"type": "response_item", "payload": map[string]any{"type": "function_call_output", "name": "send_message_to_thread",
+		"output": "<codex_delegation> <source_thread_id>" + csChild + "</source_thread_id> <input>第三章写完</input> </codex_delegation>"}})
 	done := activity("started") + "\n" + activity("completed") + "\n"
 	// 每条链只用一个会话和一份去重记录。不能为每次 Stop 清空状态。
 	for _, active := range []bool{false, true} {
@@ -433,12 +437,13 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 				rows = codexCorrection + "\n"
 				check(action+"\n", false, true)
 				check(next, active, false)
-				check(action+"\n", active, true)
-				// 等判词时动了手：判继续只叫接着做，判交付照旧叫立刻复核（A21b2c1f）。
-				for verdict, now := range map[string]bool{"继续": false, "交付": true} {
+				edit := strings.Contains(action, "FileChange")
+				check(action+"\n", active, edit) // 判交付后只跑命令是收尾（A21b2c1f1）
+				// 等判词时动了手：判继续只叫接着做（A21b2c1f）；判交付时改过文件才叫立刻复核。
+				for verdict, now := range map[string]bool{"继续": false, "交付": edit} {
 					t.Setenv("AGENT_HUB_HOME", t.TempDir())
 					rows = codexCorrection + "\n"
-					if reason := check(prepare+"\n"+done+action+"\n"+result(name, "FINAL_ANSWER", verdict)+"\n", active, true); strings.Contains(reason, "现在在") != now {
+					if reason := check(prepare+"\n"+done+action+"\n"+result(name, "FINAL_ANSWER", verdict)+"\n", active, now || verdict == "继续"); strings.Contains(reason, "现在在") != now {
 						t.Errorf("等判词时动了手，判%s：%q", verdict, reason)
 					}
 					// 等待时先停一次，不能用掉交回后对新工作的复核。
@@ -454,11 +459,11 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 							t.Errorf("检查者运行中应等原派发：%q", r)
 						}
 						check("", active, false)
-						r := check(finish+result(name, "FINAL_ANSWER", verdict)+"\n", active, true)
+						r := check(finish+result(name, "FINAL_ANSWER", verdict)+"\n", active, now || verdict == "继续")
 						if strings.Contains(r, "现在在") != now {
 							t.Errorf("等待后判%s：%q", verdict, r)
 						}
-						if !now {
+						if verdict == "继续" {
 							check(action+"\n", active, true)
 						}
 						check("", active, false)
@@ -482,12 +487,23 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 		{"current verdict", done + ok, false},
 		{"blocked", done + result(name, "FINAL_ANSWER", "阻塞"), false},
 		{"later action", done + ok + "\n" + event(map[string]any{"type": "FileChange"}), true},
+		// 判交付后的收尾命令（A21b2c1f1）：同一轮放行；宿主又开一轮再跑、改过文件、清单有未做的照旧拦。
+		{"tidy after delivery", done + ok + "\n" + tidy, false},
+		{"tidy, then idle turn", done + ok + "\n" + tidy + "\n" + started, false},
+		{"verdict in next turn, then tidy", activity("started") + "\n" + started + "\n" + activity("completed") + "\n" + ok + "\n" + tidy, false},
+		{"work in next turn while waiting", activity("started") + "\n" + started + "\n" + tidy + "\n" + activity("completed") + "\n" + ok, true},
+		{"work after child report", done + ok + "\n" + report + "\n" + tidy, true},
+		{"work in next turn", done + ok + "\n" + started + "\n" + tidy, true},
+		{"edit then tidy", done + ok + "\n" + event(map[string]any{"type": "FileChange"}) + "\n" + tidy, true},
+		{"tidy after blocked", done + result(name, "FINAL_ANSWER", "阻塞") + "\n" + tidy, true},
 		{"worker interrupted after review", done + ok + "\n" + event(map[string]any{"type": "SubAgentActivity", "kind": "interrupted", "agent_path": "/root/work"}), true},
 		{"worker started after review", done + ok + "\n" + event(map[string]any{"type": "SubAgentActivity", "kind": "started", "agent_path": "/root/work"}), true},
 		{"new message", done + ok + "\n" + codexCorrection, false},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			t.Setenv("AGENT_HUB_HOME", t.TempDir())
+			os.MkdirAll(filepath.Dir(childrenFile(sid)), 0o777)
+			writeFile(childrenFile(sid), []byte(jsonBody([]childRecord{{Session: csChild}})))
 			if err := os.WriteFile(tr, []byte(codexCorrection+"\n"+prepare+"\n"+tc.extra+"\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -977,6 +993,11 @@ func TestStopCodexList(t *testing.T) {
 		if tc.block {
 			if r := stopReason("codex", sid, tr, turn); r != "" {
 				t.Errorf("一轮只拦一次：%q", r)
+			}
+			os.WriteFile(tr, []byte(rows+event(map[string]any{"type": "CommandExecution", "exit_code": 0})+"\n"), 0600)
+			turn, _ = codexStopTurn(tr, sid, "done")
+			if r := stopReason("codex", sid, tr, turn); !strings.Contains(r, stopActText) {
+				t.Errorf("清单没交代清，补做以后没要求重核：%q", r)
 			}
 		}
 	}

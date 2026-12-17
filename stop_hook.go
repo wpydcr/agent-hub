@@ -400,6 +400,8 @@ type stopCheck struct {
 	path, thread, verdict, reply string
 	completed                    bool
 	at                           time.Time // 检查者完成的时间（原生记录 timestamp）
+	nextTurn                     bool      // 派出或交回以后，宿主又开了一轮，或子会话来了汇报
+	later                        bool      // 在那以后跑过命令
 }
 
 func (c *stopCheck) activity(item codexStopItem, timestamp string) {
@@ -422,6 +424,7 @@ func (c *stopCheck) receive(e codexRecord) {
 	if msg := e.finalReplyToRoot(); msg != "" {
 		line, _, _ := strings.Cut(msg, "\n")
 		c.verdict, c.reply = strings.TrimSpace(line), msg
+		c.nextTurn = false
 	}
 }
 
@@ -494,7 +497,9 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 				var c codexRecord
 				if json.Unmarshal(line, &c) == nil {
 					c.Line = n
-					if c.opensRound() && !c.followUp(children) {
+					if c.followUp(children) {
+						check.nextTurn = true
+					} else if c.opensRound() {
 						t.round, t.acted, t.handoff = n, false, false
 						check = stopCheck{}
 						work, t.edited = "", false
@@ -502,11 +507,13 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 					first := check.verdict == ""
 					check.receive(c)
 					// 等判词时跑的命令（记笔记、清临时文件）不算照判词做的事：判"继续"本来就没做完，
-					// 算进去就会被叫去重派、review 也不沿用刚到的判词（A21b2c1f）。判交付照旧算。
+					// 算进去就会被叫去重派、review 也不沿用刚到的判词（A21b2c1f）。判交付的看完清单再定，见 codexStopTurn。
 					if first && check.verdict == "继续" && !t.edited {
 						t.acted = false
 					}
 				}
+			case e.Type == "event_msg" && e.Payload.Type == "task_started":
+				check.nextTurn = true
 			case e.Type == "event_msg" && e.Payload.Type == "item_completed":
 				switch e.Payload.Item.Type {
 				case "CommandExecution", "McpToolCall":
@@ -520,6 +527,7 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 							break
 						}
 						t.handoff = item.ownHandoff(sid)
+						check.later = check.later || check.nextTurn
 					}
 					t.acted, t.actedAt = !reviewed, n
 					// 命令和编辑会使放行失效，但不能撤销检查者要求的工作。
@@ -561,6 +569,12 @@ func codexStopTurn(transcript, sid, last string) (stopTurn, bool) {
 			t.list = listGap(check.reply, must, all)
 		} else {
 			t.list = "无法核对本轮输入，请重新复核。" + err.Error()
+		}
+		// 判了交付、清单也没缺：等判词时和判完后的命令是收尾，不叫它整份重核。真实记录 13 例只因动过手而重核，
+		// 判词都没变，用户还收到两份答复（A21b2c1f1）。改过文件的、宿主又开一轮或子会话汇报后再跑命令的照旧重核。
+		// ponytail: 同一轮里用命令改文件的也放过；记录里分不出，真因此漏了错再收紧
+		if t.list == "" && check.verdict == "交付" && !check.later && !t.edited {
+			t.acted = false
 		}
 	}
 	return t, child
