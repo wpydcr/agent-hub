@@ -350,3 +350,66 @@ func TestCodexReflectionMarksPausedGoal(t *testing.T) {
 		t.Fatalf("暂停的 Goal 没标已暂停：%s", b)
 	}
 }
+
+// 首次还没有反思注入。按真实的回合结束算，晚到的代理回信和先到的用户输入都不延长工作。
+func TestCodexReflectionIdleBoundary(t *testing.T) {
+	isolateReview(t)
+	base := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	before := now
+	t.Cleanup(func() { now = before })
+	for _, tc := range []struct {
+		sid, task, end string
+		prior, late    bool
+	}{
+		{"first", "整理报告", "task_complete", false, false},
+		{"reply", "修复网页", "task_complete", true, true},
+		{"aborted", "整理报告", "turn_aborted", true, true},
+		{"early", "修复网页", "task_complete", true, false},
+	} {
+		t.Run(tc.sid, func(t *testing.T) {
+			tr := filepath.Join(t.TempDir(), "native.jsonl")
+			rows := []string{codexCorrection}
+			add := func(m int, typ string, payload map[string]any) {
+				rows = append(rows, jsonBody(map[string]any{"type": typ, "timestamp": base.Add(time.Duration(m) * time.Minute).Format(time.RFC3339), "payload": payload}))
+			}
+			call := func(m int) { add(m, "response_item", map[string]any{"type": "function_call", "name": "exec"}) }
+			turn := func(m int, kind string) { add(m, "event_msg", map[string]any{"type": kind}) }
+			check := func(m int, want bool) {
+				t.Helper()
+				now = func() time.Time { return base.Add(time.Duration(m) * time.Minute) }
+				if err := os.WriteFile(tr, []byte(strings.Join(rows, "\n")+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(codexReflection("", tc.sid, tr), "agent_hub_checker_mid__"); got != want {
+					t.Errorf("minute %d: sent=%t want=%t", m, got, want)
+				}
+			}
+			turn(0, "task_started")
+			if tc.prior {
+				add(0, "response_item", map[string]any{"type": "message", "role": "developer", "content": []any{map[string]string{"type": "input_text", "text": "[agent-hub 定期反思]"}}})
+			}
+			call(0)
+			check(0, false)
+			call(4)
+			turn(4, tc.end)
+			if tc.late {
+				add(59, "event_msg", map[string]any{"type": "item_completed", "item": map[string]string{"type": "SubAgentActivity", "kind": "completed", "agent_path": "/root/worker"}})
+			} else if tc.prior {
+				add(59, "response_item", map[string]any{"type": "message", "role": "user", "content": []any{map[string]string{"type": "input_text", "text": tc.task}}})
+			}
+			turn(60, "task_started")
+			call(61)
+			check(61, false)
+			call(64)
+			turn(64, "task_complete")
+			turn(120, "task_started")
+			call(121)
+			check(121, false)
+			call(141)
+			check(141, false)
+			call(142)
+			check(142, true)
+			check(143, false)
+		})
+	}
+}

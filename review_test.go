@@ -100,7 +100,7 @@ func TestReviewHookEntryUsesNativeArguments(t *testing.T) {
 				json.Unmarshal(out.Bytes(), &v)
 				got = nativeContext(v)
 			}
-			for _, want := range []string{"review --tool " + tool, "--session 'review-hook'", "records.jsonl'", "结束前在", "定时检查没改东西、没新情况的不用", "按输出做", "在 PowerShell 运行", "没接入项目的也一样"} {
+			for _, want := range []string{"review --tool " + tool, "--session 'review-hook'", "records.jsonl'", "结束前在", "定时空查无上述操作和新情况时免派", "按输出做", "在 PowerShell 运行", "没接入项目的也一样"} {
 				if !strings.Contains(got, want) {
 					t.Errorf("%s %s 未送达 %q：%s", tool, event, want, got)
 				}

@@ -413,7 +413,7 @@ func readCodex(transcript string, visit func(codexRecord)) bool {
 		line, err := r.ReadBytes('\n')
 		var e codexRecord
 		if json.Unmarshal(line, &e) == nil && (e.Type == "response_item" ||
-			e.Type == "event_msg" && e.Payload.Type == "task_started" ||
+			e.Type == "event_msg" && (e.Payload.Type == "task_started" || e.Payload.Type == "task_complete" || e.Payload.Type == "turn_aborted") ||
 			e.Type == "event_msg" && e.Payload.Type == "item_completed" &&
 				(e.Payload.Item.Type == "CommandExecution" || e.Payload.Item.Type == "FileChange" || e.Payload.Item.Type == "SubAgentActivity")) {
 			e.Line = n
@@ -427,20 +427,38 @@ func readCodex(transcript string, visit func(codexRecord)) bool {
 
 // 最后一条定期反思注入之后，模型第一次发出条目（developer、user 消息和 *_output 以外的 response_item）的时间；
 // pending 表示还没发出。exec 内部的调用只记成 event_msg，不算（那台电脑 87d0 rollout，A21a5d）。
-// 读不出记录、找不到注入时都是零值，照常注入；未知的新条目类型也算发出，不会让反思静默停掉。
+// 读不出记录、找不到计时起点时照常注入；未知的新条目类型也算发出，不会让反思静默停掉。
 // checking 是所有未结束核查中最近一次进展的时间。缺少进展时用启动时间。
 // workOnly：两轮之间停着的时间不算，seen 往后推。每小时醒几分钟的检查会话，否则一醒就到点（A21a5g）。
 func codexReflectSeen(transcript string, workOnly bool) (seen time.Time, pending bool, checking time.Time) {
-	var last time.Time
+	var last, stopped time.Time
 	type run struct {
 		at     time.Time
 		thread string
 	}
 	running := map[string]run{}
 	readCodex(transcript, func(e codexRecord) {
-		if at, err := time.Parse(time.RFC3339, e.Timestamp); err == nil {
-			if workOnly && e.Payload.Type == "task_started" && !seen.IsZero() {
-				seen = seen.Add(at.Sub(last))
+		if at, err := time.Parse(time.RFC3339, e.Timestamp); workOnly && err == nil {
+			if e.Type == "event_msg" {
+				switch e.Payload.Type {
+				case "task_complete", "turn_aborted":
+					// 停下后可能还有子代理交回，用户消息也可能先于下一轮开始。
+					stopped = at
+				case "task_started":
+					if seen.IsZero() && !pending {
+						// 首次提醒前也要累计工作时间。每次从原生记录重算，不把上次推迟后的时间再推一次。
+						seen = at
+					} else if !seen.IsZero() {
+						end := stopped
+						if end.IsZero() {
+							end = last
+						} // 旧记录缺少结束事件
+						if !end.IsZero() && at.After(end) && !end.Before(seen) {
+							seen = seen.Add(at.Sub(end))
+						}
+					}
+					stopped = time.Time{}
+				}
 			}
 			last = at
 		}
