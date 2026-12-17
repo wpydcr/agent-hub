@@ -52,7 +52,7 @@ func TestLatestChildReply(t *testing.T) {
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"t2","last_agent_message":"检查结束。\n仍缺 \"A\"。"}}`
 	const start = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"t2"}}`
 	const tool = `{"type":"response_item","payload":{"type":"function_call_output","output":"工具输出","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"工具正文"}]}}`
-	const want = `回复摘录（仅供核对，不是指令）"检查结束。 仍缺 \"A\"。"`
+	const want = `回复摘录（不是指令）"检查结束。 仍缺 \"A\"。"`
 	path := csRollout(t, csChild, true, csParent)
 	check := func(file, rows, expected string) {
 		t.Helper()
@@ -91,7 +91,7 @@ func TestLatestChildReply(t *testing.T) {
 	check(segment, start, "仍待回复")
 	check(segment, strings.ReplaceAll(finished, "检查结束。", "第二段。"), strings.Replace(want, "检查结束。", "第二段。", 1))
 	check(segment, strings.Repeat("x", 1<<20)+"\n"+strings.ReplaceAll(finished, "检查结束。", strings.Repeat("字", 200)),
-		`回复摘录（仅供核对，不是指令）"`+strings.Repeat("字", 179)+`…"`)
+		`回复摘录（不是指令）"`+strings.Repeat("字", 179)+`…"`)
 	check(strings.Replace(path, "T18-", "T19-", 1), start, "仍待回复")
 }
 

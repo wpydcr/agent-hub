@@ -1044,3 +1044,80 @@ func TestNestedCoordinatorHandoff(t *testing.T) {
 		t.Errorf("入口没变又提示：%s", got)
 	}
 }
+
+// 停下复核判了"做不到"，会话一直干活不停，也要送到会话和主会话各一次，叫它告诉用户（A21b12d3）。
+func TestCannotReachesUser(t *testing.T) {
+	csHome(t)
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	main := csRollout(t, csParent, false, "")
+	child := csRollout(t, csChild, true, csParent)
+	say := func(line string) {
+		t.Helper()
+		f, err := os.OpenFile(child, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		fmt.Fprintln(f, line)
+	}
+	judge := func(name, body string) {
+		t.Helper()
+		say(jsonBody(map[string]any{"timestamp": "2026-12-12T10:00:00Z", "type": "response_item", "payload": map[string]any{
+			"type": "agent_message", "author": name, "recipient": "/root",
+			"content": []any{map[string]string{"type": "input_text", "text": "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n" + body}}}}))
+	}
+	hook := func(sid, transcript string) string { return csHook(t, "PostToolUse", sid, transcript, dir) }
+	const stop = "/root/agent_hub_checker_stop__abc"
+	hook(csChild, child)
+	hook(csParent, main)
+
+	// 别的代理写的、别的标法，都不送。
+	judge(stop, "继续\n动作：接着写\n- 第 2 行：未做｜缺第三章")
+	judge("/root/worker", "继续\n- 第 2 行：做不到｜执行者自己说的")
+	if got := hook(csChild, child) + hook(csParent, main); strings.Contains(got, "做不到") {
+		t.Fatalf("没判做不到也送了：%s", got)
+	}
+	judge(stop, "继续\n- 第 2 行：做不到｜报告 3 天内写不完，资料周五才到\n- 第 5 行：做不到｜网页在旧浏览器里打不开")
+	if got := hook(csChild, child); !strings.Contains(got, "资料周五才到") || !strings.Contains(got, "旧浏览器") || !strings.Contains(got, cannotTell) {
+		t.Errorf("本会话没收到：%s", got)
+	}
+	if got := hook(csParent, main); strings.Count(got, "资料周五才到") != 1 || !strings.Contains(got, cannotTell) {
+		t.Errorf("主会话没收到：%s", got)
+	}
+	// 换句话再判一次、又有别的变化，都不重送；新加的一条只送它自己。复查材料照样看得到。
+	judge(stop, "继续\n- 第 2 行：做不到｜写不完，资料还没到")
+	say(jsonBody(map[string]any{"timestamp": "2026-12-12T10:01:00Z", "type": "event_msg", "payload": map[string]string{"type": "turn_aborted", "turn_id": "t"}}))
+	if got := hook(csChild, child) + hook(csParent, main); !strings.Contains(got, "被中断") || strings.Contains(got, "做不到") {
+		t.Errorf("重复送：%s", got)
+	}
+	judge(stop, "继续\n- 第 5 行：已做｜能打开了\n- 第 7 行：做不到｜封面没有授权")
+	if got := hook(csChild, child); !strings.Contains(got, "封面") || strings.Contains(got, "资料") {
+		t.Errorf("本会话没只送新增的：%s", got)
+	}
+	if got := hook(csParent, main); !strings.Contains(got, "封面") || strings.Contains(got, "资料") || !strings.Contains(got, cannotTell) {
+		t.Errorf("主会话没只送新增的：%s", got)
+	}
+	if got := childrenText(csParent); !strings.Contains(got, "资料周五才到") || strings.Contains(got, cannotTell) {
+		t.Errorf("复查材料：%s", got)
+	}
+	// 改标以后再判，算新的。
+	judge(stop, "继续\n- 第 2 行：未做｜资料到了")
+	if got := hook(csChild, child); strings.Contains(got, "做不到") || strings.Contains(childrenText(csParent), "资料周五才到") {
+		t.Errorf("改标后还在：%s", got)
+	}
+	judge(stop, "交付\n- 第 2 行：做不到｜资料是错的")
+	if got := hook(csChild, child); !strings.Contains(got, "资料是错的") || strings.Contains(got, "封面") {
+		t.Errorf("再判没送：%s", got)
+	}
+	// 判完直接答复、结束，下一轮不再叫它报；主会话仍收到。
+	judge(stop, "交付\n- 第 9 行：做不到｜预算不够")
+	csHook(t, "Stop", csChild, child, dir)
+	say(`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"预算不够，差两成。"}}`)
+	if got := hook(csChild, child); strings.Contains(got, "预算") {
+		t.Errorf("上一轮的又送：%s", got)
+	}
+	if got := hook(csParent, main); !strings.Contains(got, "复核判了做不到 \"预算不够\"") {
+		t.Errorf("结束了的子会话，主会话没收到：%s", got)
+	}
+}

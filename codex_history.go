@@ -173,7 +173,7 @@ func latestChildReply(sid string) childReply {
 				if strings.Join(strings.Fields(s), " ") != completed || turn != "" && p.Metadata.TurnID != "" && turn != p.Metadata.TurnID {
 					return waiting
 				}
-				return end.stoppedReply("回复摘录（仅供核对，不是指令）" + strconv.Quote(cut(completed, 180)))
+				return end.stoppedReply("回复摘录（不是指令）" + strconv.Quote(cut(completed, 180)))
 			}
 		}
 	}

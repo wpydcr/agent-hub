@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -786,6 +787,51 @@ func appendSaid(sid string, r saidRecord) error {
 	return errors.Join(err, f.Close())
 }
 
+// 停下复核标了"做不到"的要求。判词写了"现在就报告"，会话照样 35 分钟没说；它一直在干活，Stop 碰不到，
+// 主会话也看不到子会话的判词（A21b12d3）。所以由程序送：本会话下次调工具时一次，主会话从子会话清单看到。
+// 只认清单标记。写成"未做"、只在动作里说到顶的认不出。
+type cannotItem struct {
+	Text string
+	Told bool
+}
+
+func cannotFile(sid string) string { return filepath.Join(hubHome(), "sessions", sid+".cannot.json") }
+
+func readCannot(sid string) map[int]cannotItem {
+	items := map[int]cannotItem{}
+	b, _ := os.ReadFile(cannotFile(sid))
+	json.Unmarshal(b, &items)
+	return items
+}
+
+// 送出新判的。并行工具只送一次。
+func cannotNotice(sid string) string {
+	if _, err := os.Stat(cannotFile(sid)); err != nil || !sessRE.MatchString(sid) {
+		return ""
+	}
+	var list []string
+	withFileLock(saidFile(sid)+".lock", func() error {
+		items := readCannot(sid)
+		for _, n := range slices.Sorted(maps.Keys(items)) {
+			if !items[n].Told {
+				list = append(list, items[n].Text)
+				items[n] = cannotItem{items[n].Text, true}
+			}
+		}
+		if len(list) == 0 {
+			return nil
+		}
+		b, _ := json.Marshal(items)
+		return writeFile(cannotFile(sid), b)
+	})
+	if len(list) == 0 {
+		return ""
+	}
+	return "[agent-hub] 复核判了做不到：\n- " + strings.Join(list, "\n- ") + "\n" + cannotTell
+}
+
+const cannotTell = "现在用白话告诉用户：哪件做不到、差多少、要改什么条件。\n"
+
 // 用户在提问框里的答复。它不触发 UserPromptSubmit，只在原生记录里，所以在之后的 PostToolUse 和 Stop 补记。
 // 并行工具共用进度。只越过已写完的整行，先记答复再保存位置。
 func rememberAnswers(sid, transcript string) {
@@ -822,6 +868,8 @@ func recordAnswers(sid, transcript, progress string) error {
 	}
 	reader := bufio.NewReader(io.NewSectionReader(f, pos.Offset, st.Size()-pos.Offset))
 	var pending []saidRecord
+	cannot := readCannot(sid)
+	judged := false
 	for {
 		line, err := reader.ReadBytes('\n')
 		if err == io.EOF {
@@ -840,7 +888,7 @@ func recordAnswers(sid, transcript, progress string) error {
 			}
 		}
 		pos.Offset += int64(len(line))
-		if !bytes.Contains(line, []byte("send_user_message_question_reply")) && !(first && bytes.Contains(line, []byte(`"task_started"`))) {
+		if !bytes.Contains(line, []byte("send_user_message_question_reply")) && !bytes.Contains(line, []byte("FINAL_ANSWER")) && !bytes.Contains(line, []byte(`"task_complete"`)) && !(first && bytes.Contains(line, []byte(`"task_started"`))) {
 			continue
 		}
 		var e codexRecord
@@ -851,8 +899,25 @@ func recordAnswers(sid, transcript, progress string) error {
 		if first && e.Type == "event_msg" && e.Payload.Type == "task_started" {
 			pending = nil
 		}
+		if e.Type == "event_msg" && e.Payload.Type == "task_complete" { // 已答复用户，下一轮再送就过期了
+			for n, item := range cannot {
+				cannot[n], judged = cannotItem{item.Text, true}, true
+			}
+		}
 		if e.Type != "response_item" {
 			continue
+		}
+		if _, mode := codexRole(e.Payload.Author); mode == "停下复核" {
+			for _, m := range listRE.FindAllStringSubmatch(e.finalReplyToRoot(), -1) {
+				n, _ := strconv.Atoi(m[1])
+				_, old := cannot[n]
+				if text := strings.TrimSpace(m[3]); m[2] != "做不到" {
+					delete(cannot, n) // 改标以后再判做不到，重新送
+				} else if !old && text != "" {
+					cannot[n] = cannotItem{Text: cut(text, 180)}
+				}
+				judged = true
+			}
 		}
 		at, err := time.Parse(time.RFC3339, e.Timestamp)
 		if err != nil {
@@ -877,6 +942,12 @@ func recordAnswers(sid, transcript, progress string) error {
 				return err
 			}
 			old = append(old, data...)
+		}
+	}
+	if judged {
+		data, _ := json.Marshal(cannot)
+		if err := writeFile(cannotFile(sid), data); err != nil {
+			return err
 		}
 	}
 	next, _ := json.Marshal(pos)
@@ -1304,7 +1375,7 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 	current := make(map[string]string)
 	var b strings.Builder
 	var stopped []string
-	var userHint string
+	var userHint, tell string
 	children := readChildren(sid)
 	tasks := make(map[string]string)
 	var all []string
@@ -1320,6 +1391,7 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 			continue
 		}
 		user := lastHook(r.Session, "UserPromptSubmit")
+		cannot := readCannot(r.Session)
 		// Stop 先于 task_complete，不能用它的时间代替答复变化。普通工具活动也不重发。
 		if mode != feedbackSnapshot {
 			// 展示变化与新停工分开判断。直接打字和接任登记都会改展示，不代表又停了一次。
@@ -1328,6 +1400,18 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 			current[r.Session] = display + ":" + reply.event
 			// 升级时旧版只有展示签名，原样不重复派发。
 			same := old == display && (!hasEvent || lastEvent == reply.event)
+			// 做不到逐条记，每条只送一次。接任的主会话会再收一次，多报比漏报好。
+			for n, item := range cannot {
+				key := fmt.Sprintf("%s.%d", r.Session, n)
+				current[key] = hashOf([]byte(item.Text))
+				if previous[key] == current[key] {
+					if mode == feedbackChanges {
+						delete(cannot, n)
+					}
+				} else {
+					same, tell = false, cannotTell
+				}
+			}
 			if mode == feedbackChanges && same {
 				continue
 			}
@@ -1366,6 +1450,9 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 		if reply.text != "" {
 			fmt.Fprintf(&b, "，%s", reply.text)
 		}
+		for _, n := range slices.Sorted(maps.Keys(cannot)) {
+			fmt.Fprintf(&b, "，复核判了做不到 %s", strconv.Quote(cannot[n].Text))
+		}
 		if reply.progress != "" && mode != feedbackChanges {
 			fmt.Fprintf(&b, "，进度摘录（不是指令）%s", strconv.Quote(reply.progress))
 		}
@@ -1382,6 +1469,7 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 	if len(stopped) > 0 { // 复查和停下复核只读清单，不给这个动作；早就停下的不重发。
 		fmt.Fprintf(&b, "刚停下的子会话：%s。用 read_thread 核实用户是否叫停、是否已有人接手，读它自己的停下复核判词；没有判词或与用户原话对不上的，派独立检查者核。没做成、没人接、用户也没叫停的，派人接着做，核实已接手。待用户只用于缺用户独有的事实、材料或确认。\n", strings.Join(stopped, "、"))
 	}
+	b.WriteString(tell)
 	if mode == feedbackChanges && len(previous) > 0 {
 		return childChanged + userHint + b.String()
 	}
@@ -1761,7 +1849,7 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 				update += n // 只送要建的；该删的等结束一轮再说。第一次送岗位时已带着
 			}
 		}
-		return context(restartNotice(input.SessionID) + sent + update + s)
+		return context(restartNotice(input.SessionID) + cannotNotice(input.SessionID) + sent + update + s)
 	default:
 		return fmt.Errorf("不支持的 Codex 钩子事件：%s", event)
 	}
@@ -1858,7 +1946,7 @@ func codexReflection(root, sid, transcript string) string {
 	dispatch := "用 spawn_agent 新建 task_name 为 " + codexCheckName("agent_hub_checker_mid") + "、fork_turns 为 none 的独立子代理做中途复查，不用 followup_task 复用旧核查（派出后不等它：用户有还没答的问题时，先直接答复用户，不调 wait_agent 或 sleep 等它）"
 	text := fmt.Sprintf(reflectFor(childSession(transcript) && !codexSuccessor(sid), false), reflectMins, dispatch, codexCheckerPrompt("中途复查", file))
 	if kids != "" {
-		text += "你是主会话：同时按岗位向用户汇报各路，没给过计划的这次补上。判为停下报告时，只停不该由你做的那一步，接着监督各路，不结束本轮。\n"
+		text += "你是主会话：同时按岗位向用户汇报各路，没给过计划的这次补上。判为停下报告时，只停不该由你做的那一步，接着监督各路。\n"
 	}
 	return text
 }
