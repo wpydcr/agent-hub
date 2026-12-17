@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -340,7 +341,19 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 		return string(b)
 	}
 	ok := result(name, "FINAL_ANSWER", "交付")
-	tidy := event(map[string]any{"type": "CommandExecution", "exit_code": 0})
+	command := func(status string, code any, argv ...string) string {
+		return event(map[string]any{"type": "CommandExecution", "status": status, "exit_code": code, "command": argv})
+	}
+	tidy := command("completed", 0, "pwsh", "-Command", "Get-Item -LiteralPath report.md")
+	write := command("completed", 0, "pwsh", "-Command", "Set-Content report.md changed")
+	wrapped := func(script string) string {
+		var data []byte
+		for _, c := range []byte(script) {
+			data = append(data, c, 0)
+		}
+		return command("completed", 0, "pwsh.exe", "-Command", ". 'Use-CodexTemp.ps1' -SessionId 'session' -EncodedScript '"+base64.StdEncoding.EncodeToString(data)+"'; exit $global:CodexStorageExitCode")
+	}
+	clean := ". 'Temp-Lifecycle.ps1'; if(-not (Remove-CodexTemporaryJob -Path $job)){Get-Process}"
 	started := `{"type":"event_msg","payload":{"type":"task_started"}}`
 	report := jsonBody(map[string]any{"type": "response_item", "payload": map[string]any{"type": "function_call_output", "name": "send_message_to_thread",
 		"output": "<codex_delegation> <source_thread_id>" + csChild + "</source_thread_id> <input>第三章写完</input> </codex_delegation>"}})
@@ -437,10 +450,9 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 				rows = codexCorrection + "\n"
 				check(action+"\n", false, true)
 				check(next, active, false)
-				edit := strings.Contains(action, "FileChange")
-				check(action+"\n", active, edit) // 判交付后只跑命令是收尾（A21b2c1f1）
-				// 等判词时动了手：判继续只叫接着做（A21b2c1f）；判交付时改过文件才叫立刻复核。
-				for verdict, now := range map[string]bool{"继续": false, "交付": edit} {
+				check(action+"\n", active, true) // 命令失败或编辑文件均需重核。
+				// 等判词时动了手：判继续只叫接着做（A21b2c1f）；判交付时这两种情况都要复核。
+				for verdict, now := range map[string]bool{"继续": false, "交付": true} {
 					t.Setenv("AGENT_HUB_HOME", t.TempDir())
 					rows = codexCorrection + "\n"
 					if reason := check(prepare+"\n"+done+action+"\n"+result(name, "FINAL_ANSWER", verdict)+"\n", active, now || verdict == "继续"); strings.Contains(reason, "现在在") != now {
@@ -488,6 +500,24 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 		{"blocked", done + result(name, "FINAL_ANSWER", "阻塞"), false},
 		{"later action", done + ok + "\n" + event(map[string]any{"type": "FileChange"}), true},
 		// 判交付后的收尾命令（A21b2c1f1）：同一轮放行；宿主又开一轮再跑、改过文件、清单有未做的照旧拦。
+		{"process query and cleanup", done + ok + "\n" + wrapped("Get-Process -Name example | Select-Object Name, Path; "+clean), false},
+		{"query then write and cleanup", done + ok + "\n" + wrapped("Get-Process -Name example | Select-Object Name, Path; Set-Content $file $text; "+clean), true},
+		{"verify cleanup", done + ok + "\n" + wrapped(clean+" else {Get-ChildItem $job | Measure-Object | Select-Object Count}"), false},
+		{"cleanup only", done + ok + "\n" + wrapped(clean), false},
+		{"cleanup and write", done + ok + "\n" + wrapped(clean+"; Add-Content index.html changed"), true},
+		{"cleanup with redirect", done + ok + "\n" + wrapped(clean+"; Get-Content $draft > $target"), true},
+		{"cleanup with failed exit", done + ok + "\n" + command("completed", 1, "git", "status") + "\n" + wrapped(clean), true},
+		{"missing exit", done + ok + "\n" + command("completed", nil, "git", "status"), true},
+		{"bad status", done + ok + "\n" + command("failed", 0, "git", "status"), true},
+		{"plain status", done + ok + "\n" + command("completed", 0, "git", "status", "--short"), false},
+		{"write while waiting", activity("started") + "\n" + write + "\n" + activity("completed") + "\n" + ok + "\n" + tidy, true},
+		{"write then read", done + ok + "\n" + write + "\n" + tidy, true},
+		{"unknown script", done + ok + "\n" + command("completed", 0, "python", "publish.py"), true},
+		{"redirect", done + ok + "\n" + command("completed", 0, "sh", "-c", "cat draft > index.html"), true},
+		{"report while waiting", done + report + "\n" + ok + "\n" + tidy, true},
+		{"report then duplicate", done + ok + "\n" + report + "\n" + ok + "\n" + tidy, true},
+		{"report before checker starts", report + "\n" + tidy + "\n" + done + ok, true},
+		{"turn before checker starts", started + "\n" + tidy + "\n" + done + ok, true},
 		{"tidy after delivery", done + ok + "\n" + tidy, false},
 		{"tidy, then idle turn", done + ok + "\n" + tidy + "\n" + started, false},
 		{"verdict in next turn, then tidy", activity("started") + "\n" + started + "\n" + activity("completed") + "\n" + ok + "\n" + tidy, false},
