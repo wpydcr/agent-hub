@@ -1177,9 +1177,10 @@ func timerNotice(sid string, opened bool) string {
 	running, ours := opened || childrenRunning(sid, 0), hasTimer(sid)
 	switch {
 	case running && !ours:
-		return "[agent-hub 定时兜底] 有归你协调的子会话在跑，本会话没有兜底的定时提醒。现在用 automation_update 建：kind 为 heartbeat，destination 为 thread，间隔按计划定。正文以“" + timerMark + "”开头，写：核子会话有没有跑偏目标、到点没报、停了没人接；全部结束就删掉本提醒。不在本轮里 sleep 等，只剩等子会话时 Goal 照原生规则标 blocked，否则提醒送不到。\n"
-	case !running && ours && (len(readChildren(sid)) > 0 || successorOf(sid) != ""): // 刚派出、还没登记的不算停了
-		return "[agent-hub 定时兜底] 没有子会话在跑，“" + timerMark + "”定时提醒还开着。要接着做的先派人接，都结束了就删掉它。\n"
+		return "[agent-hub 定时兜底] 有子会话在跑，还没建兜底提醒。用 automation_update 建：kind heartbeat，destination thread，间隔按计划定。正文以“" + timerMark + "”开头，写：核子会话有没有跑偏目标、到点没报、停了没人接；全做成或用户叫停才删本提醒。不在本轮里 sleep 等，只剩等子会话时 Goal 照原生规则标 blocked，否则提醒送不到。\n"
+	// 刚派出、还没登记的不算停了。原来写"都结束了就删"，主会话把都停了当成结束：一天两次各路受阻、没做成就删了，条件恢复后没有会话会醒（A20e3a）。
+	case !running && ours && (len(readChildren(sid)) > 0 || successorOf(sid) != ""):
+		return "[agent-hub 定时兜底] 子会话都停了，“" + timerMark + "”还开着。没做成的派人接，全做成、已交接或用户叫停才删它。\n"
 	}
 	return ""
 }
@@ -1540,7 +1541,7 @@ func renderChildFeedback(sid string, mode feedbackMode, file string) string {
 		return ""
 	}
 	if len(stopped) > 0 { // 复查和停下复核只读清单，不给这个动作；早就停下的不重发。
-		fmt.Fprintf(&b, "刚停下的子会话：%s。用 read_thread 核实用户是否叫停、是否已有人接手，读它自己的停下复核判词；没有判词或与用户原话对不上的，派独立检查者核。没做成、没人接、用户也没叫停的，派人接着做，核实已接手。待用户只用于缺用户独有的事实、材料或确认。\n", strings.Join(stopped, "、"))
+		fmt.Fprintf(&b, "刚停下的子会话：%s。用 read_thread 核用户是否叫停、是否有人接手，读它的停下复核判词；没判词或对不上用户原话的，派独立检查者核。没做成、没人接、用户也没叫停的，派人接着做，核实已接手；等外部恢复的，叫它留好接续脚本或提醒。待用户只用于缺用户独有的事实、材料或确认。\n", strings.Join(stopped, "、"))
 	}
 	b.WriteString(tell)
 	if mode == feedbackChanges && len(previous) > 0 {
@@ -1976,8 +1977,9 @@ func codexReflection(root, sid, transcript string) string {
 	}
 	// exec 长等时内部调用仍触发钩子，模型不采样，注入会叠起来，返回后一次派多个复查（那台电脑 12-13，A21a5d）。
 	// 间隔从模型看到上一条注入时起算；还没看到时只刷新摘要，不再注入。
-	// 主会话照挂钟算：它停着时子会话还在干活。
-	seen, pending, checking := codexReflectSeen(transcript, len(reportingThreads(sid)) == 0)
+	// 有子会话在跑的主会话照挂钟算：它停着时子会话还在干活。都停了只剩兜底提醒叫醒它，照干活时间算，否则每半小时派一次复查。
+	// ponytail: 只看直属。直属停了、间接下级还在跑时也照干活时间算；真实出现再沿 reportingThreads 查
+	seen, pending, checking := codexReflectSeen(transcript, !childrenRunning(sid, 0))
 	if now().Sub(seen) < reflectEvery {
 		writeFile(filepath.Join(hubHome(), "sessions", sid+".reflect"), []byte(seen.Format(time.RFC3339)))
 		return ""

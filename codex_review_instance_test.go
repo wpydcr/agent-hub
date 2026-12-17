@@ -259,6 +259,16 @@ func TestCodexReflectionSkipsIdleGaps(t *testing.T) {
 	if !check(csParent, 61) {
 		t.Fatal("有子会话的主会话停着时，子会话还在干活，应照挂钟算")
 	}
+	// 子会话都停了，只有兜底提醒定时叫醒主会话：照干活时间算。
+	csRollout(t, csChild, true, csParent)
+	f, _ := os.OpenFile(codexRollouts(csChild)[0], os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString(`{"type":"response_item","timestamp":"` + ts(1) + `","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"等恢复"}]}}` + "\n")
+	f.WriteString(`{"type":"event_msg","timestamp":"` + ts(1) + `","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"等恢复"}}` + "\n")
+	f.Close()
+	os.WriteFile(filepath.Join(dir, csParent+".reflect"), []byte(ts(0)), 0600)
+	if check(csParent, 61) {
+		t.Fatal("子会话都停了，主会话刚醒来就要求中途复查")
+	}
 }
 
 // 父会话只收到 started。用子会话本轮的终态或最后进展判断能否再派。

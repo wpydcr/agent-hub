@@ -406,7 +406,7 @@ func TestStoppedChildMarked(t *testing.T) {
 	csHook(t, "Stop", csChild, tr, dir)
 	b, _ := json.Marshal(hookSeen{Time: time.Date(2026, 12, 15, 19, 10, 0, 0, time.UTC)})
 	writeFile(hookSeenFile(csChild, "Stop"), b)
-	const duty = "派人接着做"
+	const duty = "派人接着做，核实已接手；等外部恢复的，叫它留好接续脚本或提醒"
 	trP := codexRollouts(csParent)[0]
 	csHook(t, "PostToolUse", csParent, trP, dir)
 	if p := childrenText(csParent); !strings.Contains(p, "仍待回复") || strings.Contains(p, "已停") || strings.Contains(p, duty) {
@@ -860,8 +860,9 @@ func TestTimerNotice(t *testing.T) {
 	if got := csHook(t, "PostToolUse", csParent, parent, dir); strings.Contains(got, "automation_update") {
 		t.Errorf("每次调工具都送：%s", got)
 	}
-	if got := csHook(t, "UserPromptSubmit", csParent, parent, dir); !strings.Contains(got, "automation_update") {
-		t.Errorf("没提醒建定时：%s", got)
+	// 正文存进宿主后每次醒来都读它。写成"结束就删"，各路受阻、没做成也会被删（A20e3a）。
+	if got := csHook(t, "UserPromptSubmit", csParent, parent, dir); !strings.Contains(got, "automation_update") || !strings.Contains(got, "全做成或用户叫停才删本提醒") {
+		t.Errorf("没提醒建定时，或删除条件不对：%s", got)
 	}
 	for _, bad := range [][4]string{{"cron", "ACTIVE", csParent}, {"heartbeat", "PAUSED", csParent}, {"heartbeat", "ACTIVE", csChild2}, {"heartbeat", "ACTIVE", csParent, "每天核对订单"}} {
 		toml(bad[0], bad[1], bad[2], cmp.Or(bad[3], timerMark+"核进度"))
@@ -883,14 +884,14 @@ func TestTimerNotice(t *testing.T) {
 	timerOnce(csParent, "Stop")
 	emit(`{"timestamp":"2026-12-12T12:09:59Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"做完了"}]}}`)
 	emit(`{"timestamp":"2026-12-12T12:10:00Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"做完了"}}`)
-	if got := timerOnce(csParent, "Stop"); !strings.Contains(got, "就删掉它") {
+	if got := timerOnce(csParent, "Stop"); !strings.Contains(got, "全做成、已交接或用户叫停才删它") {
 		t.Errorf("子会话都停了，没提醒删定时：%s", got)
 	}
 	// 子会话交接走以后，旧主会话自己的提醒也要删。
 	os.Remove(childrenFile(csParent))
 	writeFile(successorFile(csParent), []byte(csLate))
 	writeFile(filepath.Join(hubHome(), "sessions", csParent+".timer-Stop"), nil)
-	if got := timerOnce(csParent, "Stop"); !strings.Contains(got, "就删掉它") {
+	if got := timerOnce(csParent, "Stop"); !strings.Contains(got, "全做成、已交接或用户叫停才删它") {
 		t.Errorf("子会话转走后没提醒删定时：%s", got)
 	}
 	toml("heartbeat", "ACTIVE", csParent, "每周账目")
