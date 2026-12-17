@@ -490,15 +490,22 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 			}
 			test := func(at time.Time, last string, want bool, action string) {
 				t.Helper()
+				t.Setenv("AGENT_HUB_HOME", t.TempDir())
 				stamped := strings.Replace(prepare, "{", fmt.Sprintf("{\"timestamp\":%q,", at.Format(time.RFC3339Nano)), 1)
 				rows := codexCorrection + "\n" + stamped + "\n" + activity("started") + "\n" + action + "\n" + activity("completed") + "\n" + ok + "\n" + action + "\n"
 				if err := os.WriteFile(tr, []byte(rows), 0600); err != nil {
 					t.Fatal(err)
 				}
 				turn, _ := codexStopTurn(tr, sid, last)
-				if turn.acted != want {
-					t.Errorf("%s: recheck=%v, want %v", last, turn.acted, want)
+				if got := strings.Contains(stopReason("codex", sid, tr, turn), filepath.Base(path)); got != want {
+					t.Errorf("%s: recheck=%v, want %v", last, got, want)
 				}
+			}
+			// 带行号的链接指同一个文件。漏去行号时，每次重核后答复还是这个链接，会一直拦。
+			for _, at := range []string{":5", ":5:3"} {
+				lined := strings.Replace(link, "#L1", at, 1)
+				test(info.ModTime().Add(time.Minute), lined, false, tidy)
+				test(info.ModTime().Add(-time.Minute), lined, true, tidy)
 			}
 			before, after := info.ModTime().Add(-time.Minute), info.ModTime().Add(time.Minute)
 			tool := event(map[string]any{"type": "McpToolCall", "server": "node_repl", "tool": "js", "status": "completed"})

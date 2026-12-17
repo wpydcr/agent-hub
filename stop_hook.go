@@ -56,7 +56,7 @@ type stopTurn struct {
 	hub        []string // Claude：本轮派出、还没交回的 agent-hub 子代理（A21a12）
 	check      stopCheck
 	work       string
-	list       string // 停下复核清单没交代清的地方；空表示清单合格或本轮不查（A21b12）
+	list       string // 停下复核清单没交代清的地方；空表示清单合格或本轮不查（A21b12）；也放答复链接失效的文件
 	handoff    bool   // 本会话已交出任务、接任者已开工，且交接后无新工作
 }
 
@@ -578,19 +578,24 @@ func (item codexStopItem) failedCheck() bool {
 // 命令和工具写文件可以没有 FileChange。只查答复链接指向的本地交付物，不猜命令用途，也不遍历工作区。
 var deliveryLink = regexp.MustCompile(`\]\(((?:[^()\r\n]|\([^()\r\n]*\))+)\)`)
 
-func changedDelivery(last string, since time.Time) bool {
+// 答复常写"文件:行号"或"文件:行:列"。
+var lineSuffix = regexp.MustCompile(`(:\d+)+$`)
+
+// 返回复核派出后改过或已不在的那个文件；没有返回空。
+func changedDelivery(last string, since time.Time) string {
 	for _, link := range deliveryLink.FindAllStringSubmatch(last, -1) {
 		target, _, _ := strings.Cut(link[1], "#")
 		path, err := url.PathUnescape(target)
 		if err != nil || !filepath.IsAbs(path) || strings.HasPrefix(filepath.ToSlash(path), "//") {
 			continue
 		}
+		path = lineSuffix.ReplaceAllString(path, "")
 		info, err := os.Stat(path)
 		if os.IsNotExist(err) || (err == nil && info.Mode().IsRegular() && !since.IsZero() && info.ModTime().After(since)) {
-			return true
+			return path
 		}
 	}
-	return false
+	return ""
 }
 
 func codexStopTurn(transcript, sid, last string) (stopTurn, bool) {
@@ -605,7 +610,11 @@ func codexStopTurn(transcript, sid, last string) (stopTurn, bool) {
 		}
 		// 清单完整且没有新工作时，查询和清理免重核。派出后改写或移走交付物的仍要核对。
 		if t.list == "" && check.verdict == "交付" && !t.recheck && !t.edited {
-			t.acted = changedDelivery(last, t.reviewedAt)
+			t.acted = false
+			// 写明是哪个文件：只说"跑过命令"，会话不知道要改链接，重核后照样被拦，停不下来。
+			if path := changedDelivery(last, t.reviewedAt); path != "" {
+				t.list = "复核派出后，答复链接的文件改过或已不在：" + path + "。已不在的先改掉链接。"
+			}
 		}
 	}
 	return t, child
