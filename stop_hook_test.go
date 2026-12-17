@@ -342,6 +342,9 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 	ok := result(name, "FINAL_ANSWER", "交付")
 	run := func(code int) string { return event(map[string]any{"type": "CommandExecution", "exit_code": code}) }
 	tidy := run(0)
+	diagnostic := func(exit int, text string) string {
+		return event(map[string]any{"type": "CommandExecution", "exit_code": exit, "aggregated_output": text})
+	}
 	started := `{"type":"event_msg","payload":{"type":"task_started"}}`
 	report := jsonBody(map[string]any{"type": "response_item", "payload": map[string]any{"type": "function_call_output", "name": "send_message_to_thread",
 		"output": "<codex_delegation> <source_thread_id>" + csChild + "</source_thread_id> <input>第三章写完</input> </codex_delegation>"}})
@@ -438,10 +441,9 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 				rows = codexCorrection + "\n"
 				check(action+"\n", false, true)
 				check(next, active, false)
-				edit := strings.Contains(action, "FileChange")
-				check(action+"\n", active, edit) // 判交付后只跑命令是收尾，退出码 1 也是（A21b2c1f1）
-				// 等判词时动了手：判继续只叫接着做（A21b2c1f）；判交付时改过文件才叫立刻复核。
-				for verdict, now := range map[string]bool{"继续": false, "交付": edit} {
+				check(action+"\n", active, true) // 检查明确失败或有文件编辑。
+				// 等判词时动了手：判继续只叫接着做（A21b2c1f）；判交付时这两种情况都要核对。
+				for verdict, now := range map[string]bool{"继续": false, "交付": true} {
 					t.Setenv("AGENT_HUB_HOME", t.TempDir())
 					rows = codexCorrection + "\n"
 					if reason := check(prepare+"\n"+done+action+"\n"+result(name, "FINAL_ANSWER", verdict)+"\n", active, now || verdict == "继续"); strings.Contains(reason, "现在在") != now {
@@ -474,6 +476,43 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 			}
 		})
 	}
+	t.Run("linked delivery", func(t *testing.T) {
+		root := t.TempDir()
+		for _, file := range []string{"report final.md", "index.html", "report (2).md"} {
+			path := filepath.Join(root, file)
+			if err := os.WriteFile(path, []byte("verified"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			link := "[result](" + strings.ReplaceAll(filepath.ToSlash(path), " ", "%20") + "#L1)"
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			test := func(at time.Time, last string, want bool, action string) {
+				t.Helper()
+				stamped := strings.Replace(prepare, "{", fmt.Sprintf("{\"timestamp\":%q,", at.Format(time.RFC3339Nano)), 1)
+				rows := codexCorrection + "\n" + stamped + "\n" + activity("started") + "\n" + action + "\n" + activity("completed") + "\n" + ok + "\n" + action + "\n"
+				if err := os.WriteFile(tr, []byte(rows), 0600); err != nil {
+					t.Fatal(err)
+				}
+				turn, _ := codexStopTurn(tr, sid, last)
+				if turn.acted != want {
+					t.Errorf("%s: recheck=%v, want %v", last, turn.acted, want)
+				}
+			}
+			before, after := info.ModTime().Add(-time.Minute), info.ModTime().Add(time.Minute)
+			tool := event(map[string]any{"type": "McpToolCall", "server": "node_repl", "tool": "js", "status": "completed"})
+			test(after, link, false, tool)
+			test(before, link, true, tool)
+			test(after, link, false, tidy)
+			test(before, link, true, tidy)
+			test(before, "[source](https://example.org/index.html)", false, tidy)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			test(after, link, true, tidy)
+		}
+	})
 	for _, tc := range []struct {
 		label, extra string
 		block        bool
@@ -489,7 +528,11 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 		{"blocked", done + result(name, "FINAL_ANSWER", "阻塞"), false},
 		{"later action", done + ok + "\n" + event(map[string]any{"type": "FileChange"}), true},
 		// 判交付后的收尾命令（A21b2c1f1）：同一轮放行；宿主又开一轮再跑、改过文件、清单有未做的照旧拦。
-		// 不按命令文字认收尾（5e932e9 的词表把真实的纯收尾又拦回来）：只看轮次和汇报。
+		// 退出码或输出单独出现都不能证明检查失败。
+		{"assertion failed then query", done + ok + "\n" + diagnostic(1, "Traceback (most recent call last):\r\nAssertionError: mismatch\r\n") + "\n" + tidy, true},
+		{"failed test while waiting", activity("started") + "\n" + diagnostic(1, "--- FAIL: TestPage (0.01s)") + "\n" + activity("completed") + "\n" + ok, true},
+		{"quoted failure", done + ok + "\n" + diagnostic(0, "AssertionError: old"), false},
+		{"process gone", done + ok + "\n" + diagnostic(1, "Process not found"), false},
 		{"tidy while waiting", activity("started") + "\n" + tidy + "\n" + activity("completed") + "\n" + ok + "\n" + tidy, false},
 		{"no match while waiting", activity("started") + "\n" + run(1) + "\n" + activity("completed") + "\n" + ok, false},
 		{"gone check after delivery", done + ok + "\n" + tidy + "\n" + run(1), false},

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -44,18 +45,19 @@ const (
 )
 
 type stopTurn struct {
-	round   int // 本轮起点在会话记录里的行号；0 表示没找到起点
-	ask     bool
-	acted   bool
-	recheck bool // 复核派出后又开了一轮、子会话来了汇报，之后跑过命令
-	edited  bool // 上次复核派出后出现过文件改动，随后查询不能覆盖
-	actedAt int  // 最后一次动手的行号
-	waiting bool
-	hub     []string // Claude：本轮派出、还没交回的 agent-hub 子代理（A21a12）
-	check   stopCheck
-	work    string
-	list    string // 停下复核清单没交代清的地方；空表示清单合格或本轮不查（A21b12）
-	handoff bool   // 本会话已交出任务、接任者已开工，且交接后无新工作
+	round      int // 本轮起点在会话记录里的行号；0 表示没找到起点
+	ask        bool
+	acted      bool
+	recheck    bool      // 复核派出后有新工作或检查失败，后续查询不能覆盖
+	reviewedAt time.Time // 本次复核派出时的记录时间
+	edited     bool      // 上次复核派出后出现过文件改动，随后查询不能覆盖
+	actedAt    int       // 最后一次动手的行号
+	waiting    bool
+	hub        []string // Claude：本轮派出、还没交回的 agent-hub 子代理（A21a12）
+	check      stopCheck
+	work       string
+	list       string // 停下复核清单没交代清的地方；空表示清单合格或本轮不查（A21b12）
+	handoff    bool   // 本会话已交出任务、接任者已开工，且交接后无新工作
 }
 
 // 本会话的 review：命令参数里有 review --tool 和本会话 ID。在别的会话记录上跑的 review（测试、回放）不算（a14b3501 第 6174 行）。
@@ -531,13 +533,14 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 							break
 						}
 						t.handoff = item.ownHandoff(sid)
-						t.recheck = t.recheck || nextTurn || followUp
+						t.recheck = t.recheck || nextTurn || followUp || (check.path != "" && item.failedCheck())
 					}
 					t.acted, t.actedAt = !reviewed, n
 					// 命令和编辑会使放行失效，但不能撤销检查者要求的工作。
 					// 只有新的有效复核才能替换上次决定及待核对的执行记录。
 					if reviewed {
 						check = stopCheck{path: path}
+						t.reviewedAt, _ = time.Parse(time.RFC3339Nano, e.Timestamp)
 						work, t.edited = "", false
 						nextTurn, followUp, t.recheck = false, false, false
 					}
@@ -565,6 +568,31 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 	return t, child
 }
 
+// 未命中也可能退出 1，成功查询也可能打印旧错误。只认失败退出且有明确的检查失败诊断。
+var checkFailure = regexp.MustCompile(`(?m)^(?:AssertionError\b|--- FAIL: |FAIL(?:\r?$|\t)|FAILED .+ - )`)
+
+func (item codexStopItem) failedCheck() bool {
+	return item.ExitCode != nil && *item.ExitCode != 0 && item.Output != nil && checkFailure.MatchString(*item.Output)
+}
+
+// 命令和工具写文件可以没有 FileChange。只查答复链接指向的本地交付物，不猜命令用途，也不遍历工作区。
+var deliveryLink = regexp.MustCompile(`\]\(((?:[^()\r\n]|\([^()\r\n]*\))+)\)`)
+
+func changedDelivery(last string, since time.Time) bool {
+	for _, link := range deliveryLink.FindAllStringSubmatch(last, -1) {
+		target, _, _ := strings.Cut(link[1], "#")
+		path, err := url.PathUnescape(target)
+		if err != nil || !filepath.IsAbs(path) || strings.HasPrefix(filepath.ToSlash(path), "//") {
+			continue
+		}
+		info, err := os.Stat(path)
+		if os.IsNotExist(err) || (err == nil && info.Mode().IsRegular() && !since.IsZero() && info.ModTime().After(since)) {
+			return true
+		}
+	}
+	return false
+}
+
 func codexStopTurn(transcript, sid, last string) (stopTurn, bool) {
 	t, child := codexTurnState(transcript, sid)
 	t.ask = strings.ContainsAny(lastPara(last), "？?")
@@ -575,13 +603,9 @@ func codexStopTurn(transcript, sid, last string) (stopTurn, bool) {
 		} else {
 			t.list = "无法核对本轮输入，请重新复核。" + err.Error()
 		}
-		// 判了交付、清单也没缺：同一轮里等判词时和判完后的命令是收尾，不叫它整份重核。真实记录 13 例只因动过手而重核，
-		// 判词都没变，用户还收到两份答复（A21b2c1f1）。后续查询不能覆盖先前的编辑或新工作。
-		// 不按命令文字认"收尾"：5e932e9 的词表把其中 8 例纯收尾又拦回来，还得写进某台电脑自己的脚本名。
-		// 也不按退出码认：清理后查"进程没了、目录没了"，没找到就是退出码 1。
-		// ponytail: 同一轮里用命令改文件的也放过；记录里分不出，真因此漏了错再收紧
+		// 清单完整且没有新工作时，查询和清理免重核。派出后改写或移走交付物的仍要核对。
 		if t.list == "" && check.verdict == "交付" && !t.recheck && !t.edited {
-			t.acted = false
+			t.acted = changedDelivery(last, t.reviewedAt)
 		}
 	}
 	return t, child
