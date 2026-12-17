@@ -701,8 +701,8 @@ func reviewReminder(tool, sid, transcript string) string {
 	if err != nil {
 		return "交付前复核入口不可用：" + err.Error() + "\n"
 	}
-	// 条件与 Stop 的甲、乙同一判据；没接入项目的会话也一样（A21b2c1a）
-	return "[agent-hub 交付前复核] 这一轮改了文件、跑了命令，或要在结尾向用户提问时，准备结束前在 " + shellName + " 运行 `" + command + "`，按输出做。没接入 agent-hub 项目的会话也一样。\n"
+	// 条件与 Stop 的甲、乙同一判据；定时空查的例外只管会话自己派的，Stop 照旧（A21a5g）；没接入项目的会话也一样（A21b2c1a）
+	return "[agent-hub 交付前复核] 这一轮改了文件、跑了命令，或结尾要向用户提问，结束前在 " + shellName + " 运行 `" + command + "`，按输出做。没接入项目的也一样。定时检查没改东西、没新情况的不用。\n"
 }
 
 // 本会话的 review 命令（按运行平台的 shell 写）。结束拦截（stop_hook.go）也用它。

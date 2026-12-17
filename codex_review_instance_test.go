@@ -215,6 +215,52 @@ func TestCodexReflectionNoStackDuringExec(t *testing.T) {
 	}
 }
 
+// 每小时醒来干 4 分钟的检查会话：停着的时间不算进 30 分钟（A21a5g）。
+// 去掉扣除 → 第 60 分钟就注入，红；主会话也扣 → 最后一段红。
+func TestCodexReflectionSkipsIdleGaps(t *testing.T) {
+	isolateReview(t)
+	dir := filepath.Join(hubHome(), "sessions")
+	os.MkdirAll(dir, 0700)
+	base := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	before := now
+	t.Cleanup(func() { now = before })
+	at := func(m int) { now = func() time.Time { return base.Add(time.Duration(m) * time.Minute) } }
+	ts := func(m int) string { return base.Add(time.Duration(m) * time.Minute).Format(time.RFC3339) }
+	say := func(m int) string {
+		return `{"type":"response_item","timestamp":"` + ts(m) + `","payload":{"type":"function_call","name":"exec"}}`
+	}
+	start := func(m int) string {
+		return `{"type":"event_msg","timestamp":"` + ts(m) + `","payload":{"type":"task_started"}}`
+	}
+	tr := filepath.Join(t.TempDir(), "native.jsonl")
+	rows := []string{codexCorrection, start(0),
+		`{"type":"response_item","timestamp":"` + ts(0) + `","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"[agent-hub 定期反思] 距上次反思已过 30 分钟。"}]}}`,
+		say(0), say(4)}
+	check := func(sid string, m int) bool {
+		at(m)
+		os.WriteFile(tr, []byte(strings.Join(rows, "\n")+"\n"), 0600)
+		return codexReflection("", sid, tr) != ""
+	}
+	os.WriteFile(filepath.Join(dir, "idle.reflect"), []byte(ts(0)), 0600)
+	for m := 60; m <= 360; m += 60 { // 每小时一轮，每轮 4 分钟：到这里一共干了 28 分钟
+		rows = append(rows, start(m), say(m))
+		if check("idle", m+1) {
+			t.Fatalf("第 %d 分钟：刚醒来就要求中途复查", m)
+		}
+		rows = append(rows, say(m+4))
+	}
+	rows = append(rows, start(420), say(420))
+	if !check("idle", 423) {
+		t.Fatal("干活累计满 30 分钟，没要求中途复查")
+	}
+	rows = rows[:7] // 第 60 分钟醒来
+	os.WriteFile(filepath.Join(dir, csParent+".reflect"), []byte(ts(0)), 0600)
+	os.WriteFile(childrenFile(csParent), []byte(`[{"session":"`+csChild+`"}]`), 0600)
+	if !check(csParent, 61) {
+		t.Fatal("有子会话的主会话停着时，子会话还在干活，应照挂钟算")
+	}
+}
+
 // 父会话只收到 started。用子会话本轮的终态或最后进展判断能否再派。
 func TestCodexReflectionCheckerProgress(t *testing.T) {
 	isolateReview(t)

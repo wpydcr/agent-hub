@@ -1976,7 +1976,8 @@ func codexReflection(root, sid, transcript string) string {
 	}
 	// exec 长等时内部调用仍触发钩子，模型不采样，注入会叠起来，返回后一次派多个复查（那台电脑 12-13，A21a5d）。
 	// 间隔从模型看到上一条注入时起算；还没看到时只刷新摘要，不再注入。
-	seen, pending, checking := codexReflectSeen(transcript)
+	// 主会话照挂钟算：它停着时子会话还在干活。
+	seen, pending, checking := codexReflectSeen(transcript, len(reportingThreads(sid)) == 0)
 	if now().Sub(seen) < reflectEvery {
 		writeFile(filepath.Join(hubHome(), "sessions", sid+".reflect"), []byte(seen.Format(time.RFC3339)))
 		return ""

@@ -413,6 +413,7 @@ func readCodex(transcript string, visit func(codexRecord)) bool {
 		line, err := r.ReadBytes('\n')
 		var e codexRecord
 		if json.Unmarshal(line, &e) == nil && (e.Type == "response_item" ||
+			e.Type == "event_msg" && e.Payload.Type == "task_started" ||
 			e.Type == "event_msg" && e.Payload.Type == "item_completed" &&
 				(e.Payload.Item.Type == "CommandExecution" || e.Payload.Item.Type == "FileChange" || e.Payload.Item.Type == "SubAgentActivity")) {
 			e.Line = n
@@ -428,13 +429,21 @@ func readCodex(transcript string, visit func(codexRecord)) bool {
 // pending 表示还没发出。exec 内部的调用只记成 event_msg，不算（那台电脑 87d0 rollout，A21a5d）。
 // 读不出记录、找不到注入时都是零值，照常注入；未知的新条目类型也算发出，不会让反思静默停掉。
 // checking 是所有未结束核查中最近一次进展的时间。缺少进展时用启动时间。
-func codexReflectSeen(transcript string) (seen time.Time, pending bool, checking time.Time) {
+// workOnly：两轮之间停着的时间不算，seen 往后推。每小时醒几分钟的检查会话，否则一醒就到点（A21a5g）。
+func codexReflectSeen(transcript string, workOnly bool) (seen time.Time, pending bool, checking time.Time) {
+	var last time.Time
 	type run struct {
 		at     time.Time
 		thread string
 	}
 	running := map[string]run{}
 	readCodex(transcript, func(e codexRecord) {
+		if at, err := time.Parse(time.RFC3339, e.Timestamp); err == nil {
+			if workOnly && e.Payload.Type == "task_started" && !seen.IsZero() {
+				seen = seen.Add(at.Sub(last))
+			}
+			last = at
+		}
 		if it := e.Payload.Item; e.Type == "event_msg" && it.Type == "SubAgentActivity" {
 			if role, _ := codexRole(it.AgentPath); role == "checker" {
 				if it.Kind == "started" {
