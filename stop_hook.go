@@ -3,8 +3,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -16,7 +14,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf16"
 )
 
 // 结束拦截（A21b2c1）：按轮去重。Codex 的复核决定和后续操作按本次检查者去重。
@@ -50,7 +47,7 @@ type stopTurn struct {
 	round   int // 本轮起点在会话记录里的行号；0 表示没找到起点
 	ask     bool
 	acted   bool
-	recheck bool // 复核派出后有不能豁免的命令
+	recheck bool // 复核派出后又开了一轮、子会话来了汇报，之后跑过命令
 	edited  bool // 上次复核派出后出现过文件改动，随后查询不能覆盖
 	actedAt int  // 最后一次动手的行号
 	waiting bool
@@ -309,14 +306,14 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 // PowerShell 包装后 command 可能只有编码参数。review 写完两份材料才输出路径和派活说明。
 // 核对同一次命令的退出码和相邻两行，不能把命令里提到 review、别的会话或失败当成成功。
 type codexStopItem struct {
-	Server, Tool, Status       string
-	Arguments, Result, Command json.RawMessage
-	Type                       string
-	Kind                       string
-	AgentPath                  string  `json:"agent_path"`
-	AgentThread                string  `json:"agent_thread_id"`
-	ExitCode                   *int    `json:"exit_code"`
-	Output                     *string `json:"aggregated_output"`
+	Server, Tool, Status string
+	Arguments, Result    json.RawMessage
+	Type                 string
+	Kind                 string
+	AgentPath            string  `json:"agent_path"`
+	AgentThread          string  `json:"agent_thread_id"`
+	ExitCode             *int    `json:"exit_code"`
+	Output               *string `json:"aggregated_output"`
 }
 
 // Node 的工具事件没有 CommandExecution。只读原生成功结果中的 [退出码, stdout]，
@@ -397,82 +394,6 @@ func (item codexStopItem) reviewResult(sid string) (bool, string) {
 		}
 	}
 	return false, ""
-}
-
-// 退出成功不等于只读。命令写文件不一定有 FileChange。
-// 只豁免能识别的查询和临时目录清理。看不清内容时保留复核。
-var tidyRead = regexp.MustCompile(`(?i)^(?:pwd|ls|cat|head|tail|wc|git status|Get-(?:Item|ChildItem|Location|Content|FileHash)|Test-Path)(?:[ \t]+[-\pL\pN_./:\\*'", ]+)?$`)
-var tempScript = regexp.MustCompile(`(?i)^[.&] +'(?:[^']*[\\/])?Use-CodexTemp\.ps1' +-SessionId +'[\w-]+' +-EncodedScript +'?([A-Za-z0-9+/=]+)'?(?:; *exit +\$global:CodexStorageExitCode)?$`)
-
-func (item codexStopItem) tidy() bool {
-	if item.ExitCode == nil || *item.ExitCode != 0 || item.Status != "completed" {
-		return false
-	}
-	var argv []string
-	if json.Unmarshal(item.Command, &argv) != nil || len(argv) == 0 {
-		return false
-	}
-	cmd := strings.Join(argv, " ")
-	if len(argv) == 3 {
-		switch strings.ToLower(filepath.Base(strings.ReplaceAll(argv[0], "\\", "/"))) {
-		case "sh", "bash", "zsh":
-			if argv[1] == "-c" || argv[1] == "-lc" {
-				cmd = argv[2]
-			}
-		case "pwsh", "pwsh.exe", "powershell", "powershell.exe":
-			if !strings.EqualFold(argv[1], "-Command") {
-				return false
-			}
-			cmd = strings.TrimSpace(argv[2])
-			// 只解码完整的宿主包装。不能跳过附加的命令。
-			if m := tempScript.FindStringSubmatch(cmd); m != nil {
-				data, err := base64.StdEncoding.DecodeString(m[1])
-				if err != nil || len(data)%2 != 0 {
-					return false
-				}
-				units := make([]uint16, len(data)/2)
-				if _, err = binary.Decode(data, binary.LittleEndian, units); err != nil {
-					return false
-				}
-				cmd = strings.TrimSpace(string(utf16.Decode(units)))
-			}
-			if tidyCleanup(cmd) {
-				return true
-			}
-		}
-	}
-	return tidyRead.MatchString(strings.TrimSpace(cmd))
-}
-
-// 清理脚本常带进程、路径查询。只认清理和查询用到的词，混有其他操作时重核。
-var cleanupLiteral = regexp.MustCompile(`(?i)\. +'(?:[^']*[\\/])?Temp-Lifecycle\.ps1'|'[^']*'|"(?:[^"()]|\$\(Test-Path +-LiteralPath +\$\w+\))*"|\$[\w.:]+|\s-\w+`)
-
-// 查询参数（进程名、输出列名）不是命令。匹配不得越过分隔符。
-var cleanupQuery = regexp.MustCompile(`(?i)\b(?:Get-Process[ \t]+-Name[ \t]+[\w.-]+|Select-Object[ \t]+\w+(?:[ \t]*,[ \t]*\w+)*)`)
-var cleanupWord = regexp.MustCompile(`[\pL\pN_-]+`)
-
-func tidyCleanup(cmd string) bool {
-	if !strings.Contains(cmd, "Remove-CodexTemporaryJob") && !strings.Contains(cmd, "Clear-CodexTemporaryJobs") {
-		return false
-	}
-	plain := cleanupQuery.ReplaceAllString(cmd, " ")
-	plain = cleanupLiteral.ReplaceAllString(plain, " ")
-	if strings.Contains(cmd, "::") || strings.ContainsAny(plain, "\">&`") {
-		return false
-	}
-	found := false
-	for _, word := range cleanupWord.FindAllString(plain, -1) {
-		switch word {
-		case "Remove-CodexTemporaryJob", "Clear-CodexTemporaryJobs":
-			found = true
-		case "if", "else", "-not", "foreach", "in", "Get-ChildItem", "Get-Content", "Get-Process", "Test-Path",
-			"Split-Path", "Join-Path", "Write-Output", "Where-Object", "Measure-Object", "Select-Object", "ForEach-Object",
-			"ConvertFrom-Json", "SilentlyContinue", "FullName":
-		default:
-			return false
-		}
-	}
-	return found
 }
 
 // 只信本次随机任务名、原生启动和完成事件及相同来源的最终回信。引用、普通消息和旧复核都不算。
@@ -610,9 +531,7 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 							break
 						}
 						t.handoff = item.ownHandoff(sid)
-						if check.path != "" && !t.recheck && (nextTurn || followUp || !item.tidy()) {
-							t.recheck = true
-						}
+						t.recheck = t.recheck || nextTurn || followUp
 					}
 					t.acted, t.actedAt = !reviewed, n
 					// 命令和编辑会使放行失效，但不能撤销检查者要求的工作。
@@ -656,7 +575,11 @@ func codexStopTurn(transcript, sid, last string) (stopTurn, bool) {
 		} else {
 			t.list = "无法核对本轮输入，请重新复核。" + err.Error()
 		}
-		// 只为清单完整的交付免除重复检查。后续查询不能覆盖先前的失败、编辑或新工作。
+		// 判了交付、清单也没缺：同一轮里等判词时和判完后的命令是收尾，不叫它整份重核。真实记录 13 例只因动过手而重核，
+		// 判词都没变，用户还收到两份答复（A21b2c1f1）。后续查询不能覆盖先前的编辑或新工作。
+		// 不按命令文字认"收尾"：5e932e9 的词表把其中 8 例纯收尾又拦回来，还得写进某台电脑自己的脚本名。
+		// 也不按退出码认：清理后查"进程没了、目录没了"，没找到就是退出码 1。
+		// ponytail: 同一轮里用命令改文件的也放过；记录里分不出，真因此漏了错再收紧
 		if t.list == "" && check.verdict == "交付" && !t.recheck && !t.edited {
 			t.acted = false
 		}
