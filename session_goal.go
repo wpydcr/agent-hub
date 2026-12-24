@@ -309,16 +309,21 @@ func (st goalState) said() string {
 	return st.Goal + "\n他接着说：" + st.Answer
 }
 
-// 更正常常不在头一句，也常写在一大段的末尾：几句都留，长的留两头，满了为止
+// 更正常常不在头一句，也常写在一大段的末尾：几句都留，长的留两头。
+// 满了从中间丢：头一句多半是在答目标对不对，最近几句是他现在要的。原来满了就不收，他刚说的反而看不到
 func (st *goalState) hear(said string) {
 	r := []rune(oneLine(myRequest(said)))
-	if len(r) == 0 || r[0] == '/' && !strings.HasPrefix(string(r), "/goal ") || len([]rune(st.Answer)) >= ctxMax { // 别的斜杠命令不是在答
+	if len(r) == 0 || r[0] == '/' && !strings.HasPrefix(string(r), "/goal ") { // 别的斜杠命令不是在答
 		return
 	}
 	if n := ctxMax / 4; len(r) > 2*n {
 		r = slices.Concat(r[:n], []rune(" … "), r[len(r)-n:])
 	}
-	st.Answer = strings.TrimSpace(st.Answer + "\n" + string(r))
+	all := strings.Split(strings.TrimSpace(st.Answer+"\n"+string(r)), "\n")
+	for len(all) > 2 && len([]rune(strings.Join(all, "\n"))) > ctxMax {
+		all = slices.Delete(all, 1, 2)
+	}
+	st.Answer = strings.Join(all, "\n")
 }
 
 func goalAnswer(sid, said string) {

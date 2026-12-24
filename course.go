@@ -42,12 +42,13 @@ func (c *course) row(line int, stamp string) *courseRow {
 }
 
 // 最近一次输入以后动过手，或已经连着做了 reflectEvery。只问一句、查一下的轮不先派复查让用户等。
+// 查资料的命令认不全，会算成动手，所以他刚开口 quickMax 以内先不派；计时照旧，过了再派。
 func (c *course) working() bool {
 	if len(c.rows) == 0 {
 		return false
 	}
 	r := c.rows[len(c.rows)-1]
-	return r.acts > 0 || r.said == ""
+	return r.said == "" || r.acts > 0 && now().Sub(r.at) >= quickMax
 }
 
 func (c *course) text() string {

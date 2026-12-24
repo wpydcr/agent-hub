@@ -464,8 +464,10 @@ func TestGoalCorrected(t *testing.T) {
 		for range 9 {
 			typed(sid, strings.Repeat("字", ctxMax/4))
 		}
-		if n := len([]rune(goalNow(sid))); n > 2*ctxMax {
-			t.Errorf("%s 封顶没生效：%d", c.tool, n)
+		// 满了丢中间的，他最近说的一定在
+		typed(sid, "价格也标上")
+		if s := goalNow(sid); len([]rune(s)) > 2*ctxMax || !strings.Contains(s, "他接着说：等一下，我看看\n字") || !strings.Contains(s, "\n价格也标上\n") || strings.Contains(s, "背景") {
+			t.Errorf("%s 满了以后：%s", c.tool, s)
 		}
 		goalStopRun(t, c.tool, sid, c.after, "改好了。")
 		if s := goalNow(sid); !strings.Contains(s, fixed) || strings.Contains(s, "到店客人") || strings.Contains(s, "他接着说") {

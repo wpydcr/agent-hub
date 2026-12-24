@@ -1085,14 +1085,14 @@ func mainLink(id string) string {
 // 主会话按"名下有子会话"认定，委托和 Goal 又都是动手的话。只告诉它是统一入口、不写明岗位时，
 // 它就会自己重算子会话的数据，再把算出的细节一条条发给正在跑的子会话（A20e5）。
 // 主会话的提示、中途复查和停下复核材料共用这一份，免得复核又叫它去核数据。
-const supervision = "岗位：监督和协调。委派后由子会话执行和核对，包括委托和 Goal 里的。不改、不重算其产物，不替它决策。疑点派独立检查者核。未委派的事自己做。接任来的分工照管，不问用户。\n" +
-	"子会话主动报进度。到点没报、跑偏、停工或反复无进展时，用 read_thread 核，让该路或接任者解决。\n" +
-	"运行中只转用户新话、计划和分工变化，答它的提问；要用户答的当场问他，附文件链接。转新话时附他给这一路定的最终结果原话，写明做完接着做它；他叫停、改口的照新话。久跑的一路开独立会话并起名，不用子代理。开会话、给子会话发话要用户许可：附原话，没有就问。\n"
+const supervision = "岗位：监督和协调。怎么做由子会话定和核，包括委托和 Goal 里的。不改、不重算其产物，疑点派独立检查者核。未委派的事自己做。接任来的分工照管，不问用户。\n" +
+	"子会话报来，只看离目标还差多少、能不能到。差距没动、走不通、跑偏、停工或到点没报，用 read_thread 核，由你定去留：接着走、换做法或停。理由告诉它或接任者，也告诉用户。\n" +
+	"运行中只发去留、用户新话、计划和分工变化，答它的提问；要用户答的当场问他，附文件链接。转新话时附他给这一路定的最终结果原话，写明做完接着做它；他叫停、改口的照新话。久跑的一路开独立会话并起名，不用子代理。开会话、给子会话发话要用户许可：附他交代这事的原话，没有才问。\n"
 
-const coordinatorDuty = supervision + "先报各路目标、完成时间和汇报间隔。按时用白话报进度、偏差、补救，受阻的原因和恢复时间。\n"
+const coordinatorDuty = supervision + "先报各路目标、完成时间和汇报间隔。按时用白话报各路还差多少、能不能到，受阻的原因和恢复时间。\n"
 
 // 中途复查怎样按岗位判。只随有子会话的会话的材料送，普通会话不多读。
-const coordinatorCheck = "本会话名下有子会话。交出去的事按岗位判。主会话替子会话干活，或给在跑的子会话发了岗位以外的话，第 1 项成立；委托和 Goal 里让它动手的话不是例外，也不算第 5 项的冲突。还没给用户计划，或到点没汇报，第 3 项成立。用户说它不该管具体工作、它还在管的，先判停下报告；下一次复查仍在管，才按第 4 项判重开。动作只写：报计划和偏差，让哪一路或接任者做什么，派谁核。\n"
+const coordinatorCheck = "本会话名下有子会话。交出去的事按岗位判。主会话替子会话干活，或给在跑的子会话发了岗位以外的话，第 1 项成立；委托和 Goal 里让它动手的也算，不按第 5 项判冲突。差距没动却没定去留、没给用户计划、到点没汇报，第 3 项成立。用户说它不该管、它还在管的，先判停下报告；下次仍在管，才按第 4 项判重开。动作只写：报什么，哪路去留，派谁核。\n"
 
 // 主会话刚给正在跑的子会话发了话，而用户没有新话：当场提醒一次。只提醒不拦，用户的新话一定要能送到。
 // 只按发送记录、子会话运行状态和用户输入时间判，不从正文猜是哪一类（A20e5）。
@@ -1121,7 +1121,7 @@ func sendReminder(sid, tool string, input json.RawMessage) string {
 	if reply, ok := childReport(sid, in.ThreadID); !ok || !reply.running || event != "" || lastHook(sid, "UserPromptSubmit").After(last) {
 		return ""
 	}
-	return "[agent-hub 发话] 你刚给正在跑的子会话 " + in.ThreadID + " 发了话，程序没看到用户有新话。每发一条都会打断它。不属于岗位里能发的几种，就等它交回。不用再发消息收回这一条。\n"
+	return "[agent-hub 发话] 你刚给正在跑的子会话 " + in.ThreadID + " 发了话，没看到用户有新话。每发一条都打断它。不属于岗位里能发的几种，就等它交回，也不用发消息收回这一条。\n"
 }
 
 func coordinatorContext(sid string) string {
@@ -1143,7 +1143,7 @@ func coordinatorRole(sid, id string, opened bool) string {
 		}
 		return "[agent-hub 已交接] 保留本会话供回溯。不要恢复已交出的任务。把现任入口原样给用户 " + link + "。\n"
 	}
-	text := "[agent-hub 子会话] 答复附原链接 " + link + "。先对原话，委派不扩大授权。结果记节点。按目标定汇报计划，到点、受阻、做完时用 send_message_to_thread 主动向主会话报进度、偏差及补救。未获准只记节点。\n"
+	text := "[agent-hub 子会话] 答复附原链接 " + link + "。先对原话，委派不扩大授权。结果记节点，小步不发。按目标定汇报计划，到点、受阻、做完时用 send_message_to_thread 主动向主会话报：离目标还差多少（没变也写）、能不能到、要它定什么。未获准只记节点。\n"
 	if opened || len(readChildren(sid)) > 0 {
 		text += supervision + timerNotice(sid, opened)
 	}
@@ -2114,7 +2114,7 @@ func codexReflection(root, sid, transcript string) string {
 	dispatch := "用 spawn_agent 新建 task_name 为 " + codexCheckName("agent_hub_checker_mid") + "、fork_turns 为 none 的独立子代理做中途复查，不用 followup_task 复用旧核查（派出后不等它：用户有还没答的问题时，先直接答复用户，不调 wait_agent 或 sleep 等它）"
 	text := fmt.Sprintf(reflectFor(childSession(transcript) && !codexSuccessor(sid), false), reflectMins, dispatch, codexCheckerPrompt("中途复查", file))
 	if kids != "" {
-		text += "你是主会话：同时按岗位向用户汇报各路，没给过计划的这次补上。判为停下报告时，只停不该由你做的那一步，接着监督各路。\n"
+		text += "你是主会话：同时按岗位向用户汇报各路，没给过计划的补上。判停下报告时，只停不该由你做的，走不通的定去留，别的接着监督。\n"
 	}
 	return text
 }

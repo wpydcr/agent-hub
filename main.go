@@ -829,7 +829,7 @@ agent-hub 命令在 Bash 与 PowerShell 的 PATH 上。写 agent-hub 即可。�
 会话不在项目里时，加 -C <项目根>。不要先 cd。
 - agent-hub tree：打印节点树（编号、状态、标题、摘要、更新时间）。
 - agent-hub init：在当前目录建 .agent/。没有 AGENTS.md 时，也建 AGENTS.md。
-- agent-hub confirm-goal --tool codex|claude --transcript <原生jsonl> --question-line N --reply-line M：执行代理核对用户同意后，保存助手展示/提问与其后真实用户答复的原始记录。N、M 是同一原生会话的行号，M 大于 N。来源证明不代替语义判断。旧 goal-confirmed.md 先查原始出处，找到证据后迁移，不因旧格式直接重问。
+- agent-hub confirm-goal：用户确认目标后保存来源。参数看 --help。
 - agent-hub new <上级编号> "<标题>"：建节点，打印新编号。
 - agent-hub set <编号> [--status 待定|进行中|已完成|失败|终止] [--summary "<一句话>"] [--parent <上级编号>] [--title "<标题>"]：改状态、摘要、上级、标题。改上级时，节点和它的下级都按新上级重新编号，并打印新旧编号对照。命令和网页搜索仍认旧编号；正文里的旧编号不改。
 上级编号写 - 时，节点在顶层。编号按层级：顶层是大写字母（A），下一层加数字（A1），再下一层加小写字母（A1a），然后再加数字（A1a1），依此交替。编号不分大小写。

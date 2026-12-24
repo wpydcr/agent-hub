@@ -1055,6 +1055,39 @@ func TestReflect(t *testing.T) {
 	}
 }
 
+// 到点时他刚问了一句、会话才查了一下：先答他，过几分钟还在做再派
+func TestReflectWaitsAfterUserSpoke(t *testing.T) {
+	dir := t.TempDir()
+	mustRun(t, dir, "init")
+	mustRun(t, dir, "new", "-", "节点")
+	mustRun(t, dir, "set", "A", "--status", "进行中")
+	defer func() { now = time.Now }()
+	start := time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC)
+	look := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"curl -s https://example.com/hours"}}]}}` + "\n"
+	for i, said := range []string{"周末几点开门", "把报名表重排一遍"} {
+		now = func() time.Time { return start }
+		sid := fmt.Sprintf("spoke%d", i)
+		tr := filepath.Join(dir, sid+".jsonl")
+		os.WriteFile(tr, []byte(`{"type":"user","timestamp":"2026-12-01T13:40:00Z","message":{"content":"`+said+`"}}`+"\n"+look), 0o666)
+		claudeSession(t, dir, sid)
+		in := jsonBody(map[string]string{"session_id": sid, "transcript_path": tr, "cwd": dir})
+		at := func(d time.Duration) string {
+			now = func() time.Time { return start.Add(d) }
+			var out bytes.Buffer
+			toolBatch(strings.NewReader(in), "", &out)
+			return out.String()
+		}
+		at(0) // 起算
+		spoke := 40 * time.Minute
+		if s := at(spoke + quickMax - time.Second); strings.Contains(s, "定期反思") {
+			t.Errorf("%s：刚开口就派复查：\n%s", said, s)
+		}
+		if s := at(spoke + quickMax + reflectRetry); !strings.Contains(s, "定期反思") {
+			t.Errorf("%s：还在做，到点该派：\n%s", said, s)
+		}
+	}
+}
+
 func TestConcurrentReflection(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AGENT_HUB_HOME", home)
