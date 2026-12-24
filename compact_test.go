@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -147,38 +146,26 @@ func TestReplaceConfig(t *testing.T) {
 	}
 }
 
-// 用真实 codex app-server、隔离的 CODEX_HOME；PATH 上没有 codex 时跳过。写完由另一个 app-server 读回合并后的值
+// 用真实 codex app-server、隔离的 CODEX_HOME；PATH 上没有 codex 时跳过
 func TestCompactCodex(t *testing.T) {
 	if _, err := exec.LookPath("codex"); err != nil {
 		t.Skip("PATH 上没有 codex")
 	}
-	model := func(slug string, window, max int) string {
-		return fmt.Sprintf(`{"slug":%q,"context_window":%d,"max_context_window":%d}`, slug, window, max)
-	}
-	small, big, low := model("m-small", 272000, 872000), model("m-big", 500000, 872000), model("m-low", 200000, 200000)
 	const tail = "\nnotify = [\"a\"] # 说明\n\n# 注释\n[projects.'x y']\ntrust_level = \"trusted\"\n"
-	const costly, stuck = "更费额度", "窗口没有调大"
 	for _, c := range []struct {
-		name, before, models string
-		limit, window        int
-		say                  string // 空：不出声
+		name, before string
+		window       int    // 原来写着的窗口，不动
+		say          string // 空：不出声
 	}{
-		{"没设", "model = \"m-small\"" + tail, small + "," + big, 400000, 500000, costly},
-		{"没写模型", tail, small, 400000, 500000, costly},
-		{"更大，窗口够", "model = \"m-new\"\nmodel_auto_compact_token_limit = 800_000\nmodel_context_window = 1000000" + tail, small, 400000, 1000000, "原来 800000"},
-		{"已对", "model = \"m-big\"\nmodel_auto_compact_token_limit = 400_000\nmodel_context_window = 500000" + tail, small + "," + big, 400000, 500000, ""},
-		{"所用模型默认窗口够", "model = \"m-big\"\nmodel_auto_compact_token_limit = 400000" + tail, small + "," + big, 400000, 500000, costly},
-		{"有模型撑不住", "model = \"m-small\"" + tail, small + "," + low, 400000, 0, stuck},
-		{"模型不在清单里", "model = \"m-new\"" + tail, small, 400000, 0, stuck},
-		{"没有清单", tail, "", 400000, 0, stuck},
-		{"自定义供应商", "model = \"m-small\"\nmodel_provider = \"mine\"\n[model_providers.mine]\nname = \"mine\"\nbase_url = \"http://127.0.0.1:1\"\n", small, 400000, 0, stuck},
+		{"没设", "model = \"m-small\"" + tail, 0, "原来 0"},
+		{"更大", "model = \"m-new\"\nmodel_auto_compact_token_limit = 1_000_000\nmodel_context_window = 2000000" + tail, 2000000, "原来 1000000"},
+		{"已对", "model_auto_compact_token_limit = 400_000" + tail, 0, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, p := compactHome(t)
 			os.WriteFile(p, []byte(c.before), 0o600)
-			os.WriteFile(filepath.Join(filepath.Dir(p), "models_cache.json"), []byte(`{"models":[`+c.models+`]}`), 0o600)
 			out := startHook(t, "codex", t.TempDir(), nil)
-			call, stop, err := codexAppServer(30 * time.Second)
+			call, stop, err := codexAppServer(30 * time.Second) // 另起一个，读回合并后的值
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -189,14 +176,14 @@ func TestCompactCodex(t *testing.T) {
 					Limit  int `json:"model_auto_compact_token_limit"`
 				}
 			}
-			if err := call("config/read", map[string]any{}, &r); err != nil || r.Config.Limit != c.limit || r.Config.Window != c.window {
+			if err := call("config/read", map[string]any{}, &r); err != nil || r.Config.Limit != 400000 || r.Config.Window != c.window {
 				t.Fatalf("合并后的值 %+v：%v\n%s\n%s", r.Config, err, readFile(t, p), out)
 			}
-			if strings.Contains(out, compactSaid) != (c.say != "") || !strings.Contains(out, c.say) || strings.Contains(out, costly) != (c.say == costly) {
+			if strings.Contains(out, compactSaid) != (c.say != "") || !strings.Contains(out, c.say) {
 				t.Fatalf("说的不对：%s", out)
 			}
 			for _, l := range strings.Split(c.before, "\n") { // 别的内容不动
-				if !strings.HasPrefix(l, "model_auto") && !strings.HasPrefix(l, "model_context") && !strings.Contains(readFile(t, p), l) {
+				if !strings.HasPrefix(l, "model_auto") && !strings.Contains(readFile(t, p), l) {
 					t.Fatalf("少了 %q：%s", l, readFile(t, p))
 				}
 			}

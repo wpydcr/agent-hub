@@ -27,12 +27,14 @@ Run `agent-hub:setup` to audit the global rules of the tool you're using. It com
 
 ## Auto-compact
 
-agent-hub makes sessions compact automatically at about 400,000 tokens. The first session you start in a tool writes that tool's setting once, and tells you the file, the value and what was there before.
+agent-hub makes sessions compact automatically by about 400,000 tokens. The first session you start in a tool writes that tool's setting once, and tells you the file, the value and what was there before.
 
 - **Claude Code**, `~/.claude/settings.json` (under `CLAUDE_CONFIG_DIR` if you set it): `autoCompactWindow` becomes 400000, and so does every `modelSettings.<model>.autoCompactWindow`, because those win over the top-level value. Claude Code leaves room for the summary, so it compacts a little earlier than the number says.
-- **Codex**, `~/.codex/config.toml` (under `CODEX_HOME` if you set it): `model_auto_compact_token_limit` becomes 400000. Codex compacts at that number or at 90% of the context window, whichever is smaller. With a 272,000 window that is still about 245,000, so unless your config already sets a large enough `model_context_window`, agent-hub sets that to 500000 too. **Models with a smaller default window then carry more per request, which uses up your quota faster.** The value applies to every model, so agent-hub writes it only if your current model is in Codex's own model list, every model in that list can take it, and you don't use a custom provider. Otherwise the session tells you that Codex will compact earlier. This needs `codex` on your `PATH`. Quit the Codex desktop app completely and reopen it, or sessions that were already open keep the old values.
+- **Codex**, `~/.codex/config.toml` (under `CODEX_HOME` if you set it): `model_auto_compact_token_limit` becomes 400000. This needs `codex` on your `PATH`. Quit the Codex desktop app completely and reopen it, or sessions that were already open keep the old value.
 
-To use another number, change the value or delete it. agent-hub doesn't touch it again. To go above 450,000 in Codex, raise `model_context_window` too.
+  Codex compacts at that number or at 90% of the context window, whichever is smaller, so a model with a 272,000 window still compacts at about 245,000. agent-hub leaves the window alone: a bigger one sends more with every request and **uses up your quota faster**. If you want those models to reach 400,000 too, and they can take it, set `model_context_window = 500000` in the same file.
+
+To use another number, change the value or delete it. agent-hub doesn't touch it again.
 
 The environment variable `CLAUDE_CODE_AUTO_COMPACT_WINDOW` wins over the Claude Code setting. agent-hub doesn't change it.
 
