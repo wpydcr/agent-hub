@@ -342,7 +342,7 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 			switch e.Type {
 			case "user":
 				// 只叫写目标的那次不算：写完再停，还是同一份活
-				if s := e.said(); strings.HasPrefix(s, "Stop hook feedback:") && !strings.Contains(s, goalLateClaude) {
+				if s := e.said(); strings.HasPrefix(s, "Stop hook feedback:") && (!strings.Contains(s, goalLate) || strings.Contains(s, goalLateToo)) {
 					blockedAt = n
 				}
 				// 回合中途人打的消息（Queued）不开新一轮：清了 acted，中途消息前动手没复核、之后只回话就停，会漏拦（A21b5f）

@@ -970,7 +970,7 @@ const (
 	remindMax = 344   // 节点清单的字数上限（每条消息提醒、定期反思）。原管整条提醒（300，加纠正句 44 字）；A20b2a 起只管清单，不含目标行和纠正句：原算法 13 个进行中节点时整栏只剩"另有 N 个"。自定，无出处（A22g 盘点-A A040）
 	// 纠正那一句放最前：用户中途的纠正，过去只在节点结束时由 curator 收，常常漏掉（A22e5）
 	remindRule    = "这条消息若在纠正你，先把原话、日期和你前一轮做了什么追加到 .agent/lessons.md 末尾，行首写当前进行中节点的编号（如\"- A2c：\"），节点结束时 curator 一并梳理；再做别的。一件事一个节点，做完按用法第 3 步收尾。" + reviewShort
-	reviewShort = "改了东西或结尾要提问，结束前跑会话开头给的 review 命令。"
+	reviewShort = "改了东西，结束前跑会话开头给的 review 命令。"
 	remindMore    = "- 另有 %d 个进行中的节点。用 agent-hub tree 查看。\n" // 守 remindMax 的配套，同 A040：自定（A22g 盘点-A A042）
 	remindMoreNew = "- 另有 %d 个新建或更新的节点。用 agent-hub tree 查看。\n"
 )

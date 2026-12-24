@@ -54,6 +54,13 @@ func review(args []string, cwd string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// 判了交付，之后没动过手又来跑：再核一遍还是同样的话，他多等几分钟。
+	if *tool == "codex" {
+		if t, _ := codexStopTurn(p, *sid, ""); t.check.completed && t.check.verdict == "交付" && t.list == "" && !t.acted && t.work == "" && now().Sub(t.check.at) < reviewReuse {
+			fmt.Fprintln(out, "本轮复核判了交付，之后没改东西，不派第二份。把最后的答复写完整就结束。")
+			return nil
+		}
+	}
 	// 判继续以后，动过手或子会话有汇报、又要结束被拦过，才派新的。只看动手，每做完一小步就复核一次；只看被拦，什么都没做也能一直重派（A21b2c1e）。只剩等用户的，重查状态不算动手（onlyUser）。
 	if *tool == "codex" {
 		if t, _ := codexTurnState(p, *sid); t.check.completed && t.check.verdict == "继续" && !(t.check.blocked && t.newWork(p, *sid)) && !t.check.at.IsZero() && now().Sub(t.check.at) < reviewReuse {
@@ -987,8 +994,8 @@ func reviewReminder(tool, sid, transcript string) string {
 	if err != nil {
 		return "交付前复核入口不可用：" + err.Error() + "\n"
 	}
-	// 条件与 Stop 的甲、乙同一判据；定时空查的例外只管会话自己派的，Stop 照旧（A21a5g）；没接入项目的会话也一样（A21b2c1a）
-	return "[agent-hub 交付前复核] 改了东西或结尾要提问，结束前在 " + shellName + " 运行 `" + command + "`，按输出做。没接入项目的也一样。只回答、只查看的不用。\n"
+	// 只写动手这一种：写上“结尾要提问”，会话问一句目标对不对也去复核。该问不该问由 Stop 拦。没接入项目的会话也一样（A21b2c1a）
+	return "[agent-hub 交付前复核] 改了东西，结束前在 " + shellName + " 运行 `" + command + "`，按输出做。没接入项目的也一样。只回答、只查看的不用。\n"
 }
 
 // 本会话的 review 命令（按运行平台的 shell 写）。结束拦截（stop_hook.go）也用它。

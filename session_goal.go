@@ -25,9 +25,10 @@ const (
 
 	goalDeny = goalDenyMark + " 没执行。本会话还没跟用户对过目标。先用只读工具弄清，再给用户写一段，" + goalHow + "能查到的自己查，不列问题清单。写完结束本轮等他答。他同时问了别的，先答那个。项目目标也没确认的，合成这一次问。他答了就开工；有更正，照更正重写这一段就开工，不再问第二次。"
 	goalLate = goalDenyMark + " 本会话还没跟用户对过目标。"
+	// 走到这两句时已不用复核。不写明，它会为末尾那一问再派一次，他要多等几分钟才看得到这一段。
 	// Claude 的答复不带工具调用时原样显示；Codex 一轮结束后只露出最后一条
-	goalLateClaude = goalLate + "刚才的答复他看得到，不重发。接着只写一段，" + goalHow
-	goalLateCodex  = goalLate + "答复照常写完整，最后加一段，" + goalHow
+	goalLateClaude = goalLate + "不再复核。刚才的答复他看得到，不重发。接着只写一段，" + goalHow
+	goalLateCodex  = goalLate + "不再复核。答复照常写完整，最后加一段，" + goalHow
 	// 先写再办：复核时就有目标可比
 	goalLateToo = goalLate + "先写一段再办上面的，最后的答复末尾带上它，" + goalHow
 	goalNowText = "[agent-hub] 你写给用户的目标，做事和复核都拿它比：\n%s\n他更正、改要求或另派新活，才在答复里重写这一段，不再问对不对。评语、追问不改它。\n"

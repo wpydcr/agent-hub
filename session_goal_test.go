@@ -508,7 +508,7 @@ func TestGoalAtStopCodex(t *testing.T) {
 	if r := stop("lost", rows, goal); !strings.Contains(r, stopActText) {
 		t.Errorf("应拦：%s", r)
 	}
-	if r := stop("lost", rows, "停电。复核过了。"); r != goalLateCodex {
+	if r := stop("lost", rows, "停电。复核过了。"); r != goalLateCodex || !strings.Contains(r, "不再复核") {
 		t.Errorf("最后一条里没有目标，应再叫：%s", r)
 	}
 	// 这一轮叫过了，不再叫；下一轮要叫

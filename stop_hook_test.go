@@ -1540,6 +1540,16 @@ func TestReviewReusesRecentContinue(t *testing.T) {
 			t.Fatalf("做了 %v 要结束、被拦过，应派新复核：%s", item, got)
 		}
 	}
+	// 判了交付，之后没动过手又来跑：不派第二份。改过、另起一轮又动手、他又说话的照派
+	delivered := strings.Replace(rows, `继续\n- 第 1 行：未做｜还差`, `交付\n- 其他没达到的：无\n- 第 1 行：已做｜价目表`, 1)
+	if delivered == rows {
+		t.Fatal("样本没换成交付")
+	}
+	for extra, again := range map[string]bool{"": false, readOnly: false, ran: true, started + workBeforeReply: true, codexUserLine("再加一页") + "\n": true} {
+		if got := run(delivered+extra, "2026-12-14T10:01:10Z"); strings.Contains(got, "task_name") != again || !again && !strings.Contains(got, "不派第二份") {
+			t.Errorf("判了交付又来跑，之后 %.60q，派=%v：%s", extra, again, got)
+		}
+	}
 	// 判了继续，清单却只剩等用户的：会话只能重查状态，每查一次就又派一个，结论都一样（A21b2c1g）。
 	checked := event(map[string]any{"type": "CommandExecution", "command": []string{"powershell", "-Command", "git fetch"}, "exit_code": 0, "aggregated_output": ""}) + "\n"
 	const undone, none = "- 第 1 行：未做｜还差", "- 其他没达到的：无"
