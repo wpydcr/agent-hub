@@ -53,13 +53,13 @@ const (
 // 自定，无出处：同一回合里连着叫它自己比几次。每次都要它又动过手才叫，免得没完没了
 const stopAsks = 4
 
-// 他问一句、没改文件、没派人，几分钟就答完的：自己比过就能结束，不派复核。
-// 这样的原来也派，他多等的时间将近一半花在复核上。10 分钟自定：实测这类回合不算复核平均约 6 分钟。
-// ponytail: Codex 用命令改的文件认不出，所以只放短回合，时间长的照旧要核
-const quickMax = 10 * time.Minute
+// 他问一句、没改文件、没派人，一两分钟就答完的：自己比过就能结束，不派复核。头一次停时定，自己比又花的时间不算。
+// 2 分钟自定：真实记录里单纯问一句的多在 2 分钟内答完，2 到 10 分钟的多半在办事。结尾在问他的，多半是把活推回去。
+// ponytail: 用命令改的文件认不出，所以只放短回合
+const quickMax = 2 * time.Minute
 
-func (t stopTurn) quick() bool {
-	return t.spoke && !t.edited && !t.sent && t.work == "" && t.took > 0 && t.took < quickMax
+func (t stopTurn) quick(s stopState) bool {
+	return t.spoke && !t.edited && !t.sent && t.work == "" && (s.Quick || s.Asked == 0 && !t.ask && t.took > 0 && t.took < quickMax)
 }
 
 // 没有目标就写明以什么为准，不把会话自己的理解当成他认过的
@@ -188,6 +188,7 @@ type stopState struct {
 	Sought                     string          `json:",omitempty"` // 叫去找新做法的是哪一份复核
 	Later                      int             // 叫它自己比过时，已动手到的行号
 	Asked                      int             `json:",omitempty"` // 这一回合连着叫过几次
+	Quick                      bool            `json:",omitempty"` // 头一次停时是简单一问
 }
 
 func stopFile(sid string) string { return filepath.Join(hubHome(), "sessions", sid+".stop.json") }
@@ -226,6 +227,7 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	if !t.active {
 		s.Asked = 0
 	}
+	quick := t.quick(s)
 	// 宿主只给后台子代理：不等就结束本轮，答复后复核还挂在后台，交回又把会话叫起来（A21a12）。
 	if len(t.hub) > 0 {
 		if s.Hub {
@@ -325,9 +327,9 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	watched := s.Later > 0 && !t.edited && childrenRunning(sid, stopWaitMax) && hasTimer(sid)
 	switch {
 	case !pending && t.acted && t.actedAt > s.Later && s.Asked < stopAsks && !watched:
-		s.Asked, s.Act = s.Asked+1, false
+		s.Asked, s.Act, s.Quick = s.Asked+1, false, quick
 	case text != "":
-	case !pending && !s.Act && (t.acted || t.ask || t.work != "") && !t.quick() && !childrenRunning(sid, stopWaitMax):
+	case !pending && !s.Act && (t.acted || t.ask || t.work != "") && !quick && !childrenRunning(sid, stopWaitMax):
 		s.Act, text, now = true, stopIdleText, true
 	default:
 		return ""
@@ -347,7 +349,7 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 		return "[agent-hub 停下复核] 已生成本次材料。按原派发指令启动 " + t.check.path + "。已经启动就等它交回。不要重复生成材料。"
 	}
 	if !now {
-		return "[agent-hub 停下复核] " + text + compareText(sid, command, t.quick())
+		return "[agent-hub 停下复核] " + text + compareText(sid, command, quick)
 	}
 	return "[agent-hub 停下复核] " + text + fmt.Sprintf(stopDoText, shellName, command)
 }

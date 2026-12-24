@@ -408,11 +408,11 @@ func stopSay(t *testing.T, tool, sid, tr, rows, last string, active bool) string
 	return r.Reason
 }
 
-// 他问一句、几分钟答完的，自己比过就能停。改过文件、派过人、超过十分钟、别的会话派来的，停以前照旧要有人核
+// 他问一句、一两分钟答完的，自己比过就能停。改过文件、派过人、超过两分钟、结尾在问他、别的会话派来的，停以前照旧要有人核
 func TestQuickAnswerNeedsNoReview(t *testing.T) {
 	isolateReview(t)
-	at := func(min int, row string) string {
-		return strings.Replace(row, "{", fmt.Sprintf(`{"timestamp":"2026-12-24T10:%02d:00Z",`, min), 1)
+	at := func(half int, row string) string { // 每格半分钟
+		return strings.Replace(row, "{", fmt.Sprintf(`{"timestamp":"2026-12-24T10:%02d:%02dZ",`, half/2, half%2*30), 1)
 	}
 	item := func(kind string) string {
 		return `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"` + kind + `","command":["pwsh","-Command","python count.py"],"exit_code":0}}}` + "\n"
@@ -424,7 +424,8 @@ func TestQuickAnswerNeedsNoReview(t *testing.T) {
 	}{
 		{"问一句", "claude", at(0, sU) + at(1, sBash) + at(2, sRes) + at(3, sDone), true},
 		{"改过文件", "claude", at(0, sU) + at(1, sEdit) + at(2, sRes) + at(3, sDone), false},
-		{"超过十分钟", "claude", at(0, sU) + at(1, sBash) + at(11, sRes) + at(12, sDone), false},
+		{"超过两分钟", "claude", at(0, sU) + at(1, sBash) + at(4, sRes) + at(5, sDone), false},
+		{"结尾在问他", "claude", at(0, sU) + at(1, sBash) + at(2, sRes) + at(3, strings.Replace(sDone, "做完了", "要我接着查吗？", 1)), false},
 		{"派过干活的代理", "claude", at(0, sU) + at(1, strings.Replace(sAgent, "agent-hub:checker", "general-purpose", 1)) + at(2, sRes+sBash+sRes) + at(3, sDone), false},
 		{"别的会话派来的", "claude", at(0, jsonBody(map[string]any{"type": "user", "message": map[string]any{"content": "Another Claude session sent a message:\n<cross-session-message from=\"a\">\n对一下发票\n</cross-session-message>"}})) + "\n" + at(1, sBash) + at(2, sRes) + at(3, sDone), false},
 		{"问一句", "codex", at(0, ask) + at(3, ran), true},
@@ -434,10 +435,15 @@ func TestQuickAnswerNeedsNoReview(t *testing.T) {
 		sid := codexParentID[:len(codexParentID)-1] + fmt.Sprint(i)
 		goalKnown(t, sid)
 		tr := filepath.Join(t.TempDir(), "s.jsonl")
-		if r := stopSay(t, c.tool, sid, tr, c.rows, "一共三张。", false); !strings.Contains(r, stopActText) || strings.Contains(r, stopQuickText) != c.quick {
+		if r := stopSay(t, c.tool, sid, tr, c.rows, "", false); !strings.Contains(r, stopActText) || strings.Contains(r, stopQuickText) != c.quick {
 			t.Errorf("%s %s：先自己比，答完就停的出口=%v：%s", c.tool, c.name, c.quick, r)
 		}
-		if r := stopSay(t, c.tool, sid, tr, c.rows, "一共三张。", true); strings.Contains(r, stopIdleText) == c.quick || c.quick && r != "" {
+		// 只看头一次停：自己比又花了几分钟，不变成要派；问他的那句改掉了，也不变成不用派
+		later := at(3, sDone)
+		if c.quick {
+			later = at(9, sDone)
+		}
+		if r := stopSay(t, c.tool, sid, tr, c.rows+later, "一共三张。", true); strings.Contains(r, stopIdleText) == c.quick || c.quick && r != "" {
 			t.Errorf("%s %s：比过又停，放行=%v：%s", c.tool, c.name, c.quick, r)
 		}
 	}

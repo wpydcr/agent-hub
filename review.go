@@ -82,7 +82,7 @@ func review(args []string, cwd string, out io.Writer) error {
 	if *claim == "" { // 还没自己比过
 		command, err := reviewCommand(*tool, *sid, p)
 		if err == nil {
-			fmt.Fprintln(out, compareText(*sid, command, t.quick()))
+			fmt.Fprintln(out, compareText(*sid, command, false))
 		}
 		return err
 	}
