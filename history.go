@@ -92,6 +92,10 @@ func (e *record) UnmarshalJSON(b []byte) error {
 		e.Type, e.Queued, e.Origin.Kind = "user", true, a.Origin.Kind
 		e.Message.Content, _ = json.Marshal(trimReminder(textRaw(a.Prompt)))
 	}
+	// 平台说明可长过几千字，留着会把他的话挤出摘要和清单
+	if e.Origin.Kind == "human" && strings.HasPrefix(text(e.Message.Content), "<system-reminder>") {
+		e.Message.Content, _ = json.Marshal(trimReminder(textRaw(e.Message.Content)))
+	}
 	if e.Type == "user" && bytes.Contains(b, []byte("command-args")) {
 		if m := goalCommand.FindStringSubmatch(text(e.Message.Content)); m != nil {
 			e.Message.Content, _ = json.Marshal("/goal " + m[1])

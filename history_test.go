@@ -345,3 +345,31 @@ func TestGoalCommandIsUserWord(t *testing.T) {
 		t.Errorf("会话目标后面要跟上他定的：%q", st.Answer)
 	}
 }
+
+// 平台有时在他的话前面拼一大段说明，比摘要给一句话的篇幅还长：各处都只收他的话
+func TestHostNoteBeforeUserWords(t *testing.T) {
+	note := "<system-reminder>\n" + strings.Repeat("The app moved your files. ", 200) + "\n</system-reminder>"
+	human := func(content any) string {
+		return jsonBody(map[string]any{"type": "user", "timestamp": "2026-12-10T01:00:00Z", "origin": map[string]any{"kind": "human"}, "message": map[string]any{"role": "user", "content": content}}) + "\n"
+	}
+	const first, reply = "给面包店排一周的班表", "周三只排一个人"
+	tr := filepath.Join(t.TempDir(), "t.jsonl")
+	os.WriteFile(tr, []byte(human(note+"\n\n"+first)+goalLines(goalSays("🎯🎯 本会话目标：排一周的班表，贴在后厨能看清。对吗？"))+
+		human([]any{map[string]any{"type": "text", "text": note}, map[string]any{"type": "text", "text": reply}})), 0o600)
+	d, _, _ := digest(tr)
+	scan, err := reviewScan("claude", tr, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	extract(tr, nil, &b)
+	g := readGoal("claude", tr, func(sessionGoal) bool { return false })
+	for name, s := range map[string]string{"复查摘要": d, "来源索引": scan.sources, "复核材料": scan.evidence, "给新代理的原话": scan.words, "历史": b.String()} {
+		if !strings.Contains(s, first) || !strings.Contains(s, reply) || strings.Contains(s, "The app moved") {
+			t.Errorf("%s 该有他的两句话，不该有平台说明：%.700s", name, s)
+		}
+	}
+	if g.answer != reply {
+		t.Errorf("他对目标的回答应是他打的那句：%.200q", g.answer)
+	}
+}

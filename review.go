@@ -562,7 +562,7 @@ func scanReview(tool, transcript, sid string, notices map[int]cannotItem, limit 
 						preview = kind + "：" + reviewExcerpt(open, 600)
 					}
 					said[n] = preview
-					full[n], mine[n] = trimReminder(open), !strings.Contains(kind, "委派")
+					full[n], mine[n] = open, !strings.Contains(kind, "委派")
 					if quoted != nil { // 只要他的话。信的正文是会话写的，来往一多就有几十万字
 						full[n], mine[n] = *quoted, *quoted != ""
 					}

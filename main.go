@@ -1178,7 +1178,7 @@ func promptSubmitFor(in io.Reader, cwd string, out io.Writer, claude bool) error
 	}
 	// 两端都不在这里反思：钩子比这条消息写进记录早，摘要会漏掉它（A21b5g1）；用户问一句也要先等复查。由工具事件反思。
 	// 来源状态放最前：待核时也要看得到节点。
-	text := list + relatedText(root, input.SessionID, input.Prompt) + kids
+	text := list + relatedText(root, input.SessionID, said) + kids
 	if doing == 0 {
 		text = "进行中的节点：无。开工前，按用法第 1 步做。\n" + text
 	}

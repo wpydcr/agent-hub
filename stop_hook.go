@@ -406,7 +406,7 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 				if goalBoxed("claude", open) != "" {
 					t.goalAt, t.heard = n, nil // 回答已经跟在目标后面
 				} else if open != "" && !from && !notAnswer.MatchString(open) {
-					t.heard = append(t.heard, trimReminder(open))
+					t.heard = append(t.heard, open)
 				}
 				if open != "" && e.Queued {
 					t.spoke = t.spoke || !from
