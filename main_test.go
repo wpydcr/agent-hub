@@ -508,6 +508,12 @@ func TestMain(m *testing.M) {
 	home, _ := os.MkdirTemp("", "agent-hub-home") // 钩子会写 projects.json：所有测试（含子进程）都不碰真实 ~/.agent-hub
 	os.Setenv("AGENT_HUB_HOME", home)
 	os.Setenv("CODEX_HOME", filepath.Join(home, "codex")) // 中途复查会起 app-server 读 Goal：不碰真实 ~/.codex
+	// 会话开始会改两端的压缩设置（compact.go）：也不碰真实 ~/.claude。有的测试清空上面的变量，清空后退回 HOME、USERPROFILE 下面
+	os.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude"))
+	os.Setenv("HOME", home)
+	os.Setenv("USERPROFILE", home)
+	testHome = home
+	compactLine = func(string) string { return "" }
 	realCodexGoal = codexGoal
 	codexGoal = func(string) string { return "测试替身 Goal" }
 	code := m.Run()

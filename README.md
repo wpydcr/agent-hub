@@ -34,6 +34,8 @@ codex plugin add agent-hub@agent-hub
 
 Then, in a new session, ask the agent to run `agent-hub:setup`. Codex doesn't run a hook until it's trusted, so on Codex this step writes six hooks to `~/.codex/hooks.json` and **marks those six as trusted for you**. Your other hooks stay as they are, and you can revoke the trust in `/hooks`. [Details for Codex](docs/codex.md).
 
+agent-hub also **sets auto-compact in each tool**, once, so that sessions compact automatically at about 400,000 tokens. The session tells you when it does. [What it writes, and how to pick another number](docs/install.md#auto-compact).
+
 It is a single program with nothing else to install, for Windows (x64), macOS (Apple Silicon) and Linux (x64). [Other systems](docs/build.md) can build it with Go.
 
 ## Try it

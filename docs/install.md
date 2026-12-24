@@ -25,6 +25,17 @@ Run `agent-hub:setup` to audit the global rules of the tool you're using. It com
 - `agent-hub web` opens the tree in your browser. You can edit the goal, rules and lessons there. `agent-hub web --shortcut` puts a shortcut on your desktop.
 - For the full command list, run `agent-hub` with no arguments.
 
+## Auto-compact
+
+agent-hub makes sessions compact automatically at about 400,000 tokens. The first session you start in a tool writes that tool's setting once, and tells you the file, the value and what was there before.
+
+- **Claude Code**, `~/.claude/settings.json` (under `CLAUDE_CONFIG_DIR` if you set it): `autoCompactWindow` becomes 400000, and so does every `modelSettings.<model>.autoCompactWindow`, because those win over the top-level value. Claude Code leaves room for the summary, so it compacts a little earlier than the number says.
+- **Codex**, `~/.codex/config.toml` (under `CODEX_HOME` if you set it): `model_auto_compact_token_limit` becomes 400000. Codex compacts at that number or at 90% of the context window, whichever is smaller. With a 272,000 window that is still about 245,000, so unless your config already sets a large enough `model_context_window`, agent-hub sets that to 500000 too. **Models with a smaller default window then carry more per request, which uses up your quota faster.** The value applies to every model, so agent-hub writes it only if your current model is in Codex's own model list, every model in that list can take it, and you don't use a custom provider. Otherwise the session tells you that Codex will compact earlier. This needs `codex` on your `PATH`. Quit the Codex desktop app completely and reopen it, or sessions that were already open keep the old values.
+
+To use another number, change the value or delete it. agent-hub doesn't touch it again. To go above 450,000 in Codex, raise `model_context_window` too.
+
+The environment variable `CLAUDE_CODE_AUTO_COMPACT_WINDOW` wins over the Claude Code setting. agent-hub doesn't change it.
+
 ## Update
 
 Each host manages Ponytail separately. Updates can lag upstream commits.
@@ -42,4 +53,5 @@ To confirm that the hooks are running, open a Codex session and have the agent r
 
 - In Claude Code, run `claude plugin uninstall agent-hub@agent-hub`. If you also want to remove Ponytail, uninstall `ponytail@agent-hub` before running `claude plugin marketplace remove agent-hub`.
 - In Codex, uninstall agent-hub from Plugins or run `codex plugin remove agent-hub@agent-hub`. Delete the agent-hub entries (status message `agent-hub: <event>`) from `~/.codex/hooks.json` so they stop calling the removed program. To remove the copy of Ponytail installed by setup, run `codex plugin remove ponytail@agent-hub`.
+- The [auto-compact](#auto-compact) values stay in `settings.json` and `config.toml`. Delete them there to go back to the defaults.
 - The `.agent/` directory in each project is the project record itself. Uninstalling doesn't delete it; remove it by hand if you want it gone. `~/.agent-hub` holds the project list, session state and rule audit status, and you can delete it once you no longer need it.

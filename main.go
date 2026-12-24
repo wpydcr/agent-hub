@@ -876,7 +876,7 @@ func sessionStartFor(in io.Reader, cwd string, w io.Writer, tool string) error {
 		io.WriteString(w, s)
 	}()
 	if h.AgentID == "" {
-		fmt.Fprint(out, goalNow(h.SessionID))
+		fmt.Fprint(out, compactLine(tool)+goalNow(h.SessionID))
 		if tool == "codex" {
 			fmt.Fprint(out, codexGoalStart)
 		}
