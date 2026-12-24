@@ -65,7 +65,7 @@ func TestCodexChildReservedRoles(t *testing.T) {
 			if tc.task == testStop {
 				tr := filepath.Join(t.TempDir(), "parent.jsonl")
 				os.WriteFile(tr, []byte(codexCorrection+"\n"), 0o600)
-				mustRun(t, repo, "review", "--tool", "codex", "--session", codexParentID, "--transcript", tr)
+				mustRun(t, repo, "review", "--claim", "done", "--tool", "codex", "--session", codexParentID, "--transcript", tr)
 				data, err := os.ReadFile(filepath.Join(hub, "sessions", codexParentID+".review.md"))
 				if err != nil {
 					t.Fatal(err)
@@ -92,9 +92,6 @@ func TestCodexChildReservedRoles(t *testing.T) {
 			}
 			if tc.role == "checker" && strings.Contains(got, parentDigest) {
 				t.Fatal("不嵌整份父材料：宿主会截断（A19c 第 22 条）")
-			}
-			if strings.Contains(got, "[agent-hub 交付前复核]") {
-				t.Fatal("专职角色不应收到复核提醒")
 			}
 		})
 	}

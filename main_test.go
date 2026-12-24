@@ -624,7 +624,7 @@ func TestPromptSubmit(t *testing.T) {
 	now = func() time.Time { return time.Date(2026, 12, 1, 13, 5, 0, 0, time.Local) } // 会话开始后没有新变化：只看进行中一栏
 	promptSubmit(strings.NewReader(claudeSession(t, dir, "prompt")), "", &out)
 	s := out.String()
-	for _, want := range []string{"目标：目标一句。\n", "一件事一个节点", "进行中节点的编号", reviewShort} {
+	for _, want := range []string{"目标：目标一句。\n", "一件事一个节点", "进行中节点的编号"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("提醒缺 %q：\n%s", want, s)
 		}
@@ -935,7 +935,8 @@ func TestInjectWarnsOverLimit(t *testing.T) {
 	if strings.HasPrefix(start(), "警告") {
 		t.Fatal("没超限也警告")
 	}
-	// 注入正文不超限、加上复核提醒和 setup 提示才超限：也警告，复核提醒紧跟警告（A19c 第 21 条）
+	// 注入正文不超限、加上会话目标和 setup 提示才超限：也警告，会话目标紧跟警告（A19c 第 21 条）
+	goalKnown(t, "warn")
 	var inj strings.Builder
 	inject(dir, false, true, &inj)
 	goal := "# 项目目标\n" + strings.Repeat("目", injectMax-utf8.RuneCountInString(inj.String())-30)
@@ -946,8 +947,8 @@ func TestInjectWarnsOverLimit(t *testing.T) {
 	if n := utf8.RuneCountInString(inj.String()); n > injectMax || n < injectMax-60 {
 		t.Fatalf("样本没落在注入不超限、整段超限的区间：注入 %d 字", n)
 	}
-	if _, rest, ok := strings.Cut(out, "\n\n"); !strings.HasPrefix(out, "警告：本次输出 ") || !ok || !strings.HasPrefix(rest, "[agent-hub 交付前复核] ") {
-		t.Fatalf("整段超限没警告，或复核提醒不在警告之后：%.200s", out)
+	if _, rest, ok := strings.Cut(out, "\n\n"); !strings.HasPrefix(out, "警告：本次输出 ") || !ok || !strings.HasPrefix(rest, goalNow("warn")) {
+		t.Fatalf("整段超限没警告，或会话目标不在警告之后：%.200s", out)
 	}
 	os.WriteFile(filepath.Join(dir, ".agent", "goal.md"), []byte(strings.Repeat("目", injectMax)), 0o666)
 	out = start()

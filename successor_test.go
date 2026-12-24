@@ -198,7 +198,7 @@ func TestMainContactAfterHandoff(t *testing.T) {
 	if again := csHook(t, "PostToolUse", csNewTop, tr[csNewTop], dir); strings.Contains(again, "[agent-hub 协调]") {
 		t.Error("重复发送已完成的答复")
 	}
-	mustRun(t, dir, "review", "--tool", "codex", "--session", csNewTop, "--transcript", tr[csNewTop])
+	mustRun(t, dir, "review", "--claim", "done", "--tool", "codex", "--session", csNewTop, "--transcript", tr[csNewTop])
 	review := readFile(t, filepath.Join(hubHome(), "sessions", csNewTop+".review.md"))
 	if !strings.Contains(review, "待补第二章") || !strings.Contains(review, "已核对封面") || !strings.Contains(review, "协调复核") || !strings.Contains(review, coordinatorDuty) {
 		t.Error("未复核实际反馈")

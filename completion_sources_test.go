@@ -51,7 +51,7 @@ func TestCompletionReviewAllInputSources(t *testing.T) {
 			rows = append(rows, old)
 			tr := filepath.Join(home, "native.jsonl")
 			os.WriteFile(tr, []byte(strings.Join(rows, "\n")+"\n"), 0o600)
-			if err := review([]string{"--tool", tool, "--session", "complete-sources", "--transcript", tr}, home, &bytes.Buffer{}); err != nil {
+			if err := review([]string{"--claim", "done", "--tool", tool, "--session", "complete-sources", "--transcript", tr}, home, &bytes.Buffer{}); err != nil {
 				t.Fatal(err)
 			}
 			base := filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "complete-sources.review")
@@ -97,7 +97,7 @@ func TestCompletionSourcesDelegationIsNotHuman(t *testing.T) {
 	home := isolateReview(t)
 	tr := filepath.Join(home, "delegated.jsonl")
 	os.WriteFile(tr, []byte(codexNativeDelegation+"\n"+completionInput("codex", "人类补充。")+"\n"), 0o600)
-	if err := review([]string{"--tool", "codex", "--session", "source-provenance", "--transcript", tr}, home, &bytes.Buffer{}); err != nil {
+	if err := review([]string{"--claim", "done", "--tool", "codex", "--session", "source-provenance", "--transcript", tr}, home, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	s := readFile(t, filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "source-provenance.review.sources.md"))
@@ -121,7 +121,7 @@ func TestCompletionReviewVisibleDecision(t *testing.T) {
 			}
 			tr := filepath.Join(home, "visible.jsonl")
 			os.WriteFile(tr, []byte(strings.Join([]string{completionInput(tool, "原委托。"), visible("OLD_DECISION"), completionInput(tool, "补充。"), visible(decision)}, "\n")+"\n"), 0o600)
-			if err := review([]string{"--tool", tool, "--session", "visible-decision", "--transcript", tr}, home, &bytes.Buffer{}); err != nil {
+			if err := review([]string{"--claim", "done", "--tool", tool, "--session", "visible-decision", "--transcript", tr}, home, &bytes.Buffer{}); err != nil {
 				t.Fatal(err)
 			}
 			s := readFile(t, filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "visible-decision.review.md"))

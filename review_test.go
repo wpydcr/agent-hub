@@ -52,7 +52,7 @@ func TestReviewNativeEvidence(t *testing.T) {
 			tr := filepath.Join(home, "原生 records.jsonl")
 			os.WriteFile(tr, []byte(strings.Join(rows, "\n")+"\n"), 0o600)
 			var out bytes.Buffer
-			if err := run([]string{"review", "--tool", tool, "--session", "review-native", "--transcript", tr}, home, &out); err != nil {
+			if err := run([]string{"review", "--claim", "done", "--tool", tool, "--session", "review-native", "--transcript", tr}, home, &out); err != nil {
 				t.Fatalf("缺可用 review 入口：%v", err)
 			}
 			file := filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "review-native.review.md")
@@ -84,56 +84,36 @@ func TestReviewNativeEvidence(t *testing.T) {
 	}
 }
 
+// 复核命令只在停下时给，由宿主的 PowerShell 照抄运行：路径里的单引号要引对
 func TestReviewHookEntryUsesNativeArguments(t *testing.T) {
 	home := isolateReview(t)
-	root := filepath.Join(home, "project")
-	mustRun(t, root, "init")
 	tr := filepath.Join(home, "原生 ' records.jsonl")
-	raw, _ := json.Marshal(map[string]string{"session_id": "review-hook", "transcript_path": tr, "cwd": root})
-	for _, tool := range []string{"codex", "claude"} {
-		rows := codexCorrection
-		if tool == "claude" {
-			rows = `{"type":"user","message":{"content":"请交付结果"}}`
+	for tool, rows := range map[string]string{
+		"codex":  codexCorrection + "\n" + `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange"}}}` + "\n",
+		"claude": `{"type":"user","message":{"content":"请交付结果"}}` + "\n" + sEdit + sRes + sDone,
+	} {
+		os.RemoveAll(filepath.Join(hubHome(), "sessions"))
+		goalKnown(t, "review-hook")
+		os.WriteFile(tr, []byte(rows), 0o600)
+		raw := jsonBody(map[string]string{"session_id": "review-hook", "transcript_path": tr, "cwd": home, "last_assistant_message": "做完了。"})
+		var out bytes.Buffer
+		if err := stopHook(tool, []byte(raw), "", &out); err != nil {
+			t.Fatal(err)
 		}
-		os.WriteFile(tr, []byte(rows+"\n"), 0o600)
-		for _, event := range []string{"SessionStart"} { // 完整命令只在会话开始和 Stop 给，每条消息只留一句
-			var out bytes.Buffer
-			var err error
-			if tool == "codex" {
-				err = codexHook(event, bytes.NewReader(raw), root, &out)
-			} else {
-				err = sessionStartFor(bytes.NewReader(raw), root, &out, tool)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := out.String()
-			if tool == "codex" {
-				var v map[string]any
-				json.Unmarshal(out.Bytes(), &v)
-				got = nativeContext(v)
-			}
-			for _, want := range []string{"review --tool " + tool, "--session 'review-hook'", "records.jsonl'", "结束前在", "只回答、只查看的不用", "按输出做", "在 PowerShell 运行", "没接入项目的也一样"} {
-				if !strings.Contains(got, want) {
-					t.Errorf("%s %s 未送达 %q：%s", tool, event, want, got)
-				}
-			}
-			if !strings.Contains(got, "原生 '' records.jsonl") {
-				t.Error("路径单引号未按 PowerShell 引用")
-			}
-			_, command, ok := strings.Cut(got, "在 PowerShell 运行 `")
-			if !ok {
-				t.Fatal("缺可执行命令")
-			}
-			command, _, _ = strings.Cut(command, "`")
-			cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command)
-			cmd.Env = append(os.Environ(), "AGENT_HUB_AS_MAIN=1")
-			if output, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("宿主 PowerShell 执行提醒命令失败：%v，%s", err, output)
-			}
-			if _, err := os.Stat(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "review-hook.review.md")); err != nil {
-				t.Fatal("原生命令未生成材料：", err)
-			}
+		var r struct{ Reason string }
+		json.Unmarshal(out.Bytes(), &r)
+		_, command, ok := strings.Cut(r.Reason, "在 PowerShell 运行 `")
+		if command, _, _ = strings.Cut(command, "`"); !ok || !strings.Contains(command, "review --tool "+tool) || !strings.Contains(command, "原生 '' records.jsonl'") || !strings.HasSuffix(command, "--session 'review-hook' --claim done") {
+			t.Fatalf("%s 缺可执行命令：%s", tool, r.Reason)
+		}
+		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command)
+		cmd.Env = append(os.Environ(), "AGENT_HUB_AS_MAIN=1")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("宿主 PowerShell 执行提醒命令失败：%v，%s", err, output)
+		}
+		file := filepath.Join(hubHome(), "sessions", "review-hook.review.md")
+		if !strings.Contains(readFile(t, file), "会话自己说：做成了。") {
+			t.Error("材料没写会话自己的结论")
 		}
 	}
 }
@@ -144,7 +124,7 @@ func TestReviewRejectsMissingEvidence(t *testing.T) {
 		tr := filepath.Join(home, "missing.jsonl")
 		os.WriteFile(tr, []byte(rows), 0o600)
 		var out bytes.Buffer
-		err := run([]string{"review", "--tool", "codex", "--session", "missing", "--transcript", tr}, home, &out)
+		err := run([]string{"review", "--claim", "done", "--tool", "codex", "--session", "missing", "--transcript", tr}, home, &out)
 		if err == nil {
 			t.Fatal("无真实本轮输入时不能假称即时材料已生成")
 		}
@@ -166,7 +146,7 @@ func TestReviewClaudeUsesLastDeliveredUserBoundary(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		if err := run([]string{"review", "--tool", "claude", "--session", "repeated-user", "--transcript", tr}, home, &out); err != nil {
+		if err := run([]string{"review", "--claim", "done", "--tool", "claude", "--session", "repeated-user", "--transcript", tr}, home, &out); err != nil {
 			t.Fatal(err)
 		}
 		data, err := readReview(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "repeated-user.review.md"))
@@ -193,7 +173,7 @@ func TestReviewCodexNativeDelegation(t *testing.T) {
 	for _, delegation := range []string{codexNativeDelegation, strings.ReplaceAll(codexNativeDelegation, "NEW_TASK", "OTHER_VISIBLE_HEADER")} {
 		tr := goalTranscript(t, codexRules, codexNativeDelegation, codexCodeTool, delegation, reviewCommandResult)
 		var out bytes.Buffer
-		if err := run([]string{"review", "--tool", "codex", "--session", "delegated", "--transcript", tr}, home, &out); err != nil {
+		if err := run([]string{"review", "--claim", "done", "--tool", "codex", "--session", "delegated", "--transcript", tr}, home, &out); err != nil {
 			t.Fatalf("真实委派来源应能生成材料：%v", err)
 		}
 		data, err := readReview(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "delegated.review.md"))
@@ -221,7 +201,7 @@ func TestReviewIndexesCheckerResultsAfterLatestInput(t *testing.T) {
 	name := "/root/agent_hub_checker__scope"
 	tr := codexTranscript(t, codexCorrection, verdict(name, "FINAL_ANSWER", "旧范围"), codexCorrection,
 		verdict(name, "MESSAGE", "进度消息"), verdict("/root/worker", "FINAL_ANSWER", "执行者自评"),
-		verdict(name, "FINAL_ANSWER", "交付\n正常态有限交付，见 scope.md"), reviewCommandResult,
+		verdict(name, "FINAL_ANSWER", "交付\n- 目标：达到｜成品里看到了\n正常态有限交付，见 scope.md"), reviewCommandResult,
 		verdict("/root/agent_hub_checker_stop__next", "FINAL_ANSWER", "继续\n核实后续变更"))
 	body, sources, err := reviewEvidence("codex", tr)
 	if err != nil {
@@ -248,7 +228,7 @@ func TestReviewCodexChildReturnIsNotDelegation(t *testing.T) {
 	reverse := strings.ReplaceAll(codexNativeDelegation, `"author":"/root/parent","recipient":"/root/parent/child"`, `"author":"/root/parent/child","recipient":"/root/parent"`)
 	for _, notDelegation := range []string{reverse, strings.ReplaceAll(codexNativeDelegation, `"namespace":"collaboration"`, `"namespace":"other"`)} {
 		tr := goalTranscript(t, codexRules, notDelegation, reviewCommandResult)
-		if err := run([]string{"review", "--tool", "codex", "--session", "returned", "--transcript", tr}, home, &bytes.Buffer{}); err == nil {
+		if err := run([]string{"review", "--claim", "done", "--tool", "codex", "--session", "returned", "--transcript", tr}, home, &bytes.Buffer{}); err == nil {
 			t.Fatal("反向交回或非 collaboration 来源不能成为新工作委派")
 		}
 	}
@@ -287,7 +267,7 @@ func TestCodexDigestDelegationKeepsHumanWindow(t *testing.T) {
 	}
 }
 
-func TestReviewEntryBeforeProjectAssociation(t *testing.T) {
+func TestUnassociatedLoadsNoProject(t *testing.T) {
 	home := isolateReview(t)
 	root, outside := filepath.Join(home, "project"), filepath.Join(home, "outside")
 	mustRun(t, root, "init")
@@ -308,13 +288,8 @@ func TestReviewEntryBeforeProjectAssociation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := out.String()
-			want := "review --tool " + tool
-			if event == "UserPromptSubmit" {
-				want = reviewShort
-			}
-			if !strings.Contains(got, want) || !strings.Contains(got, "未关联项目") || strings.Contains(got, "UNRELATED_GOAL_MUST_NOT_LOAD") {
-				t.Fatalf("首次接入前应给本会话入口且不关联别的项目：%s %s %s", tool, event, got)
+			if got := out.String(); !strings.Contains(got, "未关联项目") || strings.Contains(got, "UNRELATED_GOAL_MUST_NOT_LOAD") {
+				t.Fatalf("首次接入前不关联别的项目：%s %s %s", tool, event, got)
 			}
 		}
 	}
@@ -346,7 +321,7 @@ func TestReviewSurvivesDueReflection(t *testing.T) {
 			}
 			tr := goalTranscript(t, row)
 			var out bytes.Buffer
-			if err := run([]string{"review", "--tool", tool, "--session", codexParentID, "--transcript", tr}, root, &out); err != nil {
+			if err := run([]string{"review", "--claim", "done", "--tool", tool, "--session", codexParentID, "--transcript", tr}, root, &out); err != nil {
 				t.Fatal(err)
 			}
 			line, _, _ := strings.Cut(out.String(), "\n")
@@ -391,7 +366,7 @@ func TestReviewSurvivesDueReflection(t *testing.T) {
 func TestQuotedStuckHeading(t *testing.T) {
 	for _, sample := range []string{"报告里的旧清单", "网页中的示例"} {
 		tr := codexTranscript(t, codexCorrection, jsonBody(map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]string{"type": "output_text", "text": stuckHead + "\n" + sample}}}}))
-		if err := review([]string{"--tool", "codex", "--session", csParent, "--transcript", tr}, "", io.Discard); err != nil {
+		if err := review([]string{"--claim", "done", "--tool", "codex", "--session", csParent, "--transcript", tr}, "", io.Discard); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(readFile(t, filepath.Join(hubHome(), "sessions", csParent+".review.md")), sample) {
@@ -489,6 +464,23 @@ func TestCheckerStartSendsUserRecord(t *testing.T) {
 	}
 }
 
+// 目标写过以后他补的要求，中间没派过复核，头一份清单也要列；目标以前早已答完的旧话不列
+func TestReviewListsSinceGoal(t *testing.T) {
+	isolateReview(t)
+	tr := filepath.Join(t.TempDir(), "s.jsonl")
+	const goal = "🎯🎯 本会话目标：一张班表。对吗？"
+	rows := goalLines(goalUser("排一张班表"), goalSays("排好了。"), goalUser("上个月的不用管"), goalSays("好。"), goalUser("加上周六"), goalUser("晚班两个人"), goalSays(goal),
+		goalUser("对。老王周三不上"), goalSays("记下了。"), goalUser("现在几个人？"), goalSays("九个。"), goalUser("排吧")) + sEdit + sRes
+	for text, want := range map[string]string{rows: "第 1、5、6、8、10、12 行", strings.Replace(rows, "🎯🎯 本会话目标", "先说下", 1): "第 1、12 行"} {
+		os.WriteFile(tr, []byte(text), 0o600)
+		body, _, err := scanBody("claude", tr, "since-goal")
+		list, _, _ := strings.Cut(body, "交回时第一行只写判词")
+		if err != nil || !strings.Contains(list, "\n\n"+want+"。") {
+			t.Errorf("清单应为 %s：%v %s", want, err, list)
+		}
+	}
+}
+
 // A20e：只收过主会话转话的 Codex 子会话，review 曾报"未找到输入起点"。
 // 去掉 review.go 里认转话的分支 → "只收转话的子会话应能生成材料"红。
 func TestReviewCodexRelayedOnly(t *testing.T) {
@@ -496,7 +488,7 @@ func TestReviewCodexRelayedOnly(t *testing.T) {
 	sender := ">>> SENDER USER MESSAGES START\nuser: 只做库存表\nassistant: 好\n>>> SENDER USER MESSAGES END"
 	tr := goalTranscript(t, codexRules, codexRelay("response_item", "create_thread", "主会话写的委托", sender), codexCodeTool, reviewCommandResult)
 	var out bytes.Buffer
-	if err := run([]string{"review", "--tool", "codex", "--session", "relayed", "--transcript", tr}, home, &out); err != nil {
+	if err := run([]string{"review", "--claim", "done", "--tool", "codex", "--session", "relayed", "--transcript", tr}, home, &out); err != nil {
 		t.Fatalf("只收转话的子会话应能生成材料：%v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "relayed.review.sources.md"))
@@ -529,7 +521,7 @@ func TestReviewCodexRelayedDedup(t *testing.T) {
 	tr := goalTranscript(t, codexRules, codexRelay("response_item", "send_message_to_thread", "汇报一", said(1)),
 		codexRelay("response_item", "send_message_to_thread", "汇报二", said(3)), codexCodeTool, reviewCommandResult)
 	var out bytes.Buffer
-	if err := run([]string{"review", "--tool", "codex", "--session", "dedup", "--transcript", tr}, home, &out); err != nil {
+	if err := run([]string{"review", "--claim", "done", "--tool", "codex", "--session", "dedup", "--transcript", tr}, home, &out); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "dedup.review.sources.md"))
@@ -556,7 +548,7 @@ func TestWrappedCodexReview(t *testing.T) {
 	sid := codexParentID
 	tr := codexTranscript(t, codexCorrection)
 	var output bytes.Buffer
-	if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &output); err != nil {
+	if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &output); err != nil {
 		t.Fatal(err)
 	}
 	task := reviewTask(t, output.String())
@@ -582,7 +574,7 @@ func TestWrappedCodexReview(t *testing.T) {
 	}
 	before := codexCorrection + "\n" + event(map[string]any{"type": "FileChange"}) + event(map[string]any{"type": "SubAgentActivity", "kind": "completed", "agent_path": "/root/run"})
 	valid := wrapped(code, quoted, false)
-	done := reply("交付\n- 其他没达到的：无\n- 第 1 行：已做｜结果")
+	done := reply("交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜结果")
 	edit := event(map[string]any{"type": "FileChange"})
 	for _, tc := range []struct {
 		name, rows string

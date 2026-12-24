@@ -1918,7 +1918,7 @@ func codexHook(event string, in io.Reader, cwd string, out io.Writer) error {
 		var text strings.Builder
 		role, _ := codexRole(identity.AgentPath)
 		if identity.ID == "" {
-			text.WriteString(reviewReminder("codex", currentID, input.Transcript) + goalNow(currentID))
+			text.WriteString(goalNow(currentID))
 			text.WriteString(pendingRestart(currentID))
 			text.WriteString(coordinatorContext(currentID))
 			text.WriteString(childFeedback(currentID, feedbackFull))

@@ -703,7 +703,7 @@ func TestGroupSaid(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := review([]string{"--tool", "codex", "--transcript", logs[csChild], "--session", csChild}, "", &out); err != nil {
+	if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", logs[csChild], "--session", csChild}, "", &out); err != nil {
 		t.Fatal(err)
 	}
 	got := readFile(t, filepath.Join(hubHome(), "sessions", csChild+".review.md"))
@@ -1171,8 +1171,9 @@ func TestStopWhileWatchingChildren(t *testing.T) {
 		return out.String()
 	}
 	poll := `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","exit_code":0}}}`
-	if got := stop(""); !strings.Contains(got, stopWatchedText) {
-		t.Fatalf("没有进入等待状态：%s", got)
+	only := strings.TrimSpace(stopWaitText)
+	if got := stop(""); !strings.Contains(got, only) {
+		t.Fatalf("没说只等下级时可以结束：%s", got)
 	}
 	if got := stop(poll); strings.Contains(got, "block") {
 		t.Errorf("只查进度也要求重派：%s", got)
@@ -1180,15 +1181,15 @@ func TestStopWhileWatchingChildren(t *testing.T) {
 	for _, path := range []string{"report.md", "index.html"} {
 		edit := fmt.Sprintf(`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","changes":[{"path":"%s"}]}}}`, path)
 		if got := stop(edit + "\n" + poll); !strings.Contains(got, stopActText) {
-			t.Errorf("等待期间改了 %s 未要求复核：%s", path, got)
+			t.Errorf("等待期间改了 %s，没叫它比：%s", path, got)
 		}
 		os.Remove(filepath.Join(hubHome(), "sessions", csParent+".stop.json"))
 		stop("")
 	}
 
 	turn := stopTurn{round: 5, acted: true, actedAt: 10, check: stopCheck{path: "/root/x", completed: true, verdict: "继续"}}
-	if got := stopReason("codex", csParent, parent, turn); !strings.Contains(got, stopWatchedText) || strings.Contains(got, "review --tool") {
-		t.Fatalf("第一次应叫它做完能做的就结束：%s", got)
+	if got := stopReason("codex", csParent, parent, turn); !strings.Contains(got, stopActText) || !strings.Contains(got, only) {
+		t.Fatalf("第一次应叫它比，只等下级就结束：%s", got)
 	}
 	turn.actedAt = 20 // 查过子会话，又停
 	if got := stopReason("codex", csParent, parent, turn); got != "" {
@@ -1196,15 +1197,16 @@ func TestStopWhileWatchingChildren(t *testing.T) {
 	}
 	realNow := now
 	now = func() time.Time { return realNow().Add(2 * stopWaitMax) }
-	if got := stopReason("codex", csParent, parent, turn); !strings.Contains(got, stopActText) {
+	if got := stopReason("codex", csParent, parent, turn); !strings.Contains(got, stopActText) || strings.Contains(got, only) {
 		t.Errorf("子会话很久没活动，还当它在跑：%s", got)
 	}
 	now = realNow
 	os.Remove(filepath.Join(hubHome(), "sessions", csParent+".stop.json"))
 	stopReason("codex", csParent, parent, turn)
 	os.Remove(timer)
+	turn.actedAt = 25
 	if got := stopReason("codex", csParent, parent, turn); !strings.Contains(got, stopActText) {
-		t.Errorf("没有兜底提醒也放行：%s", got)
+		t.Errorf("没有兜底提醒，又动过手，没叫它比：%s", got)
 	}
 	os.WriteFile(timer, on, 0o600)
 	f, _ := os.OpenFile(child, os.O_APPEND|os.O_WRONLY, 0o600)
@@ -1214,8 +1216,11 @@ func TestStopWhileWatchingChildren(t *testing.T) {
 	os.Remove(filepath.Join(hubHome(), "sessions", csParent+".stop.json"))
 	stopReason("codex", csParent, parent, turn)
 	turn.actedAt = 30
-	if got := stopReason("codex", csParent, parent, turn); !strings.Contains(got, stopActText) {
-		t.Errorf("子会话都停了，没要求交付前复核：%s", got)
+	if got := stopReason("codex", csParent, parent, turn); !strings.Contains(got, stopActText) || strings.Contains(got, only) {
+		t.Errorf("子会话都停了，没叫它比：%s", got)
+	}
+	if got := stopReason("codex", csParent, parent, turn); !strings.Contains(got, stopIdleText) {
+		t.Errorf("比过没接着做，下级也停了，应要求有人核：%s", got)
 	}
 }
 
@@ -1335,12 +1340,12 @@ func TestCannotReachesUser(t *testing.T) {
 	if got := hook(csChild, child); strings.Contains(got, "复核判了没做成") || strings.Contains(childrenText(csParent), "资料周五才到") {
 		t.Errorf("改标后还在：%s", got)
 	}
-	judge(stop, "交付\n- 第 2 行：做不到｜资料是错的")
+	judge(stop, "交付\n- 目标：达到｜成品里看到了\n- 第 2 行：做不到｜资料是错的")
 	if got := hook(csChild, child); !strings.Contains(got, "资料是错的") || strings.Contains(got, "封面") {
 		t.Errorf("再判没送：%s", got)
 	}
 	// 判完直接答复、结束，下一轮不再叫它报；主会话仍收到。
-	judge(stop, "交付\n- 第 9 行：做不到｜预算不够")
+	judge(stop, "交付\n- 目标：达到｜成品里看到了\n- 第 9 行：做不到｜预算不够")
 	csHook(t, "Stop", csChild, child, dir)
 	say(`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"预算不够，差两成。"}}`)
 	if got := hook(csChild, child); strings.Contains(got, "预算") {
@@ -1428,7 +1433,7 @@ func TestVerifiedChildNotices(t *testing.T) {
 	up()
 	root()
 	const blocked = "阻塞\n- 第 3 行：做不到｜网页缺授权"
-	const done = "交付\n- 第 3 行：已做｜网页恢复"
+	const done = "交付\n- 目标：达到｜成品里看到了\n- 第 3 行：已做｜网页恢复"
 	send("阻塞\n- 第 99 行：做不到｜没有这条输入")
 	check("不存在的行", own()+up()+root(), 0)
 	send(blocked)
@@ -1474,7 +1479,7 @@ func TestVerifiedChildNotices(t *testing.T) {
 	own()
 	send(blocked)
 	check("相邻轮询间复发", own()+up()+root(), 3)
-	send("交付\n- 第 3 行：已被取代｜第 3 行")
+	send("交付\n- 目标：达到｜成品里看到了\n- 第 3 行：已被取代｜第 3 行")
 	own()
 	if !strings.Contains(childrenText(csParent), "网页缺授权") {
 		t.Error("无效取代清掉了有效提醒")

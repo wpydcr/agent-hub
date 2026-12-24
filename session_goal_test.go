@@ -500,8 +500,8 @@ func TestGoalAtStopCodex(t *testing.T) {
 	if r := stop("both", rows, "停电。"); r == "" {
 		t.Error("应叫")
 	}
-	if r := stop("both", rows, "停电。\n\n"+goal); r != "" || !strings.Contains(goalNow("both"), "给店长看") {
-		t.Errorf("同一轮各说一次，写了目标就放：%s", r)
+	if r := stop("both", rows, "停电。\n\n"+goal); strings.Contains(r, goalDenyMark) || !strings.Contains(goalNow("both"), "给店长看") {
+		t.Errorf("写了目标就不再叫它写：%s", r)
 	}
 	// 动手前被拦下的，写了目标等他答，不用先等一次复核
 	(goalState{Denials: 1, DeniedAt: 9}).write("denied")
@@ -516,7 +516,7 @@ func TestGoalAtStopCodex(t *testing.T) {
 	if r := stop("lost", rows, goal); !strings.Contains(r, stopActText) {
 		t.Errorf("应拦：%s", r)
 	}
-	if r := stop("lost", rows, "停电。复核过了。"); r != goalLateCodex || !strings.Contains(r, "不再复核") {
+	if r := stop("lost", rows, "停电。复核过了。"); !strings.Contains(r, goalDenyMark) {
 		t.Errorf("最后一条里没有目标，应再叫：%s", r)
 	}
 	// 这一轮叫过了，不再叫；下一轮要叫

@@ -188,10 +188,6 @@ func TestCodexChildSessionStartRoleReviewRouting(t *testing.T) {
 				if err := codexHook("SessionStart", bytes.NewReader(raw), cwd, &out); err != nil {
 					t.Fatal(err)
 				}
-				// 子代理不另给复核入口，与 Claude 一致（A19c 第 12 条）。
-				if strings.Contains(out.String(), "[agent-hub 交付前复核]") {
-					t.Fatal("子代理收到复核提醒")
-				}
 				if !associated && !strings.Contains(out.String(), "use --session '"+codexChildID+"'") {
 					t.Fatal("未关联子入口没有使用自身ID")
 				}

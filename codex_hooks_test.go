@@ -92,9 +92,6 @@ func TestCodexMidwayUsesCurrentGoalNode(t *testing.T) {
 				if at, _ := time.Parse(time.RFC3339, readFile(t, clock)); !want && now().Sub(at) < reflectEvery-reflectRetry-time.Second {
 					t.Error("跳过收尾不能消耗下一次复查")
 				}
-				if event == "UserPromptSubmit" && !strings.Contains(out.String(), reviewShort) {
-					t.Error("交付复核提醒丢失")
-				}
 			}
 		})
 	}

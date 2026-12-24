@@ -23,17 +23,31 @@ const reviewHead = "# 停下复核即时摘要\n"
 const reviewFileLabel = "即时材料："
 const codexStopDispatch = "下一步必须用 spawn_agent 新建独立子代理，task_name 为 "
 
-func (t stopTurn) newWork(transcript, sid string) bool {
-	if t.work != "" || t.reported || t.acted && !t.onlyUser(transcript, sid) {
+func (t stopTurn) newWork(sid string) bool {
+	if t.work != "" || t.reported || t.acted {
 		return true
 	}
 	// review 拿不到停下时的答复。沿用同一次复核记录的文件提醒，不要求另有命令事件。
-	var s struct {
-		Review string
-		Links  map[string]bool
+	s := readStop(sid)
+	return s.Review == t.check.path && len(s.Links) > 0
+}
+
+// 停下前会话自己比过的结论。写进材料：说做成的看成品，说做不下去的找没试过的做法。
+var claims = map[string]string{"done": "做成了", "stuck": "没做成：做不下去、在等外面的条件，或要用户定"}
+
+const reviewSettled = "本轮复核过，之后没改文件、没派代理，不派第二份。最后的答复写完整，没做成的写明缺什么、等什么、条件来了谁接着做，然后结束。"
+
+// 刚判过可以停，之后没做什么又来：再核一遍还是同样的话。实测这样的第二份多在一两分钟内派出。
+// 判继续的不沿用：说还有能做的，就先做。刚叫它去找新做法的也不沿用：找过没有要有人看。
+// 判了交付或阻塞、又因提问被拦的不沿用：该不该问没人核过。
+func (t stopTurn) settled(sid, claim string) bool {
+	s := readStop(sid)
+	if !t.check.completed || t.list != "" || t.edited || t.sent || t.work != "" || s.Sought == t.check.path || now().Sub(t.check.at) >= reviewReuse {
+		return false
 	}
-	b, _ := os.ReadFile(filepath.Join(hubHome(), "sessions", sid+".stop.json"))
-	return json.Unmarshal(b, &s) == nil && s.Review == t.check.path && len(s.Links) > 0
+	v := t.check.verdict
+	stop := v == "提问" || !s.Ask && (v == "交付" || v == "阻塞")
+	return stop && (claim == "stuck" || v == "交付" && !t.acted)
 }
 
 // 只准备材料。独立派发和收到结论后的实际动作仍由执行代理完成。
@@ -43,8 +57,9 @@ func review(args []string, cwd string, out io.Writer) error {
 	tool := fs.String("tool", "", "")
 	transcript := fs.String("transcript", "", "")
 	sid := fs.String("session", "", "")
-	if fs.Parse(args) != nil || fs.NArg() != 0 || (*tool != "codex" && *tool != "claude") || *transcript == "" || !sessRE.MatchString(*sid) {
-		return errors.New("用法：agent-hub review --tool codex|claude --transcript <原生jsonl> --session <原生会话ID>")
+	claim := fs.String("claim", "", "")
+	if fs.Parse(args) != nil || fs.NArg() != 0 || (*tool != "codex" && *tool != "claude") || *transcript == "" || !sessRE.MatchString(*sid) || *claim != "" && claims[*claim] == "" {
+		return errors.New("用法：agent-hub review --tool codex|claude --transcript <原生jsonl> --session <原生会话ID> [--claim done|stuck]")
 	}
 	p := *transcript
 	if !filepath.IsAbs(p) {
@@ -54,19 +69,27 @@ func review(args []string, cwd string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	// 判了交付，之后没动过手又来跑：再核一遍还是同样的话，他多等几分钟。
-	if *tool == "codex" {
-		if t, _ := codexStopTurn(p, *sid, ""); t.check.completed && t.check.verdict == "交付" && t.list == "" && !t.acted && t.work == "" && now().Sub(t.check.at) < reviewReuse {
-			fmt.Fprintln(out, "本轮复核判了交付，之后没改东西，不派第二份。把最后的答复写完整就结束。")
-			return nil
+	t := stopTurn{}
+	if *tool == "claude" {
+		t = claudeStopTurn(p, *sid, "")
+	} else {
+		t, _ = codexStopTurn(p, *sid, "")
+	}
+	if t.settled(*sid, *claim) {
+		fmt.Fprintln(out, reviewSettled)
+		return nil
+	}
+	if *claim == "" { // 还没自己比过
+		command, err := reviewCommand(*tool, *sid, p)
+		if err == nil {
+			fmt.Fprintln(out, compareText(*sid, command, t.quick()))
 		}
+		return err
 	}
 	// 判继续以后，动过手或子会话有汇报、又要结束被拦过，才派新的。只看动手，每做完一小步就复核一次；只看被拦，什么都没做也能一直重派（A21b2c1e）。只剩等用户的，重查状态不算动手（onlyUser）。
-	if *tool == "codex" {
-		if t, _ := codexTurnState(p, *sid); t.check.completed && t.check.verdict == "继续" && !(t.check.blocked && t.newWork(p, *sid)) && !t.check.at.IsZero() && now().Sub(t.check.at) < reviewReuse {
-			fmt.Fprintf(out, reviewReuseText, t.check.path, t.check.at.Local().Format("15:04"), int(reviewReuse.Minutes()))
-			return nil
-		}
+	if *tool == "codex" && t.check.completed && t.check.verdict == "继续" && !(t.check.blocked && t.newWork(*sid)) && !t.check.at.IsZero() && now().Sub(t.check.at) < reviewReuse {
+		fmt.Fprintf(out, reviewReuseText, t.check.path, t.check.at.Local().Format("15:04"), int(reviewReuse.Minutes()))
+		return nil
 	}
 	scan, err := reviewScan(*tool, p, *sid)
 	if err != nil {
@@ -93,7 +116,7 @@ func review(args []string, cwd string, out io.Writer) error {
 	if err := os.WriteFile(wordsFile(*sid), []byte(words), 0o666); err != nil {
 		return err
 	}
-	material := reviewHead + "\n本份够判就直接判。上下文不够时，按行号查：\n完整输入来源索引：" + sourceFile + "\n本轮原始记录：" + recordFile + "\n\n" + readGoal(*tool, p, nil).section(*sid) + scan.evidence + "\n生成时间：" + now().Format(time.RFC3339Nano) + "\n原生会话：" + p + "\n平台：" + *tool + "\n"
+	material := reviewHead + "\n会话自己说：" + claims[*claim] + "。\n\n本份够判就直接判。上下文不够时，按行号查：\n完整输入来源索引：" + sourceFile + "\n本轮原始记录：" + recordFile + "\n\n" + readGoal(*tool, p, nil).section(*sid) + scan.evidence + "\n生成时间：" + now().Format(time.RFC3339Nano) + "\n原生会话：" + p + "\n平台：" + *tool + "\n"
 	if *tool == "codex" {
 		material += groupSaid(*sid, p)
 		if kids := childrenText(*sid); kids != "" {
@@ -125,11 +148,12 @@ func reviewEvidence(tool, transcript string) (string, string, error) {
 // lastStuck 靠 listHead 和格式后的第一个空行找后面那一节，所以 listHead 不改字，格式中间不留空行：
 // 原先拿整段格式去切，改了格式的字，升级前写的材料就切不开，"反复未做的要求"整节丢掉，也不报错（A21b12d3）。
 const listHead = "交回时第一行只写判词，"
-const listFormat = listHead + "第二行起写先补哪个缺口、看到什么算补上，不写怎么操作，最后给上面每行写一行清单：\n" +
+const listFormat = listHead + "第二行起写先补哪个缺口、看到什么算补上，不写怎么操作，最后写清单，先写目标一行，再给上面每行写一行：\n" +
+	"- 目标：达到｜在哪个成品里看到什么\n- 目标：没达到｜差什么\n" +
 	"- 第 N 行：已做｜证据（文件路径、命令结果或原生行号）\n- 第 N 行：未做｜缺什么\n- 第 N 行：做不到｜差什么｜接着做也不行的依据，写不出就标未做\n- 第 N 行：用户说不做｜第 M 行\n- 第 N 行：已被取代｜第 M 行\n- 第 N 行：待用户｜只有用户能提供的事实或材料，或要用户确认的超范围、不可逆动作\n- 第 a、b 行：已做｜几行标法和证据相同时合写一行\n" +
 	"- 其他没达到的：无\n- 其他没达到的：未做｜用户原话，差什么\n" +
 	"“其他”逐项收上面没列、用户在本会话打字要的，只标无、未做、做不到、待用户。正文写了没达到、未证明、不能宣称的都要列；后来改掉、已交给别的会话的不列。\n" +
-	"判要的结果做成没有，不判回没回话。没全部达到就不写已做。代理自己能做的，不写待用户。有未做的行，判词写继续。第 M 行是用户本人后来在本会话撤回或改掉它的话。做不到的以后仍会列出；头一次写它，动作写现在告诉用户。\n\n"
+	"判要的结果做成没有，不判回没回话。没全部达到就不写已做。代理自己能做的，不写待用户。目标没达到，判词不写交付。有未做的行，判词写继续。第 M 行是用户本人后来在本会话撤回或改掉它的话。做不到的以后仍会列出；头一次写它，动作写现在告诉用户。\n\n"
 
 // stuckAfter：同一条要求标满几次未做，就把历次缺口按时间列给复核和中途复查，没有更接近就换路线（A21b12d3）。
 // 8 自定：比见过的正常做完的次数多（A21b12d）。程序只列记录，不判"近了没有"：次数分不出在变好还是没变，也分不出是在等交回。
@@ -278,11 +302,11 @@ func scanReview(tool, transcript, sid string, notices map[int]cannotItem, limit 
 			acts = roundActs(acts, tool, n, e, raw)
 		})
 	}
-	said := map[int]string{}               // 每条输入的原话
-	full := map[int]string{}               // 同上，不截断
-	mine := map[int]bool{}                 // 含用户打的字，也含转话时平台抓取的
-	answer, prior := "", ""                // 最后一段可见答复；上一份复核回信
-	asked, priorAt := 0, 0                 // 最近一次、上一份复核派出的行
+	said := map[int]string{}   // 每条输入的原话
+	full := map[int]string{}   // 同上，不截断
+	mine := map[int]bool{}     // 含用户打的字，也含转话时平台抓取的
+	answer, prior := "", ""    // 最后一段可见答复；上一份复核回信
+	asked, priorAt := 0, 0     // 最近一次、上一份复核派出的行
 	start, src, end := 0, 0, 0 // start：本轮起点；src：来源索引当前一段的起点
 	lastInput, lastKind := "", ""
 	previousAnswer, replyTo := 0, 0
@@ -306,6 +330,9 @@ func scanReview(tool, transcript, sid string, notices map[int]cannotItem, limit 
 	ledger, knownFloor := -1, 0
 	// final_answer 可能被 Stop 拦下。只有完成事件能让旧答复成为历史分界。
 	completed, floor := 0, 0
+	// 头一次把目标写给他的那一轮。从那一轮起他说的每一句都要交代过一次：简单一问不派复核，
+	// 只从第一份清单算，那以前补的要求就从没进过清单。
+	goalFloor := -1
 	var known map[int]bool
 	ask := func(line int) {
 		known, knownFloor, checkScope = maps.Clone(all), floor, scope
@@ -560,6 +587,9 @@ func scanReview(tool, transcript, sid string, notices map[int]cannotItem, limit 
 						// Claude 复核派出后的正文也可能是被拦的草稿。
 						completed = n
 					}
+					if goalFloor < 0 && goalText(visible) != "" {
+						goalFloor = floor
+					}
 					answer = visible
 					round = append(round, func() { fmt.Fprintf(&records, "### 第 %d 行：助手可见原文\n\n%s\n\n", n, visible) })
 				}
@@ -608,6 +638,9 @@ func scanReview(tool, transcript, sid string, notices map[int]cannotItem, limit 
 	applyReply(claude.reply(transcript, ""))
 	if ledger < 0 {
 		ledger = floor
+	}
+	if goalFloor >= 0 {
+		ledger = min(ledger, goalFloor)
 	}
 	inputs = slices.DeleteFunc(inputs, func(n int) bool {
 		return owner[n] != scope || scope != "" && n < start && pending[n] == ""
@@ -968,6 +1001,7 @@ func reviewExitCode(line []byte) string {
 // 自定，无出处：钩子没在跑时等不到"被拦过"，过了这个时间照派。比中途复查的间隔长，中途的方向由中途复查管。
 const reviewReuse = time.Hour
 const reviewReusePrefix = "本轮 %s 的检查仍有效。"
+const replyOrder = "判提问才问用户，附上依据。最后照常完整答复用户；前面说做成了、其实没有的，开头先更正。"
 const continueOrder = "判为继续时，先核对最新要求，再补复核排第一的缺口。怎么补由你定：复核没看现场，它写的做法只供参考。已完成、有证据做不到、已有人接手或需等待外部条件时，先做其余可推进的事。"
 const reviewReuseText = reviewReusePrefix + "%s 判了继续，不派新复核。" + continueOrder + "都做完了就直接结束，被拦下后再运行才派新的；否则沿用 %d 分钟。\n"
 
@@ -977,9 +1011,9 @@ const checkerEffort = "effort 填 high"
 // 复核按要求排出先后，这里原来只说"接着做清单里标未做的事"：判词先指最大的一段，会话先做了后面的（A21b12d1）。
 func reviewDispatch(tool, file, transcript string) string {
 	if tool == "codex" {
-		return codexStopDispatch + codexCheckName("agent_hub_checker_stop") + "，fork_turns 为 none。用本次生成的名字，不用 followup_task 复用旧核查。派活说明写：" + codexCheckerPrompt("停下复核", file) + "。本命令没有派发。等该检查者最终交回。" + continueOrder + "中途不重跑复核，写节点、报阶段结论不算做完。要结束这一轮又不是在等子会话时，再运行本命令。判交付且结果核实后才完成 Goal。照常完整答复用户。"
+		return codexStopDispatch + codexCheckName("agent_hub_checker_stop") + "，fork_turns 为 none。用本次生成的名字，不用 followup_task 复用旧核查。派活说明写：" + codexCheckerPrompt("停下复核", file) + "。本命令没有派发。等该检查者最终交回。" + continueOrder + "中途不重跑复核，写节点、报阶段结论不算做完。判交付且结果核实后才完成 Goal。" + replyOrder
 	}
-	return "下一步必须派独立的 agent-hub:checker（" + checkerEffort + "），派活说明写：停下复核，摘要文件 " + file + "；交回的第一行只写交付、提问、阻塞、继续中的一个词。本命令没有派发。" + claudeWaitText(transcript) + continueOrder + "中途不重跑复核。最后照常完整答复用户。"
+	return "下一步必须派独立的 agent-hub:checker（" + checkerEffort + "），派活说明写：停下复核，摘要文件 " + file + "；交回的第一行只写交付、提问、阻塞、继续中的一个词。本命令没有派发。" + claudeWaitText(transcript) + continueOrder + "中途不重跑复核。" + replyOrder
 }
 
 // 启动协议自带同源角色入口。宿主漏送 SubagentStart 时，仍按当前规范执行。
@@ -990,18 +1024,6 @@ func codexCheckerPrompt(mode, file string) string {
 	}
 	role := filepath.Join(filepath.Dir(filepath.Dir(exe)), "agents", "checker.md")
 	return "执行独立核查任务。先读取角色文件 " + role + "，按其中“" + mode + "”一节执行；再读取本次即时材料 " + file
-}
-
-func reviewReminder(tool, sid, transcript string) string {
-	if !sessRE.MatchString(sid) || transcript == "" {
-		return ""
-	}
-	command, err := reviewCommand(tool, sid, transcript)
-	if err != nil {
-		return "交付前复核入口不可用：" + err.Error() + "\n"
-	}
-	// 只写动手这一种：写上“结尾要提问”，会话问一句目标对不对也去复核。该问不该问由 Stop 拦。没接入项目的会话也一样（A21b2c1a）
-	return "[agent-hub 交付前复核] 改了东西，结束前在 " + shellName + " 运行 `" + command + "`，按输出做。没接入项目的也一样。只回答、只查看的不用。\n"
 }
 
 // 本会话的 review 命令（按运行平台的 shell 写）。结束拦截（stop_hook.go）也用它。

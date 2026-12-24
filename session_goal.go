@@ -299,10 +299,14 @@ func goalNow(sid string) string {
 	if st.Goal == "" {
 		return ""
 	}
-	if st.Answer != "" {
-		st.Goal += "\n他接着说：" + st.Answer
+	return fmt.Sprintf(goalNowText, st.said())
+}
+
+func (st goalState) said() string {
+	if st.Answer == "" {
+		return st.Goal
 	}
-	return fmt.Sprintf(goalNowText, st.Goal)
+	return st.Goal + "\n他接着说：" + st.Answer
 }
 
 // 更正常常不在头一句，也常写在一大段的末尾：几句都留，长的留两头，满了为止

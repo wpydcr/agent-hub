@@ -44,7 +44,7 @@ const usage = `用法：
   agent-hub use [--session <原生会话ID>] <项目路径或精确项目名>
   agent-hub history [旧路径...]
   agent-hub confirm-goal --tool codex|claude --transcript <原生jsonl> --question-line N --reply-line M
-  agent-hub review --tool codex|claude --transcript <原生jsonl> --session <原生会话ID>
+  agent-hub review --tool codex|claude --transcript <原生jsonl> --session <原生会话ID> [--claim done|stuck]
   agent-hub web [--shortcut] [--no-open]
   agent-hub setup-state [--record claude|codex]
   agent-hub codex-hooks
@@ -218,7 +218,7 @@ func run(args []string, cwd string, out io.Writer) error {
 		if _, sm := set["summary"]; st || sm {
 			printRuleRefs(root, args[1], out)
 		}
-		if set["status"] == "进行中" && os.Getenv("CODEX_THREAD_ID") != "" { // 只有 Codex 有原生 Goal（A19c 第 11 条）
+		if set["status"] == "进行中" && os.Getenv("CODEX_THREAD_ID") != "" { // 只有 Codex 会话能自己设原生 Goal（A19c 第 11 条）
 			fmt.Fprintf(out, "项目根：%s。 本次 set 节点：%s；同次改名或重编号时，按上面的对照找到 .agent/nodes/ 下的 README.md。先读其输入中的目的和完成标准，再接入当前委托的原生 Goal。\n", root, args[1])
 			fmt.Fprint(out, codexGoalUsage)
 		}
@@ -849,7 +849,7 @@ func sessionStart(in io.Reader, cwd string, out io.Writer) error {
 }
 
 // 超过钩子输出上限时，会话只拿到前约 2000 字预览，Claude Code 把全文存成文件、路径在预览上方；警告放最前面，预览里看得到。
-// 警告量整段输出（复核提醒、注入、setup 提示都算），不只量注入正文（A19c 第 21 条）。
+// 警告量整段输出（注入、setup 提示都算），不只量注入正文（A19c 第 21 条）。
 // 注入只带树的前两层和进行中节点（printTree 的 brief），本项目不超限。Claude 下整段超限时，先把树换成第二层已结束节点不带摘要的一版（treeSection 的 trim），
 // 不超限的项目输出不变（A20a11a）；换后仍超（第一层不是功能的平树、目标或规则很长），警告照旧。
 // Codex 按 token 截（10000 tokens），同一次调用的其他输出共用上限，exe 算不出截没截；Codex 自己会标截断，所以 Codex 下不加提示、不去摘要（A20c3）。
@@ -876,7 +876,7 @@ func sessionStartFor(in io.Reader, cwd string, w io.Writer, tool string) error {
 		io.WriteString(w, s)
 	}()
 	if h.AgentID == "" {
-		fmt.Fprint(out, reviewReminder(tool, h.SessionID, h.Transcript)+goalNow(h.SessionID))
+		fmt.Fprint(out, goalNow(h.SessionID))
 		if tool == "codex" {
 			fmt.Fprint(out, codexGoalStart)
 		}
@@ -969,8 +969,7 @@ const (
 	injectMax = 10000 // Claude Code 钩子输出上限（字符）
 	remindMax = 344   // 节点清单的字数上限（每条消息提醒、定期反思）。原管整条提醒（300，加纠正句 44 字）；A20b2a 起只管清单，不含目标行和纠正句：原算法 13 个进行中节点时整栏只剩"另有 N 个"。自定，无出处（A22g 盘点-A A040）
 	// 纠正那一句放最前：用户中途的纠正，过去只在节点结束时由 curator 收，常常漏掉（A22e5）
-	remindRule    = "这条消息若在纠正你，先把原话、日期和你前一轮做了什么追加到 .agent/lessons.md 末尾，行首写当前进行中节点的编号（如\"- A2c：\"），节点结束时 curator 一并梳理；再做别的。一件事一个节点，做完按用法第 3 步收尾。" + reviewShort
-	reviewShort = "改了东西，结束前跑会话开头给的 review 命令。"
+	remindRule    = "这条消息若在纠正你，先把原话、日期和你前一轮做了什么追加到 .agent/lessons.md 末尾，行首写当前进行中节点的编号（如\"- A2c：\"），节点结束时 curator 一并梳理；再做别的。一件事一个节点，做完按用法第 3 步收尾。"
 	remindMore    = "- 另有 %d 个进行中的节点。用 agent-hub tree 查看。\n" // 守 remindMax 的配套，同 A040：自定（A22g 盘点-A A042）
 	remindMoreNew = "- 另有 %d 个新建或更新的节点。用 agent-hub tree 查看。\n"
 )
@@ -1167,7 +1166,7 @@ func promptSubmitFor(in io.Reader, cwd string, out io.Writer, claude bool) error
 			return nil
 		}
 		if input.AgentID == "" {
-			fmt.Fprintln(out, goal+"[agent-hub 提醒] "+reviewShort)
+			fmt.Fprint(out, goal)
 		}
 		return unassociated(raw, out, false)
 	}

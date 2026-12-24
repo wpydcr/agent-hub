@@ -20,13 +20,14 @@ import (
 	"unicode"
 )
 
-// 结束拦截（A21b2c1）：按轮去重。Codex 的复核决定和后续操作按本次检查者去重。
-// 甲：本轮最后一次运行 agent-hub review 之后（本轮没跑过就从本轮起点算）还改了文件或跑了命令。
-// 乙：结尾向用户提了问题。Claude 看收尾工具（wrap_up）的 ask，没有收尾工具时看正文最后一段有没有问号；Codex 看 last_assistant_message 最后一段。
-// 本轮从最后一条开启一轮的消息算起（真实用户消息或委派方的话），与 review 材料的起点同一判据。
-// 拦过几次记在 hubHome/sessions/<会话>.stop.json，只归程序管。
-// 和旧 Stop 比：删了"目标核对"一行，它把答复挤成一行；删了"本轮已复核过就放行"，它正好放过跑了复核仍问的情形。
-// 续跑跳过复核前的动手和提问。Codex 仍核对复核决定、后续工作和交接。子代理和 Claude 后台等待放行。
+// 结束拦截（A21b2c1、A21b2c1i）。本轮从最后一条开启一轮的消息算起（真实用户消息或委派方的话），与 review 材料的起点同一判据。
+// 1. 动过手又要停：先叫会话自己拿目标比成品，没做成就接着做。没做成也派复核时，复核多半只是再说一遍会话已写明的缺口。
+//    同一回合最多叫 stopAsks 次，每次都要它又动过手。
+// 2. 比过没接着做、又要停：说做成了的，要有人打开成品看过；说做不下去的，要有人找没试过的做法。简单一问（quick）比过就能停。
+// 3. 结尾向用户提了问题：先叫它自己定。Claude 看收尾工具（wrap_up）的 ask，没有收尾工具时看正文最后一段有没有问号；Codex 看 last_assistant_message 最后一段。
+// 4. 复核交回以后：照它的判词和清单走，每份复核各提醒一次。
+// 复核过没有看 review 的输出，生成了材料才算；材料之后又动手，从头来。
+// 拦过几次记在 hubHome/sessions/<会话>.stop.json，只归程序管。子代理和 Claude 后台等待放行。
 
 // 后台任务启动或续跑超过它还没交回，不再算在等，认错只多出看得见的拦截。
 // 自定：比见过的正常任务都长（A21b5d）。
@@ -36,26 +37,55 @@ const stopWaitMax = time.Hour
 var claudeActs = map[string]bool{"Bash": true, "PowerShell": true, "Edit": true, "Write": true, "NotebookEdit": true}
 
 const (
-	stopAskText = "你在结尾向用户提了问题。先不等用户回答。"
-	stopActText = "这一轮你改了文件或跑了命令，之后没有跑交付前复核。"
-	// 接在 stopLaterText 前面：复核派出以后动过手，可能已经做完，也可能只做了一件（A21b2c1f）
-	stopActedText = "复核派出以后你动过手。未做的都已做完，就现在运行下面的 review 命令复核；还有没做的，"
-	// 只剩"继续做"的理由（复核判继续、清单有未做）时不叫立刻复核：否则会话没做事就重派一次（A21b2c1e）
-	stopLaterText   = "现在不要重派复核。" + continueOrder + "写节点、报阶段结论都不算做成。未做项处理完后，再在 %s 运行 `%s` 复核；确实做不下去，写明卡点和缺什么再结束。"
-	stopWatchedText = "先做完本会话能做的。只剩等子会话时，Goal 照原生规则标 blocked，结束本轮：兜底提醒会叫醒你，等的时候不用再复核。"
+	stopAskText = "你在结尾向用户提了问题，先不等他回答。能查到的、自己能定的、可撤销的不问，直接做。"
+	stopActText   = "先拿目标比成品，别比做了多少，写节点、报阶段结论都不算做成。"
+	stopNextText  = "- 还差、你能做：现在接着做，不派复核。同一种做法没进展，先找卡在哪，再换做法。\n%s- 做成了：在 %s 运行 `%s --claim done`，按输出做。做不下去、等外面的条件、必须用户定：done 换成 stuck。"
+	stopWaitText  = "- 只等在跑的下级：写明等谁、等什么，Goal 照原生规则标 blocked，结束。\n"
+	stopQuickText = "- 他只是问你、你没改东西：不派复核，最后一条写完整的答复就结束。\n"
+	stopIdleText  = "说做成了、说做不下去，都要独立的人看过才停。"
 	// 原话由程序给：叫会话自己给时，它摘，常摘漏，新代理就找回违背用户要求的做法（A21b12h1）
-	stopCannotText  = "派新的独立代理，叫它先读用户原话 `%s`，你不摘；再给试过的做法，找没试过的做法和现成的东西。找到就先做主要的；没有，写明查过什么，再复核。"
-	stopMainText    = "有改善的做法就先做完。"
-	listTodo        = "停下复核的清单标了未做：" // 只有未做时用它开头；漏列、引错行、待用户判交付或阻塞是复核本身无效，要立刻重做
-	stopDoText      = "现在在 %s 运行 `%s`，按输出派停下复核。按复核结论做：自己能定的就接着做，复核判该问才问，并附上依据。最后照常给用户完整答复，不以一行核对代替。"
+	stopCannotText = "派新的独立代理，叫它先读用户原话 `%s`，你不摘；再给试过的做法，找没试过的做法和现成的东西。找到就先做主要的；没有，写明查过什么，再复核。"
+	stopMainText   = "有改善的做法就先做完。"
+	listTodo       = "停下复核的清单标了未做：" // 只有未做时用它开头；漏列、引错行、待用户判交付或阻塞是复核本身无效，要立刻重做
+	stopDoText     = "现在在 %s 运行 `%s --claim done`，按输出做。没做成、要问用户的，done 换成 stuck。"
 )
+
+// 自定，无出处：同一回合里连着叫它自己比几次。每次都要它又动过手才叫，免得没完没了
+const stopAsks = 4
+
+// 他问一句、没改文件、没派人，几分钟就答完的：自己比过就能结束，不派复核。
+// 这样的原来也派，他多等的时间将近一半花在复核上。10 分钟自定：实测这类回合不算复核平均约 6 分钟。
+// ponytail: Codex 用命令改的文件认不出，所以只放短回合，时间长的照旧要核
+const quickMax = 10 * time.Minute
+
+func (t stopTurn) quick() bool {
+	return t.spoke && !t.edited && !t.sent && t.work == "" && t.took > 0 && t.took < quickMax
+}
+
+// 没有目标就写明以什么为准，不把会话自己的理解当成他认过的
+func compareText(sid, command string, quick bool) string {
+	goal := "没有写给用户认过的目标，以最近收到的要求原文为准。"
+	if st := readGoalState(sid); st.Goal != "" {
+		goal = "你写给用户的目标：\n" + st.said()
+	}
+	may := "" // 不用复核就能停的情形，成立才写
+	if quick {
+		may = stopQuickText
+	}
+	if childrenRunning(sid, stopWaitMax) { // Claude 有后台任务在跑时直接放行，不会走到这里
+		may += stopWaitText
+	}
+	return stopActText + goal + "\n" + fmt.Sprintf(stopNextText, may, shellName, command)
+}
 
 type stopTurn struct {
 	goal       string // 本轮最后写的那一段会话目标，中途写的、提问框里的也算
 	round      int    // 本轮起点在会话记录里的行号；0 表示没找到起点
 	ask        bool
 	acted      bool
+	active     bool      // 本回合已被停下钩子拦过，正在续跑
 	reported   bool      // 复核派出后收到过子会话汇报或兜底提醒
+	sent       bool      // Claude：复核交回后又派了代理，或叫原来的接着干
 	recheck    bool      // 复核派出后有新工作或检查失败，后续查询不能覆盖
 	reviewedAt time.Time // 本次复核派出时的记录时间
 	edited     bool      // 上次复核派出后出现过文件改动，随后查询不能覆盖
@@ -64,18 +94,19 @@ type stopTurn struct {
 	hub        []string // Claude：本轮派出、还没交回的 agent-hub 子代理（A21a12）
 	check      stopCheck
 	work       string
-	list       string   // 停下复核清单没交代清的地方；空表示清单合格或本轮不查（A21b12）
-	links      []string // 复核后改过或已不在的答复链接文件
-	handoff    bool     // 本会话已交出任务、接任者已开工，且交接后无新工作
-	spoke      bool     // 这一轮用户本人说过话
-	goalAt     int      // Claude：最后写会话目标的行号
-	heard      []string // Claude：那以后他本人说过的话
-	worked     bool     // 这一轮干过活。复核过也不清，和 acted 不同
-	passed     string   // Claude：复核放行的判词
+	list       string        // 停下复核清单没交代清的地方；空表示清单合格或本轮不查（A21b12）
+	links      []string      // 复核后改过或已不在的答复链接文件
+	handoff    bool          // 本会话已交出任务、接任者已开工，且交接后无新工作
+	spoke      bool          // 这一轮用户本人说过话
+	goalAt     int           // Claude：最后写会话目标的行号
+	heard      []string      // Claude：那以后他本人说过的话
+	took       time.Duration // 本轮从开口到现在多久
+	worked     bool          // 这一轮干过活。复核过也不清，和 acted 不同
+	passed     string        // Claude：复核放行的判词
 }
 
 // 本会话的 review：命令参数里有 review --tool 和本会话 ID。在别的会话记录上跑的 review（测试、回放）不算。
-// ponytail: 按命令参数认，命令里只是提到它（如 grep）也算跑过；真遇到再改认 review 的输出
+// 它做了什么看输出：生成了材料才算复核过，只给出比较的话、说明不派第二份的不算。
 func isReview(cmd, sid string) bool {
 	return sid != "" && strings.Contains(cmd, "review --tool") && strings.Contains(cmd, sid)
 }
@@ -145,6 +176,28 @@ func (t stopTurn) pending(tool string) bool {
 	return tool == "codex" && t.check.path != "" && (!t.check.completed || t.check.verdict == "")
 }
 
+// 程序自己的 <会话>.stop.json：这一轮、这一份复核以后拦过什么
+type stopState struct {
+	Round                      int
+	Review                     string
+	Ask, Act, Work, Restart    bool // Act：比过以后没接着做，已要求声明
+	Pending, Invalid, Continue bool
+	Hub, List                  bool
+	Links                      map[string]bool `json:",omitempty"`
+	Cannot                     map[string]bool `json:",omitempty"` // 判过"做不到"、已叫去找新做法的行，带记录文件名。跨轮保留
+	Sought                     string          `json:",omitempty"` // 叫去找新做法的是哪一份复核
+	Later                      int             // 叫它自己比过时，已动手到的行号
+	Asked                      int             `json:",omitempty"` // 这一回合连着叫过几次
+}
+
+func stopFile(sid string) string { return filepath.Join(hubHome(), "sessions", sid+".stop.json") }
+
+func readStop(sid string) (s stopState) {
+	b, _ := os.ReadFile(stopFile(sid))
+	json.Unmarshal(b, &s)
+	return s
+}
+
 // 返回拦截理由；空表示放行。没记下次数就不拦，免得每次停都拦。
 func stopReason(tool, sid, transcript string, t stopTurn) string {
 	// 重开交接后旧会话不再按结果接着做：复核判"继续"也放行，否则两个会话盯同一件事
@@ -162,27 +215,16 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	if !t.ask && !t.acted && reason == "" && t.work == "" && restart == "" && len(t.hub) == 0 && t.list == "" && len(t.links) == 0 && t.check.reply == "" {
 		return ""
 	}
-	f := filepath.Join(hubHome(), "sessions", sid+".stop.json")
-	type stopState struct {
-		Round                      int
-		Review                     string
-		Ask, Act, Work, Restart    bool
-		Pending, Invalid, Continue bool
-		Hub, List                  bool
-		Links                      map[string]bool `json:",omitempty"`
-		Cannot                     map[string]bool `json:",omitempty"` // 判过"做不到"、已叫去找新做法的行，带记录文件名。跨轮保留
-		Later                      int             // 只叫继续做时，已动手到的行号
-	}
-	var s stopState
-	if b, err := os.ReadFile(f); err == nil {
-		json.Unmarshal(b, &s)
-	}
+	f, s := stopFile(sid), readStop(sid)
 	if s.Round != t.round {
 		s = stopState{Round: t.round, Cannot: s.Cannot}
 	}
 	// 派发名由每次 review 独立生成。新检查不能沿用上次的提醒记录。
 	if s.Review != t.check.path {
 		s = stopState{Round: t.round, Review: t.check.path, Ask: s.Ask, Restart: s.Restart, Cannot: s.Cannot}
+	}
+	if !t.active {
+		s.Asked = 0
 	}
 	// 宿主只给后台子代理：不等就结束本轮，答复后复核还挂在后台，交回又把会话叫起来（A21a12）。
 	if len(t.hub) > 0 {
@@ -197,7 +239,7 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 		}
 		return "[agent-hub 等交回] 本轮派出的 agent-hub 子代理还没交回：" + strings.Join(t.hub, "、") + "。不要结束本轮。现在在 " + shellName + " 运行 `" + waitCommand(exe, transcript, t.hub...) + "`（工具超时设 600000，默认 120 秒会把它转到后台），交回内容随命令结果送到；按结论做完，再给用户完整答复。"
 	}
-	text, now := "", false // now：有要立刻复核的理由
+	text, now := "", false // now：复核本身无效，要立刻重做
 	pending := t.pending(tool)
 	if reason != "" {
 		seen := &s.Invalid
@@ -211,10 +253,10 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 		}
 	}
 	if t.work != "" && !s.Work {
-		s.Work, text, now = true, text+t.work, true
+		s.Work, text = true, text+t.work
 	}
 	if restart != "" && !s.Restart {
-		s.Restart, text, now = true, text+restart, true
+		s.Restart, text = true, text+restart
 	}
 	// 每份清单只提醒一次。新检查者的结论单独核验。
 	if t.list != "" && !s.List {
@@ -255,6 +297,7 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 				text += strings.Join(main, "、") + stopMainText
 			}
 			text += "复核头一次判做不到：" + strings.Join(first, "、") + "。" + fmt.Sprintf(stopCannotText, wordsFile(sid))
+			s.Sought = t.check.path
 			s.Ask, t.ask = true, false // 复核过才走到这里。再叫它"现在运行 review"，找新做法就被跳过
 		}
 	}
@@ -275,22 +318,22 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 		now = true
 	}
 	if t.ask && !s.Ask {
-		s.Ask, text, now = true, text+stopAskText, true
+		s.Ask, text = true, text+stopAskText
 	}
-	// 子会话在跑、兜底提醒也开着：判"继续"只拦一次，不因查过进度又叫它复核。主会话被反复拦时，
-	// 只好在同一轮里等，提醒就进不来（A20e6）。子会话都停了，照旧要复核，交付前的检查没有省。
-	watched := s.Continue && !t.edited && childrenRunning(sid, stopWaitMax) && hasTimer(sid)
-	if t.acted && !pending && !s.Act && t.actedAt > s.Later && !watched {
-		// 照"继续"的判词做事必然动手。并进来就一律叫它立刻重派，越照做越空转。
-		// 没做完就接着做，做完了才复核；之后又动了手，再停时照旧要求复核（A21b2c1f）。
-		if text != "" && !now && !t.ask {
-			s.Later, text = t.actedAt, text+stopActedText
-		} else {
-			s.Act, text, now = true, text+stopActText, true
-		}
-	}
-	if text == "" {
+	// 子会话在跑、兜底提醒也开着：问过一次，就不因查过进度又问。主会话被反复拦时，
+	// 只好在同一轮里等，提醒就进不来（A20e6）。
+	watched := s.Later > 0 && !t.edited && childrenRunning(sid, stopWaitMax) && hasTimer(sid)
+	switch {
+	case !pending && t.acted && t.actedAt > s.Later && s.Asked < stopAsks && !watched:
+		s.Asked, s.Act = s.Asked+1, false
+	case text != "":
+	case !pending && !s.Act && (t.acted || t.ask || t.work != "") && !t.quick() && !childrenRunning(sid, stopWaitMax):
+		s.Act, text, now = true, stopIdleText, true
+	default:
 		return ""
+	}
+	if !pending { // 等交回时没叫它比
+		s.Later = max(s.Later, t.actedAt)
 	}
 	command, err := reviewCommand(tool, sid, transcript)
 	if err != nil {
@@ -303,11 +346,8 @@ func stopReason(tool, sid, transcript string, t stopTurn) string {
 	if pending && !t.check.completed && t.work == "" && restart == "" {
 		return "[agent-hub 停下复核] 已生成本次材料。按原派发指令启动 " + t.check.path + "。已经启动就等它交回。不要重复生成材料。"
 	}
-	if watched && !now {
-		return "[agent-hub 停下复核] " + text + stopWatchedText
-	}
 	if !now {
-		return "[agent-hub 停下复核] " + text + fmt.Sprintf(stopLaterText, shellName, command)
+		return "[agent-hub 停下复核] " + text + compareText(sid, command, t.quick())
 	}
 	return "[agent-hub 停下复核] " + text + fmt.Sprintf(stopDoText, shellName, command)
 }
@@ -330,9 +370,11 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 	owed := false
 	tasks := claudeTasks{}
 	reviewed, stopAgent, stopAt := 0, "", 0
-	blockedAt := 0           // 最后一次停下被拦
-	sent, looked := false, 0 // 派过干活的代理；最后一条只读命令
-	var at time.Time
+	calls := map[string]int{}         // 本会话 review 的调用，等它的输出
+	blockedAt := 0                    // 最后一次停下被拦
+	covered := 0                      // 到这一行为止做的都核过。只算到那次 review 调用，同时发出的别的调用照算
+	editedAt, sent, looked := 0, 0, 0 // 最后一次改文件、派干活的代理、跑只读命令
+	var at, began time.Time
 	for n, line := range lines(fh, claudeSkip, &err) {
 		var e record
 		if e.UnmarshalJSON(line) == nil && !e.IsSidechain {
@@ -345,6 +387,18 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 				if s := e.said(); strings.HasPrefix(s, "Stop hook feedback:") && (!strings.Contains(s, goalLate) || strings.Contains(s, goalLateToo)) {
 					blockedAt = n
 				}
+				for id, at := range calls {
+					if !bytes.Contains(line, []byte(id)) {
+						continue
+					}
+					delete(calls, id)
+					switch {
+					case bytes.Contains(line, []byte(reviewFileLabel)):
+						reviewed, covered, owed = at, at, false
+					case bytes.Contains(line, []byte(reviewSettled)):
+						blockedAt = 0
+					}
+				}
 				// 回合中途人打的消息（Queued）不开新一轮：清了 acted，中途消息前动手没复核、之后只回话就停，会漏拦（A21b5f）
 				open, from := opener(e, e.said(), meta)
 				if goalBoxed("claude", open) != "" {
@@ -356,13 +410,12 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 					t.spoke = t.spoke || !from
 				} else if open != "" {
 					owed, t.spoke, t.worked, t.goal = from, !from && !e.nobody(line), false, goalBoxed("claude", open)
-					t.round, t.acted, say, ask, wrapped = n, false, "", "", false
-					sent, looked = false, 0
+					t.round, covered, say, ask, wrapped, began = n, n, "", "", false, at
 				}
 			case "assistant":
 				var parts []struct {
-					Type, Text, Name string
-					Input            struct {
+					Type, Text, Name, ID string
+					Input                struct {
 						Ask, Command string
 						FilePath     string `json:"file_path"`
 						Type         string `json:"subagent_type"`
@@ -384,17 +437,19 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 						// 等本会话复核交回的 wait 不算动手，否则每轮"review、派复核、wait"后都多拦一次（A21a12）
 						switch {
 						case p.Name == "Agent" && !strings.HasPrefix(p.Input.Type, "agent-hub:"):
-							sent, t.worked = true, t.worked || !lookOnly[p.Input.Type]
+							sent, t.worked = n, t.worked || !lookOnly[p.Input.Type]
 						case strings.HasSuffix(p.Name, "start_session"), strings.HasSuffix(p.Name, "send_message"), p.Name == "SendMessage":
 							t.worked = true // 开会话、给别的会话发话：只协调的会话也在干活
 						case !claudeActs[p.Name] || isWait(p.Input.Command, sid):
 						case isReview(p.Input.Command, sid):
-							t.acted, t.actedAt, reviewed = false, n, n
-							sent, looked, owed = false, 0, false
+							calls[p.ID] = n
 						case readOnly(p.Input.Command):
 							looked = n
 						default:
-							t.acted, t.actedAt, t.worked = true, n, true
+							t.actedAt, t.worked = n, true
+							if p.Input.Command == "" {
+								editedAt = n
+							}
 						}
 					}
 				}
@@ -410,7 +465,7 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 		if run.line == 0 {
 			continue // 只有通知，没见过派发
 		}
-		again = again || run.resumed && run.line > reviewed && id != stopAgent
+		again = again || run.resumed && run.line > max(reviewed, t.round) && id != stopAgent
 		state := run.status
 		if state == "waiting" || id == stopAgent {
 			var body string
@@ -431,8 +486,10 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 			t.waiting = true
 		}
 	}
+	t.took = at.Sub(began)
+	t.acted, t.edited, t.sent = t.actedAt > covered, editedAt > covered, sent > covered || again
 	// 活也可能是派出的代理做的，自己只看了一眼
-	if looked > 0 && (sent || owed) {
+	if looked > covered && (sent > covered || owed) {
 		t.acted, t.actedAt = true, max(t.actedAt, looked)
 	}
 	if reviewed > t.round {
@@ -440,10 +497,11 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 			// 同轮续跑也要重新等，不能沿用上次提醒。
 			t.check.path = stopAgent + ":" + strconv.Itoa(tasks[stopAgent].line)
 			t.list, t.check.reply = claudeList(transcript, sid, stopAgent, status, reply)
+			t.check.completed, t.check.verdict, t.check.at = true, listVerdict(reply), tasks[stopAgent].at // 没交回的，t.list 不空
 			// 复核放行后，收尾改过几处也不再整份重派：实测这样的重派绝大多数没判出要接着做的（A21b2c1g）。
 			// 又派了活、停下被拦过又接着干的，照旧要核；用户又说了话，清单会缺那一行。
-			if t.list == "" && !sent && !again && blockedAt < stopAt {
-				t.passed = listVerdict(reply)
+			if t.list == "" && !t.sent && blockedAt < stopAt {
+				t.passed = t.check.verdict
 			}
 		} else {
 			t.list = "这一轮跑了 review，之后没有派停下复核。"
@@ -467,7 +525,7 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 		t.ask = strings.ContainsAny(lastPara(say), "？?")
 	}
 	// 判交付却去问用户、判提问却没问，都没人核过，照旧拦。
-	if t.passed == "交付" && !t.ask || t.passed == "提问" && t.ask {
+	if (t.passed == "交付" || t.passed == "阻塞") && !t.ask || t.passed == "提问" && t.ask {
 		t.ask, t.acted = false, false
 	}
 	return t
@@ -660,7 +718,7 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 	var nextTurn, followUp bool
 	owed, nobody := false, false // owed 同 claudeStopTurn；nobody：codex exec 没人答
 	seen := reviewPaths{}
-	var work string
+	var work, began, at string
 	children := reportingThreads(sid)
 	fh, err := os.Open(transcript)
 	if err != nil {
@@ -677,6 +735,7 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 			}
 		}
 		if json.Unmarshal(line, &e) == nil {
+			at = cmp.Or(e.Timestamp, at)
 			switch {
 			case e.Type == "session_meta":
 				child = child || e.Payload.ParentID != ""
@@ -690,7 +749,7 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 						t.spoke = t.spoke && !nextTurn // 子会话汇报、定时叫醒的那一回合，他不在
 					} else if c.opensRound() {
 						owed = c.userText() == ""
-						t.round, t.acted, t.handoff = n, false, false
+						t.round, t.acted, t.handoff, began = n, false, false, at
 						t.spoke, t.worked, t.goal = !owed && !nobody, false, goalBoxed("codex", c.userText())
 						check = stopCheck{}
 						work, t.edited = "", false
@@ -721,7 +780,12 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 					}
 					t.worked = t.worked || !reviewed && !readOnly(item.script())
 					if !reviewed {
-						if check.completed && item.ExitCode != nil && *item.ExitCode == 0 && item.Output != nil && strings.HasPrefix(strings.TrimSpace(*item.Output), fmt.Sprintf(reviewReusePrefix, check.path)) {
+						if item.said(reviewSettled) {
+							t.acted, t.actedAt = false, n
+							nextTurn, followUp, t.recheck = false, false, false
+							break
+						}
+						if item.said(stopActText) || check.completed && item.said(fmt.Sprintf(reviewReusePrefix, check.path)) {
 							break
 						}
 						// 还没复核过时，只看的在这里跳过；复核过的在下面判
@@ -766,7 +830,15 @@ func codexTurnState(transcript, sid string) (t stopTurn, child bool) {
 		}
 	}
 	t.check, t.work, t.reported = check, work, followUp
+	from, _ := time.Parse(time.RFC3339, began)
+	to, _ := time.Parse(time.RFC3339, at)
+	t.took = to.Sub(from)
 	return t, child
+}
+
+// 程序自己的输出：review 没生成材料，只给了比较的话，或说明沿用上一份
+func (item codexStopItem) said(text string) bool {
+	return item.ExitCode != nil && *item.ExitCode == 0 && item.Output != nil && strings.HasPrefix(strings.TrimSpace(*item.Output), text)
 }
 
 // 未命中也可能退出 1，成功查询也可能打印旧错误。只认失败退出且有明确的检查失败诊断。
@@ -837,9 +909,16 @@ func codexStopTurn(transcript, sid, last string) (stopTurn, bool) {
 			t.list = "无法核对本轮输入，请重新复核。" + err.Error()
 		}
 		// 清单完整且没有新工作时，查询和清理免重核。派出后改写或移走交付物的仍要核对。
-		if t.list == "" && check.verdict == "交付" && !t.recheck && !t.edited {
-			t.acted = false
-			t.links = changedDelivery(last, t.reviewedAt)
+		if t.list == "" && !t.recheck && !t.edited {
+			switch {
+			case check.verdict == "提问" && t.ask: // 复核过该问
+				t.ask, t.acted = false, false
+			case check.verdict == "交付":
+				t.links = changedDelivery(last, t.reviewedAt)
+				t.acted = false
+			case check.verdict == "阻塞":
+				t.acted = false
+			}
 		}
 	}
 	return t, child
@@ -1081,10 +1160,10 @@ func reviewInputs(inputs []int, start, ledger int, all map[int]bool, pending map
 }
 
 var (
-	listRE = regexp.MustCompile(`(?m)^[ \t]*(?:[-*][ \t]*)?第[ \t]*(\d+)[ \t]*行[ \t]*[：:][ \t]*(已做|未做|做不到|用户说不做|已被取代|待用户)[ \t]*[｜|]([^\n]*)`)
+	listRE  = regexp.MustCompile(`(?m)^[ \t]*(?:[-*][ \t]*)?第[ \t]*(\d+)[ \t]*行[ \t]*[：:][ \t]*(已做|未做|做不到|用户说不做|已被取代|待用户)[ \t]*[｜|]([^\n]*)`)
 	otherRE = regexp.MustCompile(`(?m)^[ \t]*(?:[-*][ \t]+)?[*“"「]*其他没达到的[*”"」]*[ \t]*[：:][* \t]*(无|没有|未做|做不到|待用户)[*]*[ \t]*(?:[｜|。.，,；;：:（(]([^\n]*)|\r?$)`)
-	todoRE = regexp.MustCompile(`(?m)^[ \t]*(?:[-*][ \t]*)?(?:第[ \t\d、,，]+行|其他没达到的)[ \t]*[：:][ \t]*未做[ \t]*[｜|]`)
-	lineRE = regexp.MustCompile(`^第([\d、\s]+)行`)
+	todoRE  = regexp.MustCompile(`(?m)^[ \t]*(?:[-*][ \t]*)?(?:第[ \t\d、,，]+行|其他没达到的)[ \t]*[：:][ \t]*未做[ \t]*[｜|]`)
+	lineRE  = regexp.MustCompile(`^第([\d、\s]+)行`)
 	// "做不到"的第二栏。没有它，复核只写差什么、没写试过什么，也能标做不到，会话就停了（A21b12h）。
 	// 只核写没写，写得对不对核不了；"其他"一行不核。历史（markGap）也不核：旧记录只有一栏。
 	groundRE = regexp.MustCompile(`[｜|][｜|\s]*[^｜|\s]`)
@@ -1205,6 +1284,8 @@ func cannotRows(reply string) (rows []string) {
 	return rows
 }
 
+var aimRE = regexp.MustCompile(`(?m)^[ \t]*(?:[-*][ \t]*)?目标[ \t]*[：:][ \t]*(没达到|达到[ \t]*[｜|][ \t]*[^\s｜|])([^\r\n]*)`)
+
 // 放行校验：整份清单都要有效。
 func listGap(reply string, must []int, all, known map[int]bool) string {
 	verdict := listVerdict(reply)
@@ -1236,6 +1317,14 @@ func listGap(reply string, must []int, all, known map[int]bool) string {
 			gaps, todo = append(gaps, "第 "+m[1]+" 行未做"), todo+1
 		case m[2] == "待用户" && release:
 			gaps = append(gaps, "第 "+m[1]+" 行待用户，判词却是"+verdict+"，应写提问并向用户问清")
+		}
+	}
+	// 逐行都标已做、正文却写着没达到的，判词仍常写交付。所以目标单列一行，要写出在成品里看到什么。
+	if verdict == "交付" {
+		if m := aimRE.FindStringSubmatch(reply); m == nil {
+			gaps = append(gaps, "清单缺“目标”一行，或那一行没写在成品里看到什么")
+		} else if m[1] == "没达到" {
+			gaps, todo = append(gaps, "目标没达到："+cut(strings.Trim(m[2], " \t｜|"), 120)), todo+1
 		}
 	}
 	// 原来的要求标过"已做"或随旧分段丢掉后，清单只剩一条窄委派。复核正文写着没达标，程序读不到，照样放行（A21b12h）。
@@ -1312,16 +1401,9 @@ func stopHook(tool string, raw []byte, _ string, out io.Writer) error {
 			return json.NewEncoder(out).Encode(map[string]any{})
 		}
 		ask := goalStop(tool, input.SessionID, input.Transcript, input.Last, &t)
-		if tool == "claude" {
-			reason = stopReason(tool, input.SessionID, input.Transcript, t)
-		} else {
-			if input.Active {
-				t.ask = t.ask && t.check.verdict == "继续" // 等子会话时只拦一次，续跑里改成问用户也要拦；同一份复核只拦一次提问
-				if t.check.path == "" {
-					t.acted = false
-				}
-			}
-			reason = stopReason(tool, input.SessionID, input.Transcript, t)
+		t.active = input.Active
+		reason = stopReason(tool, input.SessionID, input.Transcript, t)
+		if tool == "codex" {
 			// 并到别的拦截理由后面，不只在没别的理由时才查：协调会话几乎每轮都被停下复核拦，
 			// 只在空理由时查就一直触发不了。
 			reason = strings.TrimSpace(reason + "\n\n" + childErrorStop(input.SessionID) + "\n\n" + timerOnce(input.SessionID, "Stop"))

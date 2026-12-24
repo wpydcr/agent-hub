@@ -61,9 +61,13 @@ const (
 	sReviewOther = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"PowerShell","input":{"command":"& 'agent-hub.exe' review --tool claude --transcript 'x.jsonl' --session 'other-session'"}}]}}` + "\n"
 )
 
-func sReview(sid string) string {
-	return `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"PowerShell","input":{"command":"& 'agent-hub.exe' review --tool claude --transcript 'x.jsonl' --session '` + sid + `'"}}]}}` + "\n"
+// 跑了 review，输出是 out。生成了材料才算复核过
+func sReviewSaid(sid, out string) string {
+	return `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"rv","name":"PowerShell","input":{"command":"& 'agent-hub.exe' review --tool claude --transcript 'x.jsonl' --session '` + sid + `' --claim done"}}]}}` + "\n" +
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"rv","content":` + jsonBody(out) + `}]}}` + "\n"
 }
+
+func sReview(sid string) string { return sReviewSaid(sid, reviewFileLabel+"x.review.md\n下一步派复核") }
 
 func sWait(sid string) string {
 	return `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"PowerShell","input":{"command":"& 'agent-hub.exe' wait --transcript 'C:\\p\\` + sid + `.jsonl' a1"}}]}}` + "\n"
@@ -208,6 +212,7 @@ func TestStopReadOnlyTurn(t *testing.T) {
 		"新一轮只问不沿用上轮":  {sU + worker + sRes + bash("ls") + sRes + sU + bash("ls") + sRes + sDone, false},
 		"上轮改过，用户又问一句": {sU + sEdit + sRes + sU + bash("ls") + sRes + sDone, false},
 		"别的会话派来只看一眼":  {crossU + bash("ls") + sRes + sDone, true},
+		"上轮只看过，这轮只派人": {sU + bash("ls") + sRes + sU + worker + sRes + sDone, false},
 		"派来的活复核过再看一眼": {crossU + sEdit + sRes + sReview("s") + sRes + sAgent + sRes + bash("git status") + sRes + sDone, false},
 	} {
 		os.WriteFile(tr, []byte(c.lines), 0o666)
@@ -227,7 +232,7 @@ func TestReviewSameEligibility(t *testing.T) {
 		for _, state := range []string{"", "已做", "未做", "待用户", "做不到"} {
 			log := input
 			if state != "" {
-				log = round(input, "交付\n- 第 1 行："+state+"｜"+work+"｜实测记录\n- 其他没达到的：无")
+				log = round(input, "交付\n- 目标：达到｜成品里看到了\n- 第 1 行："+state+"｜"+work+"｜实测记录\n- 其他没达到的：无")
 			}
 			if err := os.WriteFile(tr, []byte(log), 0600); err != nil {
 				t.Fatal(err)
@@ -241,7 +246,7 @@ func TestReviewSameEligibility(t *testing.T) {
 			if strings.Contains(instructions, "没变") != eligible {
 				t.Errorf("%s 上次%s，简写可用应为 %v", work, state, eligible)
 			}
-			same := expandSame("交付\n- 第 1 行：没变\n- 其他没达到的：无", scan.pending)
+			same := expandSame("交付\n- 目标：达到｜成品里看到了\n- 第 1 行：没变\n- 其他没达到的：无", scan.pending)
 			if eligible {
 				if !strings.Contains(same, state+"｜"+work) {
 					t.Errorf("未沿用原标法：%s", same)
@@ -249,7 +254,7 @@ func TestReviewSameEligibility(t *testing.T) {
 			} else if gap := listGap(same, scan.must, scan.all, scan.known); !strings.Contains(gap, "没变") || strings.Contains(gap, "漏了") {
 				t.Errorf("无旧标法的简写需要具体提示，实际 %q", gap)
 			}
-			if gap := listGap("交付\n- 其他没达到的：无", scan.must, scan.all, scan.known); !strings.Contains(gap, "漏了第 1 行") {
+			if gap := listGap("交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无", scan.must, scan.all, scan.known); !strings.Contains(gap, "漏了第 1 行") {
 				t.Errorf("漏项未检出：%s", gap)
 			}
 		}
@@ -266,7 +271,7 @@ func TestExpandSame(t *testing.T) {
 		t.Fatalf("合写的行没逐行展开：%q", got)
 	}
 	all := map[int]bool{3: true, 9: true, 12: true, 20: true}
-	gap := listGap(strings.Replace(got, "继续", "交付\n- 其他没达到的：无", 1), []int{3, 9, 12, 20}, all, nil)
+	gap := listGap(strings.Replace(got, "继续", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无", 1), []int{3, 9, 12, 20}, all, nil)
 	for _, want := range []string{"第 3 行未做", "第 9 行待用户", "第 12 行不能用“没变”"} {
 		if !strings.Contains(gap, want) {
 			t.Errorf("没变的旧账照样拦，缺 %q：%s", want, gap)
@@ -334,26 +339,41 @@ func TestStopHookOncePerRound(t *testing.T) {
 		}
 		return r.Reason
 	}
-	// 乙：跑了 review、复核交回后仍带 ask 问 → 拦，要求再跑本会话的 review
+	// 动过手：先叫它自己拿目标比，不叫派复核；没接着做又停，才要有人核；都说过就放
+	log := sU + sEdit + sRes + sDone
+	for i, want := range []string{stopActText, stopIdleText, ""} {
+		r := hook(log, map[string]any{"stop_hook_active": i > 0})
+		if (r == "") != (want == "") || !strings.Contains(r, want) || strings.Contains(r, "现在在") != (i == 1) || strings.Contains(r, "目标核对") ||
+			want != "" && !regexp.MustCompile("review --tool claude --transcript '.*' --session '"+sid+"' --claim done`").MatchString(r) {
+			t.Fatalf("第 %d 次停，要 %q：%s", i+1, want, r)
+		}
+	}
+	// 接着做了再停，再比。同一回合叫满 stopAsks 次就不再叫比，直接要有人核
+	for i := range stopAsks + 1 {
+		log += sEdit + sRes + sDone
+		want := stopActText
+		if i+1 >= stopAsks {
+			want = stopIdleText
+		}
+		if r := hook(log, map[string]any{"stop_hook_active": true}); !strings.Contains(r, want) && i < stopAsks {
+			t.Fatalf("续跑里第 %d 次做完，要 %q：%s", i+1, want, r)
+		} else if i == stopAsks && r != "" {
+			t.Fatalf("都叫过了还拦：%s", r)
+		}
+	}
+	// 宿主另起一回合，重新数
+	if r := hook(log+sEdit+sRes+sDone, nil); !strings.Contains(r, stopActText) {
+		t.Fatalf("新回合要重新比：%s", r)
+	}
+	// 跑了 review 没派复核又带着提问停：两样一次说清，叫它立刻复核；再问，要有人核过该不该问
 	yi := sU + sEdit + sRes + sReview(sid) + sRes + sAgent + sRes + sWrap
-	r := hook(yi, nil)
-	if !strings.Contains(r, stopAskText) || strings.Contains(r, stopActText) || !regexp.MustCompile("review --tool claude --transcript '.*' --session '"+sid+"'").MatchString(r) || strings.Contains(r, "目标核对") {
-		t.Fatalf("乙应只按提问拦，给本会话 review 命令，不出目标核对：%s", r)
+	if r := hook(yi, nil); !strings.Contains(r, "没有派停下复核") || !strings.Contains(r, stopAskText) || strings.Contains(r, stopActText) || !strings.Contains(r, "现在在") {
+		t.Fatalf("提问和漏派复核应一起说：%s", r)
 	}
-	// 被拦后续跑那次停放行
-	if r := hook(yi+sDone, map[string]any{"stop_hook_active": true}); r != "" {
-		t.Fatalf("续跑应放行：%s", r)
-	}
-	// A21b2b 循环样本：后台 checker 交回开新回合（stop_hook_active 为假），再问不再拦
-	if r := hook(yi+sAgent+handA+sWrap, nil); r != "" {
-		t.Fatalf("本轮已拦过提问，再问应放行：%s", r)
-	}
-	// 同一轮里又动了手没复核：甲类还没拦过，拦一次；之后再停放行
-	if r := hook(yi+sAgent+handA+sEdit+sRes+sDone, nil); !strings.Contains(r, stopActText) || strings.Contains(r, stopAskText) {
-		t.Fatalf("甲应拦一次：%s", r)
-	}
-	if r := hook(yi+sAgent+handA+sEdit+sRes+sDone, nil); r != "" {
-		t.Fatalf("甲已拦过，应放行：%s", r)
+	for _, want := range []string{stopIdleText, ""} {
+		if r := hook(yi+sAgent+handA+sWrap, nil); (r == "") != (want == "") || !strings.Contains(r, want) {
+			t.Fatalf("还是要问，要 %q：%s", want, r)
+		}
 	}
 	// 用户新消息开新一轮：动手又提问，一次拦下两类
 	next := yi + sAgent + handA + sEdit + sRes + `{"type":"user","message":{"content":"按你说的改"}}` + "\n" + sBash + sRes + sAsk
@@ -370,6 +390,149 @@ func TestStopHookOncePerRound(t *testing.T) {
 	}
 	if r := hook(sU+sEdit+sRes+sAsk, map[string]any{"agent_id": "sub1", "session_id": "stop-sub"}); r != "" {
 		t.Fatalf("子代理的停应放行：%s", r)
+	}
+}
+
+// 停一次，返回拦截的话；两端都用
+func stopSay(t *testing.T, tool, sid, tr, rows, last string, active bool) string {
+	t.Helper()
+	if err := os.WriteFile(tr, []byte(rows), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{"session_id": sid, "transcript_path": tr, "last_assistant_message": last, "stop_hook_active": active})
+	var out bytes.Buffer
+	var r struct{ Reason string }
+	if err := stopHook(tool, raw, "", &out); err != nil || json.Unmarshal(out.Bytes(), &r) != nil {
+		t.Fatalf("%v：%s", err, out.String())
+	}
+	return r.Reason
+}
+
+// 他问一句、几分钟答完的，自己比过就能停。改过文件、派过人、超过十分钟、别的会话派来的，停以前照旧要有人核
+func TestQuickAnswerNeedsNoReview(t *testing.T) {
+	isolateReview(t)
+	at := func(min int, row string) string {
+		return strings.Replace(row, "{", fmt.Sprintf(`{"timestamp":"2026-12-24T10:%02d:00Z",`, min), 1)
+	}
+	item := func(kind string) string {
+		return `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"` + kind + `","command":["pwsh","-Command","python count.py"],"exit_code":0}}}` + "\n"
+	}
+	ran, ask := item("CommandExecution"), codexUserLine("为什么周二的客流掉了一半？")+"\n"
+	for i, c := range []struct {
+		name, tool, rows string
+		quick            bool
+	}{
+		{"问一句", "claude", at(0, sU) + at(1, sBash) + at(2, sRes) + at(3, sDone), true},
+		{"改过文件", "claude", at(0, sU) + at(1, sEdit) + at(2, sRes) + at(3, sDone), false},
+		{"超过十分钟", "claude", at(0, sU) + at(1, sBash) + at(11, sRes) + at(12, sDone), false},
+		{"派过干活的代理", "claude", at(0, sU) + at(1, strings.Replace(sAgent, "agent-hub:checker", "general-purpose", 1)) + at(2, sRes+sBash+sRes) + at(3, sDone), false},
+		{"别的会话派来的", "claude", at(0, jsonBody(map[string]any{"type": "user", "message": map[string]any{"content": "Another Claude session sent a message:\n<cross-session-message from=\"a\">\n对一下发票\n</cross-session-message>"}})) + "\n" + at(1, sBash) + at(2, sRes) + at(3, sDone), false},
+		{"问一句", "codex", at(0, ask) + at(3, ran), true},
+		{"改过文件", "codex", at(0, ask) + at(3, item("FileChange")), false},
+		{"别的会话派来的", "codex", strings.Replace(codexRelay("response_item", "send_message_to_thread", "把发票对完", ""), "2026-12-11T11:52:00.000Z", "2026-12-24T10:00:00Z", 1) + "\n" + at(3, ran), false},
+	} {
+		sid := codexParentID[:len(codexParentID)-1] + fmt.Sprint(i)
+		goalKnown(t, sid)
+		tr := filepath.Join(t.TempDir(), "s.jsonl")
+		if r := stopSay(t, c.tool, sid, tr, c.rows, "一共三张。", false); !strings.Contains(r, stopActText) || strings.Contains(r, stopQuickText) != c.quick {
+			t.Errorf("%s %s：先自己比，答完就停的出口=%v：%s", c.tool, c.name, c.quick, r)
+		}
+		if r := stopSay(t, c.tool, sid, tr, c.rows, "一共三张。", true); strings.Contains(r, stopIdleText) == c.quick || c.quick && r != "" {
+			t.Errorf("%s %s：比过又停，放行=%v：%s", c.tool, c.name, c.quick, r)
+		}
+	}
+}
+
+// 没写做成没做成的，只给目标叫它自己比：不生成材料，也不算复核过。写错的照报
+func TestReviewWithoutClaimOnlyCompares(t *testing.T) {
+	isolateReview(t)
+	for tool, rows := range map[string]string{"claude": sU + sEdit + sRes, "codex": codexCorrection + "\n" + `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange"}}}` + "\n"} {
+		goalKnown(t, codexParentID)
+		tr := filepath.Join(t.TempDir(), "s.jsonl")
+		os.WriteFile(tr, []byte(rows), 0o600)
+		run := func(more ...string) (string, error) {
+			var out bytes.Buffer
+			err := review(append([]string{"--tool", tool, "--transcript", tr, "--session", codexParentID}, more...), "", &out)
+			return out.String(), err
+		}
+		out, err := run()
+		if err != nil || !strings.Contains(out, stopActText) || !strings.Contains(out, "一页价目表") || !strings.Contains(out, "--claim done") || strings.Contains(out, reviewFileLabel) {
+			t.Errorf("%s：只该给比较的话：%v %s", tool, err, out)
+		}
+		if left, _ := filepath.Glob(filepath.Join(hubHome(), "sessions", codexParentID+".review.*")); len(left) != 0 {
+			t.Errorf("%s：不该生成材料：%v", tool, left)
+		}
+		if _, err := run("--claim", "差不多"); err == nil {
+			t.Errorf("%s：认不出的声明应报错", tool)
+		}
+	}
+}
+
+// 判过可以停、之后没做什么又来跑 review，不派第二份；目标关拦下以后也一样。判过以后又做了事、还能做、该不该问没人核过的照派
+func TestSettledReviewNotRepeated(t *testing.T) {
+	isolateReview(t)
+	defer func() { now = time.Now }()
+	now = func() time.Time { v, _ := time.Parse(time.RFC3339, "2026-12-24T10:09:00Z"); return v }
+	const ok = "\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜价目表"
+	const wait = "\n- 目标：没达到｜缺价格\n- 其他没达到的：无\n- 第 1 行："
+	const read = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"git status"}}]}}` + "\n"
+	verdicts := map[string]string{"交付": ok, "阻塞": wait + "做不到｜供货商没回｜问过三次，别处也没有", "提问": wait + "待用户｜用新价还是旧价", "继续": wait + "未做｜还差价格", "交付 ": "\n- 第 1 行：已做｜价目表"}
+	for i, c := range []struct {
+		verdict, claim, after string
+		state                 stopState
+		again                 bool
+	}{
+		{verdict: "交付", claim: "done"},
+		{verdict: "交付", claim: "stuck", after: "跑"},
+		{verdict: "交付", after: "看"},
+		{verdict: "阻塞", claim: "stuck"},
+		{verdict: "提问", claim: "stuck"},
+		{verdict: "阻塞", claim: "done", again: true},
+		{verdict: "提问", claim: "done", again: true},
+		{verdict: "继续", claim: "stuck", again: true},
+		{verdict: "交付 ", claim: "done", again: true}, // 清单不全
+		{verdict: "阻塞", claim: "stuck", after: "改", again: true},
+		{verdict: "交付", claim: "done", after: "派", again: true},
+		{verdict: "交付", claim: "done", state: stopState{Ask: true}, again: true},
+		{verdict: "阻塞", claim: "stuck", state: stopState{Sought: "a1:8"}, again: true},
+	} {
+		sid := "settled-" + strconv.Itoa(i)
+		tr := filepath.Join(t.TempDir(), sid+".jsonl")
+		sub := filepath.Join(strings.TrimSuffix(tr, ".jsonl"), "subagents")
+		os.MkdirAll(sub, 0o777)
+		os.WriteFile(filepath.Join(sub, "agent-a1.meta.json"), []byte(`{"agentType":"agent-hub:checker","finished":true}`), 0o666)
+		os.WriteFile(filepath.Join(sub, "agent-a1.jsonl"), []byte(strings.ReplaceAll(claudeHandback("call", c.verdict+verdicts[c.verdict], true), "2026-12-15T10:00", "2026-12-24T10:05")), 0o666)
+		done := `{"type":"user","timestamp":"2026-12-24T10:05:00Z","isMeta":true,"message":{"content":"<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>"}}` + "\n"
+		worker := strings.Replace(sAgent, "agent-hub:checker", "general-purpose", 1) + sRes
+		rows := sU + worker + sEdit + sRes + sReview(sid) + `{"type":"user","timestamp":"2026-12-24T10:04:00Z","message":{"content":[{"type":"tool_result","content":"x"}]},"toolUseResult":{"isAsync":true,"agentId":"a1","prompt":"停下复核，摘要文件 x"}}` + "\n" + done +
+			map[string]string{"": "", "看": read + sRes, "跑": sBash + sRes, "改": sEdit + sRes, "派": worker}[c.after]
+		os.WriteFile(tr, []byte(rows), 0o600)
+		if c.state.Ask || c.state.Sought != "" {
+			b, _ := json.Marshal(c.state)
+			os.WriteFile(stopFile(sid), b, 0o600)
+		}
+		args := []string{"--tool", "claude", "--transcript", tr, "--session", sid}
+		if c.claim != "" {
+			args = append(args, "--claim", c.claim)
+		}
+		var out bytes.Buffer
+		if err := review(args, "", &out); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), reviewFileLabel) != c.again || strings.Contains(out.String(), reviewSettled) == c.again {
+			t.Errorf("判%s，之后%q，说 %s：再派=%v：%s", c.verdict, c.after, c.claim, c.again, out.String())
+		}
+		if c.verdict != "交付" || c.after != "" || c.state.Ask {
+			continue
+		}
+		// 他还没看过目标：拦下只叫写目标；这时又跑一遍 review 也不派第二份，写了就停
+		if r := stopSay(t, "claude", sid, tr, rows+sDone, "做完了。", false); r != goalLateClaude {
+			t.Errorf("判了交付，只差写目标：%s", r)
+		}
+		late := rows + sDone + jsonBody(map[string]any{"type": "user", "isMeta": true, "message": map[string]any{"content": "Stop hook feedback:\n" + goalLateClaude}}) + "\n" + sReviewSaid(sid, reviewSettled)
+		if r := stopSay(t, "claude", sid, tr, late, "🎯🎯 本会话目标：一页价目表。对吗？", true); r != "" {
+			t.Errorf("目标写出来了，不再拦：%s", r)
+		}
 	}
 }
 
@@ -414,7 +577,7 @@ func TestCodexStopReviewEvidence(t *testing.T) {
 	if err := os.WriteFile(tr, []byte(codexCorrection+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &b); err != nil {
+	if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &b); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
@@ -464,7 +627,7 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 	sid := codexParentID
 	tr := codexTranscript(t, codexCorrection)
 	var out bytes.Buffer
-	if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+	if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
 		t.Fatal(err)
 	}
 	name := "/root/" + reviewTask(t, out.String())
@@ -478,7 +641,7 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 	}
 	result := func(author, kind, verdict string) string {
 		// 清单（A21b12）：第 1 行是 codexCorrection，唯一要交代的输入
-		msg := "Message Type: " + kind + "\nTask name: /root\nSender: " + author + "\nPayload:\n" + verdict + "\n证据来自现场\n- 第 1 行：已做｜现场\n- 其他没达到的：无"
+		msg := "Message Type: " + kind + "\nTask name: /root\nSender: " + author + "\nPayload:\n" + verdict + "\n证据来自现场\n- 目标：达到｜成品里看到了\n- 第 1 行：已做｜现场\n- 其他没达到的：无"
 		b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": author, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
 		return string(b)
 	}
@@ -530,7 +693,7 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 				}
 			}
 			var fresh bytes.Buffer
-			if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &fresh); err != nil {
+			if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &fresh); err != nil {
 				t.Fatal(err)
 			}
 			next := strings.ReplaceAll(prepare+"\n"+done+ok+"\n", strings.TrimPrefix(name, "/root/"), reviewTask(t, fresh.String()))
@@ -551,9 +714,8 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 				if !strings.Contains(reason, "本次独立检查要求继续") {
 					t.Error("新复核的决定被旧复核覆盖")
 				}
-				checkContinueOrder(t, reason)
 				// 只因判继续而拦时不叫立刻复核（A21b2c1e）
-				if strings.Contains(reason, "现在在") || strings.Contains(reason, "要结束这一轮时") || !strings.Contains(reason, "现在不要重派复核") {
+				if strings.Contains(reason, "现在在") || !strings.Contains(reason, stopActText) {
 					t.Errorf("判继续后叫会话立刻重派复核：%q", reason)
 				}
 				check("", active, false)
@@ -572,16 +734,21 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 				if !strings.Contains(reason, "本次独立检查要求继续") {
 					t.Errorf("命令或编辑覆盖了决定：%q", reason)
 				}
-				// 照判词动了手：先叫它接着做，不叫立刻重派；没再动手就放行，又动了手才要求复核（A21b2c1f）。
-				checkContinueOrder(t, reason)
-				if strings.Contains(reason, "现在在") || !strings.Contains(reason, stopActedText+"现在不要重派复核") {
+				// 照判词动了手：先叫它比，不叫立刻重派；没接着做又停，才要有人核。
+				if strings.Contains(reason, "现在在") || !strings.Contains(reason, stopActText) {
 					t.Errorf("照判词动手后叫会话立刻重派复核：%q", reason)
 				}
-				check("", active, false)
-				if reason := check(action+"\n", active, true); !strings.Contains(reason, "现在在") {
-					t.Errorf("接着做完再停，没要求复核：%q", reason)
+				for _, more := range []string{"", action + "\n"} {
+					if more != "" {
+						if reason := check(more, active, true); !strings.Contains(reason, stopActText) {
+							t.Errorf("又动了手再停，没叫它比：%q", reason)
+						}
+					}
+					if reason := check("", active, true); !strings.Contains(reason, stopIdleText) {
+						t.Errorf("没接着做又停，没要求复核：%q", reason)
+					}
+					check("", active, false)
 				}
-				check("", active, false)
 				check(next, active, false)
 				t.Setenv("AGENT_HUB_HOME", t.TempDir())
 				goalKnown(t, sid)
@@ -589,12 +756,12 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 				check(action+"\n", false, true)
 				check(next, active, false)
 				check(action+"\n", active, true) // 检查明确失败或有文件编辑。
-				// 等判词时动了手：判继续只叫接着做（A21b2c1f）；判交付时这两种情况都要核对。
-				for verdict, now := range map[string]bool{"继续": false, "交付": true} {
+				// 等判词时动了手：判了什么都先叫它比，不叫立刻重派。
+				for _, verdict := range []string{"继续", "交付"} {
 					t.Setenv("AGENT_HUB_HOME", t.TempDir())
 					goalKnown(t, sid)
 					rows = codexCorrection + "\n"
-					if reason := check(prepare+"\n"+done+action+"\n"+result(name, "FINAL_ANSWER", verdict)+"\n", active, now || verdict == "继续"); strings.Contains(reason, "现在在") != now {
+					if reason := check(prepare+"\n"+done+action+"\n"+result(name, "FINAL_ANSWER", verdict)+"\n", active, true); strings.Contains(reason, "现在在") || !strings.Contains(reason, stopActText) {
 						t.Errorf("等判词时动了手，判%s：%q", verdict, reason)
 					}
 					// 等待时先停一次，不能用掉交回后对新工作的复核。
@@ -612,13 +779,10 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 						}
 						goalKnown(t, sid)
 						check("", active, false)
-						r := check(finish+result(name, "FINAL_ANSWER", verdict)+"\n", active, now || verdict == "继续")
-						if strings.Contains(r, "现在在") != now {
+						if r := check(finish+result(name, "FINAL_ANSWER", verdict)+"\n", active, true); strings.Contains(r, "现在在") || !strings.Contains(r, stopActText) {
 							t.Errorf("等待后判%s：%q", verdict, r)
 						}
-						if verdict == "继续" {
-							check(action+"\n", active, true)
-						}
+						check("", active, true)
 						check("", active, false)
 						check(next, active, false)
 					}
@@ -738,7 +902,8 @@ func TestStopNeedsIndependentVerdict(t *testing.T) {
 		{"work after child report", done + ok + "\n" + report + "\n" + tidy, true},
 		{"work in next turn", done + ok + "\n" + started + "\n" + tidy, true},
 		{"edit then tidy", done + ok + "\n" + event(map[string]any{"type": "FileChange"}) + "\n" + tidy, true},
-		{"tidy after blocked", done + result(name, "FINAL_ANSWER", "阻塞") + "\n" + tidy, true},
+		{"tidy after blocked", done + result(name, "FINAL_ANSWER", "阻塞") + "\n" + tidy, false},
+		{"edit after blocked", done + result(name, "FINAL_ANSWER", "阻塞") + "\n" + event(map[string]any{"type": "FileChange"}), true},
 		{"worker interrupted after review", done + ok + "\n" + event(map[string]any{"type": "SubAgentActivity", "kind": "interrupted", "agent_path": "/root/work"}), true},
 		{"worker started after review", done + ok + "\n" + event(map[string]any{"type": "SubAgentActivity", "kind": "started", "agent_path": "/root/work"}), true},
 		{"new message", done + ok + "\n" + codexCorrection, false},
@@ -810,17 +975,19 @@ func TestCodexStop(t *testing.T) {
 	if r := hook([]string{codexCorrection, cmd("go test ./...")}, nil); !strings.Contains(r, stopActText) || !strings.Contains(r, "review --tool codex") {
 		t.Fatalf("跑了命令没复核应拦：%s", r)
 	}
-	if r := hook([]string{codexCorrection, cmd("go test ./...")}, nil); r != "" {
-		t.Fatalf("同一轮甲只拦一次：%s", r)
+	for _, want := range []string{stopIdleText, ""} { // 比过没接着做，又停：要有人核。说过就放
+		if r := hook([]string{codexCorrection, cmd("go test ./...")}, nil); (r == "") != (want == "") || !strings.Contains(r, want) {
+			t.Fatalf("没接着做又停，要 %q：%s", want, r)
+		}
 	}
-	if r := hook([]string{codexCorrection, change, review, codexCorrection}, map[string]any{"last_assistant_message": "要我接着改吗？"}); !strings.Contains(r, stopAskText) || strings.Contains(r, stopActText) {
-		t.Fatalf("新一轮提问应拦、无动手：%s", r)
+	if r := hook([]string{codexCorrection, change, review, codexCorrection}, map[string]any{"last_assistant_message": "要我接着改吗？"}); !strings.Contains(r, stopAskText) || !strings.Contains(r, "--claim done") {
+		t.Fatalf("新一轮提问应拦，并给出必须问他时怎么走：%s", r)
 	}
 	if r := hook([]string{codexCorrection, change, review}, nil); !strings.Contains(r, stopActText) {
 		t.Fatalf("没有输出和退出码的 review 不算跑过：%s", r)
 	}
-	if r := hook([]string{codexCorrection, codexCorrection, change}, map[string]any{"stop_hook_active": true}); r != "" {
-		t.Fatalf("续跑应放行：%s", r)
+	if r := hook([]string{codexCorrection, codexCorrection, change}, map[string]any{"stop_hook_active": true}); !strings.Contains(r, stopActText) {
+		t.Fatalf("续跑里又动了手，要再比一次：%s", r)
 	}
 	// A20e：只收主会话转话的子会话，交付时 Stop 曾放行。去掉 opensRound 里的 relayed → 红。
 	relay := codexRelay("response_item", "create_thread", "主会话写的委托", "user: 做 X")
@@ -982,9 +1149,9 @@ func TestClaudeHandback(t *testing.T) {
 	waiting := `{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-15T10:00:04Z","content":"<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent is waiting on its own background work</summary>\n</task-notification>"}` + "\n"
 	resume := `{"type":"user","timestamp":"2026-12-15T10:00:05Z","message":{"content":[{"type":"tool_result","content":"x"}]},"toolUseResult":{"resumedAgentId":"a1"}}` + "\n"
 	again := launch + waiting + resume + strings.Replace(waiting, "04Z", "06Z", 1)
-	done := claudeHandback("a", "交付\n- 其他没达到的：无\n- 第 1 行：已做｜完成", true)
+	done := claudeHandback("a", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜完成", true)
 	todo := claudeHandback("b", "继续\n- 第 1 行：未做｜补测", true)
-	failed := claudeHandback("c", "交付\n- 其他没达到的：无\n- 第 1 行：已做｜完成", false)
+	failed := claudeHandback("c", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜完成", false)
 	old, oldPoll := waitMax, waitPoll
 	waitMax, waitPoll = 50*time.Millisecond, 10*time.Millisecond
 	defer func() { waitMax, waitPoll = old, oldPoll }()
@@ -1019,13 +1186,13 @@ func TestClaudeHandback(t *testing.T) {
 			t.Errorf("每次派发或续跑分别提醒：%q", r)
 		}
 	}
-	// 父记录只报 waiting。迟到的成功交回要采用，新输入来了以后才到的也算：它答的是派出时的清单（A21b12c）。新输入第 5 行仍要交代。
+	// 父记录只报 waiting。迟到的成功交回要采用，新输入来了以后才到的也算：它答的是派出时的清单（A21b12c）。新输入第 6 行仍要交代。
 	next := `{"type":"user","timestamp":"2026-12-15T10:02:00Z","message":{"content":"下一件事"}}` + "\n"
 	write(tr, launch+waiting+next)
 	for _, tc := range []struct{ log, want string }{
-		{strings.ReplaceAll(done, "10:00:", "10:01:"), "[5]"},
-		{strings.ReplaceAll(done, "10:00:", "10:03:"), "[5]"},
-		{done + strings.ReplaceAll(todo, "10:00:", "10:01:"), "[1 5]"},
+		{strings.ReplaceAll(done, "10:00:", "10:01:"), "[6]"},
+		{strings.ReplaceAll(done, "10:00:", "10:03:"), "[6]"},
+		{done + strings.ReplaceAll(todo, "10:00:", "10:01:"), "[1 6]"},
 	} {
 		write(child, tc.log)
 		scan, err := reviewScan("claude", tr, sid)
@@ -1083,47 +1250,51 @@ func TestListGap(t *testing.T) {
 		name, reply string
 		block       bool
 	}{
-		{"都做了", "交付\n- 其他没达到的：无\n- 第 3 行：已做｜a.go\n- 第 9 行：已做｜测试", false},
-		{"粗体判词", "**交付**\n- 其他没达到的：无\n- 第 3 行：用户说不做｜第 7 行\n- 第 9 行：已做｜a", false},
-		{"不能用更早的输入撤销", "交付\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：用户说不做｜第 7 行", true},
-		{"不能自引", "交付\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：已被取代｜第 9 行", true},
-		{"没有证据", "交付\n- 其他没达到的：无\n- 第 3 行：已做｜ \n- 第 9 行：已做｜a", true},
-		{"标签没有分隔符", "交付\n- 其他没达到的：无\n- 第 3 行：已做\n- 第 9 行：已做｜a", true},
-		{"引用不是清单", "交付\n- 其他没达到的：无\n上次写了第 3 行：已做｜a\n- 第 9 行：已做｜a", true},
-		{"重复条目", "交付\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 3 行：已做｜b\n- 第 9 行：已做｜a", true},
+		{"都做了", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已做｜a.go\n- 第 9 行：已做｜测试", false},
+		{"粗体判词", "**交付**\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：用户说不做｜第 7 行\n- 第 9 行：已做｜a", false},
+		{"不能用更早的输入撤销", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：用户说不做｜第 7 行", true},
+		{"不能自引", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：已被取代｜第 9 行", true},
+		{"没有证据", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已做｜ \n- 第 9 行：已做｜a", true},
+		{"标签没有分隔符", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已做\n- 第 9 行：已做｜a", true},
+		{"引用不是清单", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n上次写了第 3 行：已做｜a\n- 第 9 行：已做｜a", true},
+		{"重复条目", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 3 行：已做｜b\n- 第 9 行：已做｜a", true},
 		{"未知判词", "通过\n- 第 3 行：已做｜a\n- 第 9 行：已做｜a", true},
-		{"未做", "交付\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：未做｜没复测", true},
-		{"漏列", "交付\n- 其他没达到的：无\n- 第 3 行：已做｜a", true},
-		{"没有清单", "交付\n- 其他没达到的：无\n都做完了", true},
-		{"不做引的不是输入", "交付\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：用户说不做｜第 8 行", true},
-		{"报告改题引用两条补充", "交付\n- 其他没达到的：无\n- 第 3 行：已被取代｜第 7、9 行\n- 第 9 行：已做｜报告", false},
-		{"报告混入代理转述", "交付\n- 其他没达到的：无\n- 第 3 行：已被取代｜第 7、8、9 行\n- 第 9 行：已做｜报告", true},
-		{"取消发布两次确认", "交付\n- 其他没达到的：无\n- 第 3 行：用户说不做｜第 7 、 9 行\n- 第 9 行：已做｜取消发布", false},
-		{"取消发布混入自引", "交付\n- 其他没达到的：无\n- 第 3 行：用户说不做｜第 7、3 行\n- 第 9 行：已做｜取消发布", true},
-		{"空行号", "交付\n- 其他没达到的：无\n- 第 3 行：已被取代｜第 7、、9 行\n- 第 9 行：已做｜报告", true},
-		{"取代没引行", "交付\n- 其他没达到的：无\n- 第 3 行：已被取代｜后来改了\n- 第 9 行：已做｜a", true},
-		{"交付却待用户", "交付\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：待用户｜要用户的账号", true},
+		{"未做", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：未做｜没复测", true},
+		{"漏列", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已做｜a", true},
+		{"没有清单", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n都做完了", true},
+		{"不做引的不是输入", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：用户说不做｜第 8 行", true},
+		{"报告改题引用两条补充", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已被取代｜第 7、9 行\n- 第 9 行：已做｜报告", false},
+		{"报告混入代理转述", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已被取代｜第 7、8、9 行\n- 第 9 行：已做｜报告", true},
+		{"取消发布两次确认", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：用户说不做｜第 7 、 9 行\n- 第 9 行：已做｜取消发布", false},
+		{"取消发布混入自引", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：用户说不做｜第 7、3 行\n- 第 9 行：已做｜取消发布", true},
+		{"空行号", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已被取代｜第 7、、9 行\n- 第 9 行：已做｜报告", true},
+		{"取代没引行", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已被取代｜后来改了\n- 第 9 行：已做｜a", true},
+		{"交付却待用户", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：待用户｜要用户的账号", true},
 		{"提问且待用户", "提问\n- 第 3 行：已做｜a\n- 第 9 行：待用户｜要用户的账号", false},
-		{"做不到可以交付（A21b12g）", "交付\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：做不到｜多 5 页｜光正文就要 60 页", false},
-		{"做不到只写差什么：网页", "交付\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：做不到｜新排版好了一半，仍有错位", true},
+		{"做不到可以交付（A21b12g）", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：做不到｜多 5 页｜光正文就要 60 页", false},
+		{"做不到只写差什么：网页", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：做不到｜新排版好了一半，仍有错位", true},
 		{"做不到只写差什么就提问：报告", "提问\n- 第 3 行：待用户｜选封面\n- 第 9 行：做不到｜还有两章对不上｜ ", true},
 		{"做不到只写差什么，但还在继续", "继续\n- 第 3 行：已做｜a\n- 第 9 行：做不到｜还有两章对不上", false},
-		{"做不到缺依据", "交付\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：做不到｜ ", true},
+		{"做不到缺依据", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：做不到｜ ", true},
 		{"还有未做却判提问", "提问\n- 第 3 行：未做｜没复测\n- 第 9 行：待用户｜要用户的账号", true},
 		{"阻塞却待用户（A21b12a）", "阻塞\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：待用户｜缺动用预算的授权", true},
 		{"继续且待用户", "继续\n- 第 3 行：已做｜a\n- 第 9 行：待用户｜要用户的账号", false},
-		{"缺其他一行：报告的窄委派做完了，总要求没达到", "交付\n正文：不能宣称全书已校完\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b", true},
+		{"缺其他一行：报告的窄委派做完了，总要求没达到", "交付\n- 目标：达到｜成品里看到了\n正文：不能宣称全书已校完\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b", true},
 		{"阻塞也要写其他一行", "阻塞\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b", true},
-		{"其他未做：报告", "交付\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- 其他没达到的：未做｜“全书每个数都要对上出处”，第四章没对", true},
-		{"其他未做：网页", "交付\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n其他没达到的: 未做|“平板上也要能点”，没在平板上试", true},
-		{"其他待用户", "交付\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- 其他没达到的：待用户｜选封面", true},
-		{"其他做不到缺依据", "交付\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- 其他没达到的：做不到｜", true},
-		{"其他做不到有依据", "交付\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- 其他没达到的：做不到｜原书失传，三处馆藏都查过", false},
-		{"其他一行带加粗和句号", "交付\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- **其他没达到的：**无。", false},
-		{"冒号后空格再加粗", "交付\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- **其他没达到的**： **无**", false},
-		{"其他一行加引号", "交付\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- “其他没达到的”：没有", false},
-		{"无法不是无", "交付\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- 其他没达到的：无法证明网页上能点", true},
-		{"清单外的更早输入标未做", "交付\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- 第 7 行：未做｜本轮材料里没证据", false},
+		{"其他未做：报告", "交付\n- 目标：达到｜成品里看到了\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- 其他没达到的：未做｜“全书每个数都要对上出处”，第四章没对", true},
+		{"其他未做：网页", "交付\n- 目标：达到｜成品里看到了\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n其他没达到的: 未做|“平板上也要能点”，没在平板上试", true},
+		{"其他待用户", "交付\n- 目标：达到｜成品里看到了\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- 其他没达到的：待用户｜选封面", true},
+		{"其他做不到缺依据", "交付\n- 目标：达到｜成品里看到了\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- 其他没达到的：做不到｜", true},
+		{"其他做不到有依据", "交付\n- 目标：达到｜成品里看到了\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- 其他没达到的：做不到｜原书失传，三处馆藏都查过", false},
+		{"其他一行带加粗和句号", "交付\n- 目标：达到｜成品里看到了\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- **其他没达到的：**无。", false},
+		{"冒号后空格再加粗", "交付\n- 目标：达到｜成品里看到了\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- **其他没达到的**： **无**", false},
+		{"其他一行加引号", "交付\n- 目标：达到｜成品里看到了\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- “其他没达到的”：没有", false},
+		{"无法不是无", "交付\n- 目标：达到｜成品里看到了\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- 其他没达到的：无法证明网页上能点", true},
+		{"缺目标一行：改价", "交付\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b", true},
+		{"目标没写看到什么：改价", "交付\n- 目标：达到｜ \n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b", true},
+		{"逐行都标已做，目标没达到：海报", "交付\n- 目标：没达到｜字还是看不清\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b", true},
+		{"没交付的不用写目标", "阻塞\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：做不到｜缺原件｜三处馆藏都查过", false},
+		{"清单外的更早输入标未做", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 3 行：已做｜a\n- 第 9 行：已做｜b\n- 第 7 行：未做｜本轮材料里没证据", false},
 	} {
 		if got := listGap(tc.reply, must, all, nil); (got != "") != tc.block {
 			t.Errorf("%s: want block %v, got %q", tc.name, tc.block, got)
@@ -1150,7 +1321,7 @@ func TestStopClaudeList(t *testing.T) {
 		return claudeStopTurn(tr, sid, "").list
 	}
 	full := sU + sReview(sid) + sRes + sAgent + launch + hand + sDone
-	reply("交付\n- 其他没达到的：无\n- 第 1 行：已做｜a.go")
+	reply("交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜a.go")
 	for _, c := range []struct{ end, want string }{
 		{strings.Replace(hand, "completed", "failed", 1), "失败"},
 		{strings.Replace(hand, "completed", "killed", 1), "取消"},
@@ -1193,11 +1364,11 @@ func TestStopClaudeList(t *testing.T) {
 			t.Errorf("%q：%q，重派应为 %v", body, got, want)
 		}
 	}
-	os.WriteFile(filepath.Join(sub, "agent-a1.jsonl"), []byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"交付\n- 其他没达到的：无\n- 第 1 行：已做｜a.go"}]}}`), 0600)
+	os.WriteFile(filepath.Join(sub, "agent-a1.jsonl"), []byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜a.go"}]}}`), 0600)
 	if got := run(full); got != "" {
 		t.Fatalf("清单合格应放行：%q", got)
 	}
-	reply("交付\n- 其他没达到的：无\n- 第 1 行：未做｜没复测")
+	reply("交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：未做｜没复测")
 	if got := run(full); !strings.Contains(got, "第 1 行未做") {
 		t.Fatalf("未做应拦：%q", got)
 	}
@@ -1211,7 +1382,7 @@ func TestStopClaudeList(t *testing.T) {
 	}
 	// 照判词动了手也先叫它接着做，又动了手才要求复核（A21b2c1f）。
 	os.RemoveAll(filepath.Join(hubHome(), "sessions"))
-	for i, want := range []string{stopActedText + "现在不要重派", "", "现在在"} {
+	for i, want := range []string{stopActText, stopIdleText, stopActText} {
 		if i != 1 {
 			full += sBash + sRes + sDone
 		}
@@ -1220,11 +1391,15 @@ func TestStopClaudeList(t *testing.T) {
 			t.Fatalf("动手后第 %d 次停，要 %q：%q", i+1, want, r)
 		}
 	}
-	// 本轮已因提问拦过，又带着提问停：照旧立刻复核。
+	// 本轮已因提问拦过，又带着提问停。
 	os.RemoveAll(filepath.Join(hubHome(), "sessions"))
 	stopReason("claude", sid, tr, stopTurn{round: 1, ask: true})
-	if r := stopReason("claude", sid, tr, stopTurn{round: 1, ask: true, acted: true, actedAt: 9, list: listTodo + "第 1 行未做。"}); !strings.Contains(r, "现在在") {
-		t.Fatalf("又提问应叫立刻复核：%q", r)
+	asked := stopTurn{round: 1, ask: true, acted: true, actedAt: 9, list: listTodo + "第 1 行未做。"}
+	if r := stopReason("claude", sid, tr, asked); !strings.Contains(r, stopActText) || strings.Contains(r, stopAskText) {
+		t.Fatalf("提问只说一次，动了手照旧先比：%q", r)
+	}
+	if r := stopReason("claude", sid, tr, asked); !strings.Contains(r, stopIdleText) {
+		t.Fatalf("还是要问，得有人核过该不该问：%q", r)
 	}
 	// Claude 端也一样：头一次判做不到，先叫新代理找新做法（A21b12h）。
 	os.RemoveAll(filepath.Join(hubHome(), "sessions"))
@@ -1254,7 +1429,7 @@ func TestStopClaudeList(t *testing.T) {
 	stopped2 := `{"type":"user","isMeta":true,"message":{"content":"Stop hook feedback:\n[表还没对完]: 接着对"}}` + "\n"
 	resumeW := `{"type":"user","message":{"content":[{"type":"tool_result","content":"x"}]},"toolUseResult":{"success":true,"resumedAgentId":"w9"}}` + "\n" +
 		`{"type":"user","isMeta":true,"message":{"content":"<task-notification>\n<task-id>w9</task-id>\n<status>completed</status>\n</task-notification>"}}` + "\n"
-	deliver, ask := "交付\n- 其他没达到的：无\n- 第 1 行：已做｜a.go", "提问\n- 其他没达到的：无\n- 第 1 行：待用户｜要签字"
+	deliver, ask := "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜a.go", "提问\n- 其他没达到的：无\n- 第 1 行：待用户｜要签字"
 	for _, c := range []struct {
 		body, after string
 		want        bool
@@ -1265,9 +1440,11 @@ func TestStopClaudeList(t *testing.T) {
 		{deliver, resumeW + sBash + sRes + sDone, true},
 		{deliver, sBash + sRes + sDone + stopped2 + sBash + sRes + sDone, true},
 		{deliver, sDone + strings.Replace(stopped2, "[表还没对完]: 接着对", goalLateClaude, 1) + sBash + sRes + sDone, false}, // 只叫写目标，写完还是同一份活
+		{deliver, sDone + strings.Replace(stopped2, "[表还没对完]: 接着对", stopIdleText+goalLateToo, 1) + sBash + sRes + sDone, true}, // 还叫了别的
 		{"继续\n- 其他没达到的：无\n- 第 1 行：未做｜没复测", sBash + sRes + sDone, true},
 		{ask, sBash + sRes + sAsk, false},
 		{ask, sAsk, false},
+		{ask, sAsk + stopped2 + sReviewSaid(sid, reviewSettled) + sAsk, false}, // 说了不派第二份，就得让它停
 		{ask, sBash + sRes + sDone, true},
 		{ask, sBash + sRes + worker + sRes + sBash + sRes + sAsk, true},
 		{"提问\n- 其他没达到的：无\n- 第 1 行：未做｜没复测", sBash + sRes + sAsk, true},
@@ -1325,7 +1502,7 @@ func TestStopCodexList(t *testing.T) {
 	sid := codexParentID
 	tr := codexTranscript(t, codexCorrection)
 	var out bytes.Buffer
-	if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+	if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
 		t.Fatal(err)
 	}
 	name := "/root/" + reviewTask(t, out.String())
@@ -1346,9 +1523,9 @@ func TestStopCodexList(t *testing.T) {
 		payload string
 		block   bool
 	}{
-		{"交付\n- 其他没达到的：无\n- 第 1 行：已做｜现场", false},
-		{"交付\n- 其他没达到的：无\n- 第 1 行：未做｜没复测", true},
-		{"交付\n- 其他没达到的：无\n证据来自现场", true},
+		{"交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜现场", false},
+		{"交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：未做｜没复测", true},
+		{"交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n证据来自现场", true},
 	} {
 		t.Setenv("AGENT_HUB_HOME", t.TempDir())
 		rows := codexCorrection + "\n" + prepare + "\n" + activity("started") + "\n" + activity("completed") + "\n" + result(tc.payload) + "\n"
@@ -1381,7 +1558,7 @@ func TestStopCodexList(t *testing.T) {
 		{"交付" + cannot, "第 1 行。" + cannotText(sid)},
 		{"交付" + other, "其他没达到的。" + cannotText(sid)}, {"交付" + other, ""},
 		{"继续" + cannot, "要求继续"}, {"提问" + cannot, "第 1 行。" + cannotText(sid)}, {"提问" + cannot, ""},
-		{"交付\n- 第 1 行：已做｜现场\n- 其他没达到的：无", ""}, {"交付" + cannot, "第 1 行。" + cannotText(sid)}, {"交付" + cannot, ""},
+		{"交付\n- 目标：达到｜成品里看到了\n- 第 1 行：已做｜现场\n- 其他没达到的：无", ""}, {"交付" + cannot, "第 1 行。" + cannotText(sid)}, {"交付" + cannot, ""},
 	} {
 		turn := stopTurn{round: i + 1, check: stopCheck{path: "/root/c" + strconv.Itoa(i), completed: true, reply: tc.payload, verdict: listVerdict(tc.payload)}}
 		if tc.want == "第 1 行未做" {
@@ -1391,7 +1568,7 @@ func TestStopCodexList(t *testing.T) {
 		if (r == "") != (tc.want == "") || !strings.Contains(r, tc.want) || strings.Contains(r, cannotText(sid)) != strings.Contains(tc.want, cannotText(sid)) {
 			t.Errorf("第 %d 次复核：want %q, got %q", i+1, tc.want, r)
 		}
-		if tc.want != "" && !strings.Contains(r, "不要重派复核") {
+		if tc.want != "" && (strings.Contains(r, "现在在") || !strings.Contains(r, stopActText)) {
 			t.Errorf("第 %d 次复核：应先去做，不是立刻重派：%q", i+1, r)
 		}
 		// 找过新做法仍做不到就放行，不要求它提问：没有要问的、没人在场的轮次会一直出不去。
@@ -1401,7 +1578,7 @@ func TestStopCodexList(t *testing.T) {
 	}
 	// 缺依据要立刻重核：不同时叫它去找新做法。没重核又停，才叫。
 	t.Setenv("AGENT_HUB_HOME", t.TempDir())
-	const bare = "交付\n- 第 1 行：做不到｜三种排版都放不下\n- 其他没达到的：无"
+	const bare = "交付\n- 目标：达到｜成品里看到了\n- 第 1 行：做不到｜三种排版都放不下\n- 其他没达到的：无"
 	for i, want := range []string{"第 1 行做不到但没写", cannotText(sid), ""} {
 		turn := stopTurn{round: 1, list: listGap(bare, []int{1}, map[int]bool{1: true}, nil), check: stopCheck{path: "/root/bare", completed: true, reply: bare, verdict: "交付"}}
 		r := stopReason("codex", sid, tr, turn)
@@ -1412,11 +1589,11 @@ func TestStopCodexList(t *testing.T) {
 	// 列着的行和清单外的都头一次做不到：先只拦列着的；下一次拦清单外的，仍先点列着的；再判才放行。
 	t.Setenv("AGENT_HUB_HOME", t.TempDir())
 	for i, tc := range []struct{ payload, want, not string }{
-		{"交付\n- 第 1 行：做不到｜读着还不顺\n- 其他没达到的：做不到｜没请第二个人试读", "第 1 行。" + cannotText(sid), "其他没达到的"},
-		{"交付\n- 第 1 行：做不到｜读着还不顺\n- 其他没达到的：做不到｜没请第二个人试读", "第 1 行" + stopMainText + "复核头一次判做不到：其他没达到的。" + cannotText(sid), "做不到：第 1 行"},
-		{"交付\n- 第 1 行：做不到｜读着还不顺\n- 其他没达到的：做不到｜没请第二个人试读", "", "派新的"},
+		{"交付\n- 目标：达到｜成品里看到了\n- 第 1 行：做不到｜读着还不顺\n- 其他没达到的：做不到｜没请第二个人试读", "第 1 行。" + cannotText(sid), "其他没达到的"},
+		{"交付\n- 目标：达到｜成品里看到了\n- 第 1 行：做不到｜读着还不顺\n- 其他没达到的：做不到｜没请第二个人试读", "第 1 行" + stopMainText + "复核头一次判做不到：其他没达到的。" + cannotText(sid), "做不到：第 1 行"},
+		{"交付\n- 目标：达到｜成品里看到了\n- 第 1 行：做不到｜读着还不顺\n- 其他没达到的：做不到｜没请第二个人试读", "", "派新的"},
 		// 又来一条列着的头一次做不到：不把查明过的旧行叫回来重做。
-		{"交付\n- 第 1 行：做不到｜读着还不顺\n- 第 9 行：做不到｜资料已毁", "第 9 行。" + cannotText(sid), "第 1 行"},
+		{"交付\n- 目标：达到｜成品里看到了\n- 第 1 行：做不到｜读着还不顺\n- 第 9 行：做不到｜资料已毁", "第 9 行。" + cannotText(sid), "第 1 行"},
 	} {
 		turn := stopTurn{round: i + 1, check: stopCheck{path: "/root/o" + strconv.Itoa(i), completed: true, reply: tc.payload, verdict: "交付"}}
 		if r := stopReason("codex", sid, tr, turn); !strings.Contains(r, tc.want) || strings.Contains(r, tc.not) {
@@ -1426,7 +1603,7 @@ func TestStopCodexList(t *testing.T) {
 	// 提问结尾带问号时，也只叫去找新做法，不同时叫它立刻重派复核。
 	t.Setenv("AGENT_HUB_HOME", t.TempDir())
 	asking := stopTurn{round: 1, ask: true, acted: true, actedAt: 9, check: stopCheck{path: "/root/ask", completed: true, reply: "提问" + cannot, verdict: "提问"}}
-	if r := stopReason("codex", sid, tr, asking); !strings.Contains(r, cannotText(sid)) || strings.Contains(r, stopAskText) || !strings.Contains(r, "不要重派复核") {
+	if r := stopReason("codex", sid, tr, asking); !strings.Contains(r, cannotText(sid)) || strings.Contains(r, stopAskText) || strings.Contains(r, "现在在") {
 		t.Errorf("提问带做不到：%q", r)
 	}
 	// 换了记录文件，同一行号是另一句话，重新算头一次。
@@ -1450,7 +1627,7 @@ func TestReviewListsEarlierSegment(t *testing.T) {
 	os.MkdirAll(filepath.Dir(saidFile(sid)), 0o777)
 	writeFile(saidFile(sid), append(b, '\n'))
 	var out bytes.Buffer
-	if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+	if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, filepath.Join(hubHome(), "sessions", sid+".review.md")); !strings.Contains(got, "全书每个数都要对上出处") {
@@ -1465,7 +1642,7 @@ func TestReviewReusesRecentContinue(t *testing.T) {
 	sid := codexParentID
 	tr := codexTranscript(t, codexCorrection)
 	var out bytes.Buffer
-	if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+	if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
 		t.Fatal(err)
 	}
 	name := "/root/" + reviewTask(t, out.String())
@@ -1482,7 +1659,7 @@ func TestReviewReusesRecentContinue(t *testing.T) {
 		os.WriteFile(tr, []byte(rows), 0o600)
 		now = func() time.Time { v, _ := time.Parse(time.RFC3339, at); return v }
 		var o bytes.Buffer
-		if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &o); err != nil {
+		if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &o); err != nil {
 			t.Fatal(err)
 		}
 		return o.String()
@@ -1541,11 +1718,11 @@ func TestReviewReusesRecentContinue(t *testing.T) {
 		}
 	}
 	// 判了交付，之后没动过手又来跑：不派第二份。改过、另起一轮又动手、他又说话的照派
-	delivered := strings.Replace(rows, `继续\n- 第 1 行：未做｜还差`, `交付\n- 其他没达到的：无\n- 第 1 行：已做｜价目表`, 1)
+	delivered := strings.Replace(rows, `继续\n- 第 1 行：未做｜还差`, `交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜价目表`, 1)
 	if delivered == rows {
 		t.Fatal("样本没换成交付")
 	}
-	for extra, again := range map[string]bool{"": false, readOnly: false, ran: true, started + workBeforeReply: true, codexUserLine("再加一页") + "\n": true} {
+	for extra, again := range map[string]bool{"": false, readOnly: false, ran: true, event(map[string]any{"type": "SubAgentActivity", "agent_path": "/root/fix", "kind": "completed"}) + "\n": true, started + workBeforeReply: true, codexUserLine("再加一页") + "\n": true} {
 		if got := run(delivered+extra, "2026-12-14T10:01:10Z"); strings.Contains(got, "task_name") != again || !again && !strings.Contains(got, "不派第二份") {
 			t.Errorf("判了交付又来跑，之后 %.60q，派=%v：%s", extra, again, got)
 		}
@@ -1661,9 +1838,9 @@ func TestStopListCarriesOpen(t *testing.T) {
 		second string
 		want   string
 	}{
-		{"交付\n- 其他没达到的：无\n- 第 8 行：已做｜x", "漏了第 1 行"},
-		{"交付\n- 其他没达到的：无\n- 第 8 行：已做｜x\n- 第 1 行：未做｜还没达标", "第 1 行未做"},
-		{"交付\n- 其他没达到的：无\n- 第 8 行：已做｜x\n- 第 1 行：已做｜y", ""},
+		{"交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 9 行：已做｜x", "漏了第 1 行"},
+		{"交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 9 行：已做｜x\n- 第 1 行：未做｜还没达标", "第 1 行未做"},
+		{"交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 9 行：已做｜x\n- 第 1 行：已做｜y", ""},
 	} {
 		os.WriteFile(tr, []byte(sU+check("a1", "继续\n- 第 1 行：未做｜没复测")+next+check("a2", tc.second)), 0o666)
 		got := claudeStopTurn(tr, sid, "").list
@@ -1672,24 +1849,23 @@ func TestStopListCarriesOpen(t *testing.T) {
 		}
 	}
 	// 清单先列等待项，继续做的顺序以检查者的动作和用户最新要求为准。
-	pending := check("a2", "继续\n先复测，等原件到手再对照。\n- 第 1 行：待用户｜缺原件\n- 第 8 行：未做｜复测")
+	pending := check("a2", "继续\n先复测，等原件到手再对照。\n- 第 1 行：待用户｜缺原件\n- 第 9 行：未做｜复测")
 	if err := os.WriteFile(tr, []byte(sU+check("a1", "继续\n- 第 1 行：未做｜缺原件")+next+pending), 0600); err != nil {
 		t.Fatal(err)
 	}
 	turn := claudeStopTurn(tr, sid, "")
 	reason := stopReason("claude", sid, tr, turn)
-	checkContinueOrder(t, reason)
-	if !strings.Contains(reason, "第 8 行未做") || strings.Contains(reason, "现在在") || stopReason("claude", sid, tr, turn) != "" {
+	if !strings.Contains(reason, "第 9 行未做") || strings.Contains(reason, "现在在") || stopReason("claude", sid, tr, turn) != "" {
 		t.Fatalf("混合待办应先做可做项，且同一提醒只发一次：%s", reason)
 	}
 	// 标过已做的更早输入不带：早已交付的行列进来会误拦
-	os.WriteFile(tr, []byte(sU+check("a1", "交付\n- 其他没达到的：无\n- 第 1 行：已做｜x")+next+check("a2", "交付\n- 其他没达到的：无\n- 第 8 行：已做｜x")), 0o666)
+	os.WriteFile(tr, []byte(sU+check("a1", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜x")+next+check("a2", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 9 行：已做｜x")), 0o666)
 	if got := claudeStopTurn(tr, sid, "").list; got != "" {
 		t.Errorf("已做的更早输入不该进清单：%q", got)
 	}
 	// 复核材料生成后别的会话才来的信，复核列不到：先处理，不当漏列叫它马上重核。用户本人的话、派出前就有的信照旧（A21b2c1h）。
 	letter := `{"type":"attachment","attachment":{"type":"queued_command","prompt":"<cross-session-message from=\"bridge:x\" from-name=\"对接\">\n委派方第二条\n</cross-session-message>","commandMode":"prompt","origin":{"kind":"peer"}}}` + "\n"
-	all := "交付\n- 其他没达到的：无\n- 第 1 行：已做｜x"
+	all := "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜x"
 	for _, tc := range []struct {
 		name, before, mid string
 		redo              bool
@@ -1713,7 +1889,7 @@ func TestStopListCarriesOpen(t *testing.T) {
 	}
 	// 失败、其他角色和错误委托的回信即使写了已做，也不能销项。
 	for _, why := range []string{"failed", "wrong role", "other session"} {
-		rows := check("a1", "交付\n- 其他没达到的：无\n- 第 1 行：已做｜x")
+		rows := check("a1", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜x")
 		switch why {
 		case "failed":
 			rows = strings.Replace(rows, "<status>completed", "<status>failed", 1)
@@ -1722,7 +1898,7 @@ func TestStopListCarriesOpen(t *testing.T) {
 		case "other session":
 			rows = strings.Replace(rows, sid, "other-session", 1)
 		}
-		os.WriteFile(tr, []byte(sU+rows+next+check("a2", "交付\n- 其他没达到的：无\n- 第 8 行：已做｜x")), 0o666)
+		os.WriteFile(tr, []byte(sU+rows+next+check("a2", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 9 行：已做｜x")), 0o666)
 		if got := claudeStopTurn(tr, sid, "").list; !strings.Contains(got, "漏了第 1 行") {
 			t.Errorf("%s 不能消掉第 1 行：%q", why, got)
 		}
@@ -1755,17 +1931,17 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 	check(burst, "[1 2 3]", "")
 	// 只有重复行或没有清单时，复核被拦的草稿不能把上轮输入变成旧历史。
 	draft := `{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"已做"}]}}` + "\n"
-	for _, report := range []string{"交付", "交付\n- 其他没达到的：无\n- 第 2 行：已做｜A\n- 第 2 行：已做｜A"} {
+	for _, report := range []string{"交付", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 2 行：已做｜A\n- 第 2 行：已做｜A"} {
 		log := round(burst, report) + draft + codexCorrection + "\n"
 		check(log, "[1 2 3 9]", "")
 	}
 
-	missed := round(burst, "交付\n- 其他没达到的：无\n- 第 1 行：已做｜导入\n"+last)
+	missed := round(burst, "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜导入\n"+last)
 	check(missed, "[2 3]", "漏了第 2 行")
 	ok := "- 第 2 行：已做｜导出结果\n"
-	double := round(missed, "交付\n- 其他没达到的：无\n"+ok+ok+last)
+	double := round(missed, "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n"+ok+ok+last)
 	check(double, "[2 3]", "重复列出第 2 行")
-	check(round(double, "交付\n- 其他没达到的：无\n"+ok+last), "[3]", "")
+	check(round(double, "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n"+ok+last), "[3]", "")
 
 	first := round(codexCorrection+"\n", "继续\n- 第 1 行：未做｜没达标")
 	later := strings.Replace(codexCorrection, "还差两项，请接着做完", "先做总表", 1) + "\n"
@@ -1783,14 +1959,14 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 		name, input, payload string
 		keep                 bool
 	}{
-		{"错误引用", later, "交付\n- 其他没达到的：无\n- 第 1 行：已被取代｜第 9999 行\n" + next, true},
-		{"纯转述", relay, "交付\n- 其他没达到的：无\n- 第 1 行：用户说不做｜第 6 行\n" + next, true},
-		{"漏列别的行，本行照销", later, "交付\n- 其他没达到的：无\n- 第 1 行：已做｜验收记录", false},
-		{"别的行无效，本行照销", later, "交付\n- 其他没达到的：无\n- 第 1 行：已做｜验收记录\n- 第 6 行：已做｜", false},
+		{"错误引用", later, "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已被取代｜第 9999 行\n" + next, true},
+		{"纯转述", relay, "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：用户说不做｜第 6 行\n" + next, true},
+		{"漏列别的行，本行照销", later, "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜验收记录", false},
+		{"别的行无效，本行照销", later, "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜验收记录\n- 第 6 行：已做｜", false},
 		{"未知判词", later, "好\n- 第 1 行：已做｜验收记录\n" + next, true},
-		{"用户取代", strings.Replace(later, "先做总表", "取消上一项，只做总表", 1), "交付\n- 其他没达到的：无\n- 第 1 行：已被取代｜第 6 行\n" + next, false},
-		{"启动与完成线程不同", later, "交付\n- 其他没达到的：无\n- 第 1 行：已做｜验收记录\n" + next, true},
-		{"未派出的检查者", later, "交付\n- 其他没达到的：无\n- 第 1 行：已做｜验收记录\n" + next, true},
+		{"用户取代", strings.Replace(later, "先做总表", "取消上一项，只做总表", 1), "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已被取代｜第 6 行\n" + next, false},
+		{"启动与完成线程不同", later, "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜验收记录\n" + next, true},
+		{"未派出的检查者", later, "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜验收记录\n" + next, true},
 	} {
 		log := round(first+tc.input, tc.payload)
 		lines := strings.Split(log, "\n")
@@ -1802,7 +1978,7 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 		}
 		os.WriteFile(tr, []byte(strings.Join(lines, "\n")), 0600)
 		var out bytes.Buffer
-		if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+		if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
 			t.Fatal(err)
 		}
 		body, err := os.ReadFile(filepath.Join(hubHome(), "sessions", sid+".review.md"))
@@ -1818,7 +1994,7 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 	// 复核派出以后、判词到达以前来了新输入：标法照记，新输入照列（A21b12c）。
 	for _, tc := range []struct{ payload, want string }{
 		{"继续\n- 第 1 行：未做｜缺总表", "第 1、4 行"},
-		{"交付\n- 其他没达到的：无\n- 第 1 行：已做｜验收记录", "第 4 行"},
+		{"交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜验收记录", "第 4 行"},
 	} {
 		lines := strings.SplitAfter(round(codexCorrection+"\n", tc.payload), "\n")
 		os.WriteFile(tr, []byte(strings.Join(lines[:3], "")+later+strings.Join(lines[3:], "")), 0600)
@@ -1842,7 +2018,7 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 		}
 		orders = round(orders, fmt.Sprintf(form, i))
 	}
-	orders = round(orders, "交付\n动作：收尾\n- 第 1 行：未做｜仍差 5 分")
+	orders = round(orders, "交付\n- 目标：达到｜成品里看到了\n动作：收尾\n- 第 1 行：未做｜仍差 5 分")
 	os.WriteFile(tr, []byte(orders+later), 0600)
 	if body, _, err := scanBody("codex", tr, sid); err != nil || !strings.Contains(body, "最近 5 次复核叫做的事，从旧到新：\n- 动作：再查第 4 处\n- 动作：再查第 5 处\n") || !strings.Contains(body, "- 动作：再查第 8 处\n"+stuckRule) {
 		t.Errorf("材料没列历次复核叫做的事：%v %.1500s", err, body)
@@ -1862,7 +2038,7 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 		t.Errorf("同一次复核重复列动作：%v %s", err, section)
 	}
 	for range 2 {
-		both = round(both, "交付\n- 第 1 行：已做｜归档\n- 第 2 行：已做｜发布")
+		both = round(both, "交付\n- 目标：达到｜成品里看到了\n- 第 1 行：已做｜归档\n- 第 2 行：已做｜发布")
 	}
 	for range stuckAfter {
 		both = round(both, "继续\n- 第 1 行：未做｜新版本缺来源")
@@ -1877,41 +2053,41 @@ func TestStopCodexListCarriesOpen(t *testing.T) {
 		t.Errorf("已经结清的动作又出现：%v %s", err, section)
 	}
 	// 误标过已做的行，后面的复核又标未做：最后一次标法为准，还要列（A21b12c）。
-	os.WriteFile(tr, []byte(round(round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜只查了最后一章")+later, "继续\n- 第 1 行：未做｜其余几章没查\n- 第 6 行：已做｜总表记录")+later), 0600)
+	os.WriteFile(tr, []byte(round(round(codexCorrection+"\n", "交付\n- 目标：达到｜成品里看到了\n- 第 1 行：已做｜只查了最后一章")+later, "继续\n- 第 1 行：未做｜其余几章没查\n- 第 6 行：已做｜总表记录")+later), 0600)
 	if body, _, err := scanBody("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、11 行") || !strings.Contains(body, "- 第 1 行上次标未做｜其余几章没查\n") {
 		t.Errorf("误标已做后又标未做的行应留在清单：%v %.400s", err, body)
 	}
 	// 已销的行被补标待用户（它要的同意还没答），下一份清单要再列（A21b12f）。
-	os.WriteFile(tr, []byte(round(round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜验收记录")+later, "提问\n- 第 6 行：已做｜总表记录\n- 第 1 行：待用户｜第 2 行的提问未答")+later), 0600)
+	os.WriteFile(tr, []byte(round(round(codexCorrection+"\n", "交付\n- 目标：达到｜成品里看到了\n- 第 1 行：已做｜验收记录")+later, "提问\n- 第 6 行：已做｜总表记录\n- 第 1 行：待用户｜第 2 行的提问未答")+later), 0600)
 	if body, _, err := scanBody("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、11 行") {
 		t.Errorf("补标待用户的已销行应重新列出：%v %.400s", err, body)
 	}
 	// 做不到的行留在清单里，带着依据；以后标未做就改回来（A21b12g）。委派来的行同样处理。
 	for _, input := range []string{codexCorrection + "\n", relay} {
-		gone := round(input, "交付\n- 其他没达到的：无\n- 第 1 行：做不到｜多 5 页，三种排版都试过") + later
+		gone := round(input, "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：做不到｜多 5 页，三种排版都试过") + later
 		os.WriteFile(tr, []byte(gone), 0600)
 		if body, _, err := scanBody("codex", tr, sid); err != nil || !strings.Contains(body, "输入\n\n第 1、6 行") || !strings.Contains(body, "- 第 1 行上次标做不到｜多 5 页，三种排版都试过\n") {
 			t.Errorf("做不到的行应留在清单：%v %.500s", err, body)
 		}
-		os.WriteFile(tr, []byte(round(gone, "交付\n- 其他没达到的：无\n- 第 1 行：未做｜又有新排版\n- 第 6 行：已做｜总表记录")), 0600)
+		os.WriteFile(tr, []byte(round(gone, "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：未做｜又有新排版\n- 第 6 行：已做｜总表记录")), 0600)
 		if turn, _ := codexStopTurn(tr, sid, "done"); !strings.Contains(turn.list, "第 1 行未做") {
 			t.Errorf("做不到应能改回未做：%q", turn.list)
 		}
 	}
 	// 用户连着说两句，第一句没等到复核，起点就移走了：第一句仍要列，交代过才离开（A21b12e）。转来的话不这样留。
 	for _, tc := range []struct{ input, want string }{{later, "第 6、7 行"}, {relay, "第 7 行"}} {
-		os.WriteFile(tr, []byte(round(codexCorrection+"\n", "交付\n- 第 1 行：已做｜验收记录")+tc.input+later), 0600)
+		os.WriteFile(tr, []byte(round(codexCorrection+"\n", "交付\n- 目标：达到｜成品里看到了\n- 第 1 行：已做｜验收记录")+tc.input+later), 0600)
 		body, _, err := scanBody("codex", tr, sid)
 		if err != nil || !strings.Contains(body, "输入\n\n"+tc.want) {
 			t.Errorf("没复核过的用户原话，清单应为 %s：%v %.300s", tc.want, err, body)
 		}
 	}
 	// 首条已交付。第 6 行只能靠有效历史清单保留，不能靠强列首条兜底。
-	done := round(codexCorrection+"\n", "交付\n- 其他没达到的：无\n- 第 1 行：已做｜核对原生记录")
+	done := round(codexCorrection+"\n", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜核对原生记录")
 	pending := round(done+later, "继续\n- 第 6 行：未做｜总表没做完")
-	bad := round(pending+later, "交付\n- 其他没达到的：无\n- 第 6 行：已被取代｜第 16 行\n- 第 11 行：已做｜总表记录")
+	bad := round(pending+later, "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 6 行：已被取代｜第 16 行\n- 第 11 行：已做｜总表记录")
 	// 回信当时第 16 行还不存在。之后追加的输入不能把该回信变成有效撤销。
-	log := round(bad+later, "交付\n- 其他没达到的：无\n- 第 16 行：已做｜总表记录")
+	log := round(bad+later, "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 16 行：已做｜总表记录")
 	if err := os.WriteFile(tr, []byte(log), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1940,7 +2116,7 @@ func TestLongOpenLineNeedsTwoDone(t *testing.T) {
 		t.Errorf("标满次数的用户原话要再核一遍，转来的不用：%s", got)
 	}
 	for _, first := range []string{"已做｜同一份", "用户说不做｜第 9 行"} {
-		recordMarks("交付\n- 第 1 行："+first+"\n- 第 1 行：已做｜重复", known, pending, gaps)
+		recordMarks("交付\n- 目标：达到｜成品里看到了\n- 第 1 行："+first+"\n- 第 1 行：已做｜重复", known, pending, gaps)
 		if got := list(); got != "[1 9]" {
 			t.Errorf("重复列出不能算第二次确认：%s", got)
 		}
@@ -2035,7 +2211,7 @@ func TestMidwaySeesUndone(t *testing.T) {
 			log = round(log, "继续\n- 其他没达到的：无\n- 第 1 行："+m)
 		}
 		os.WriteFile(tr, []byte(log+quoted), 0o600)
-		if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &bytes.Buffer{}); err != nil {
+		if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &bytes.Buffer{}); err != nil {
 			t.Fatal(err)
 		}
 		got := lastStuck(sid)
@@ -2060,7 +2236,7 @@ func TestMidwaySeesUndone(t *testing.T) {
 			log = round(log, "继续\n- 第 1 行：已做｜核过\n- 其他没达到的："+m)
 		}
 		os.WriteFile(tr, []byte(log), 0o600)
-		if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &bytes.Buffer{}); err != nil {
+		if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &bytes.Buffer{}); err != nil {
 			t.Fatal(err)
 		}
 		if got := lastStuck(sid); (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) {
@@ -2082,7 +2258,7 @@ func TestCodexStopAfterHandoff(t *testing.T) {
 	sid := codexParentID
 	tr := codexTranscript(t, codexCorrection)
 	var out bytes.Buffer
-	if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+	if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
 		t.Fatal(err)
 	}
 	name := "/root/" + reviewTask(t, out.String())
@@ -2133,7 +2309,7 @@ func TestStopListKeepsFirstInput(t *testing.T) {
 	list := func(rows string) string {
 		os.WriteFile(tr, []byte(rows), 0600)
 		var out bytes.Buffer
-		if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+		if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
 			t.Fatal(err)
 		}
 		b, _ := os.ReadFile(filepath.Join(hubHome(), "sessions", sid+".review.md"))
@@ -2150,7 +2326,7 @@ func TestStopListKeepsFirstInput(t *testing.T) {
 	}
 	os.WriteFile(tr, []byte(codexCorrection+"\n"), 0600)
 	var out bytes.Buffer
-	review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out)
+	review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &out)
 	name := "/root/" + reviewTask(t, out.String())
 	msg := "Message Type: FINAL_ANSWER\nTask name: /root\nSender: " + name + "\nPayload:\n继续\n- 第 1 行：已做｜x"
 	b, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "agent_message", "author": name, "recipient": "/root", "content": []any{map[string]string{"type": "input_text", "text": msg}}}})
@@ -2170,7 +2346,7 @@ func reviewRoundWriter(t *testing.T, tr, sid string) func(string, string) string
 	round := func(rows, payload string) string {
 		os.WriteFile(tr, []byte(rows), 0600)
 		var out bytes.Buffer
-		if err := review([]string{"--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
+		if err := review([]string{"--claim", "done", "--tool", "codex", "--transcript", tr, "--session", sid}, "", &out); err != nil {
 			t.Fatal(err)
 		}
 		name := "/root/" + reviewTask(t, out.String())
@@ -2220,13 +2396,13 @@ func TestScheduledReviewBoundary(t *testing.T) {
 			mark  string
 			block bool
 		}{{"已做｜核对记录", false}, {"未做｜仍有差异", true}, {"待用户｜缺材料", true}} {
-			done := round(log, "交付\n- 其他没达到的：无\n- 第 6 行："+tc.mark+"\n- 第 1 行：已做｜无关答复")
+			done := round(log, "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 6 行："+tc.mark+"\n- 第 1 行：已做｜无关答复")
 			check(done, "[6]")
 			if turn, _ := codexStopTurn(tr, sid, "done"); (turn.list != "") != tc.block {
 				t.Errorf("%s：%s", tc.mark, turn.list)
 			}
 			check(done+codexCorrection+"\n", "[1 11]")
-			manual := round(done+codexCorrection+"\n", "交付\n- 其他没达到的：无\n- 第 1 行：待用户｜缺原件\n- 第 11 行：已做｜答复")
+			manual := round(done+codexCorrection+"\n", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：待用户｜缺原件\n- 第 11 行：已做｜答复")
 			check(manual, "[1 11]")
 			if turn, _ := codexStopTurn(tr, sid, "done"); !strings.Contains(turn.list, "第 1 行待用户") {
 				t.Fatal("人工任务仍待答却交付")
