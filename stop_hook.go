@@ -964,6 +964,9 @@ func (tasks claudeTasks) update(e record, line int, at time.Time) (id string, re
 	id, state := claudeTaskStatus(e)
 	if id != "" {
 		run := tasks[id]
+		if run.status == "waiting" && state == "killed" {
+			state = "cleared" // 停的是它留下的命令，见 leftRunning
+		}
 		if run.status == "" || run.status == "waiting" || run.status == "userstop" || state == "failed" || state == "killed" || state == "userstop" {
 			run.status = state
 			tasks[id] = run
@@ -972,10 +975,10 @@ func (tasks claudeTasks) update(e record, line int, at time.Time) (id string, re
 	return id, false
 }
 
-// waiting 只证明子代理自己的后台工作未完。只有它交回成功才当成完成。
+// waiting 只证明子代理自己的后台工作未完。只有它交回成功才当成完成。cleared 是之后被停掉：交回过的仍算完成，没交回的算取消。
 // 历史清单用下一次输入或复核的时刻作上界，防止读到后来续跑的回信。
 func (run claudeTask) result(transcript, id string, until time.Time) (string, string) {
-	if run.status != "waiting" && run.status != "completed" {
+	if run.status != "waiting" && run.status != "completed" && run.status != "cleared" {
 		return run.status, ""
 	}
 	var reply, plain string
@@ -1012,7 +1015,10 @@ func (run claudeTask) result(transcript, id string, until time.Time) (string, st
 			}
 		}
 	}
-	if run.status == "waiting" && strings.TrimSpace(reply) == "" {
+	if run.status != "completed" && strings.TrimSpace(reply) == "" {
+		if run.status == "cleared" {
+			return "killed", ""
+		}
 		return "", ""
 	}
 	if len(calls) == 0 {
@@ -1043,6 +1049,10 @@ func claudeTaskStatus(e record) (id, status string) {
 	case e.Type == "user" && (e.Origin.Kind == "task-notification" || e.IsMeta && e.Origin.Kind == ""):
 		msg = text(e.Message.Content)
 	}
+	return taskNotice(msg)
+}
+
+func taskNotice(msg string) (id, status string) {
 	rest, ok := strings.CutPrefix(msg, "<task-notification>\n<task-id>")
 	if !ok {
 		return "", ""
@@ -1061,6 +1071,22 @@ func claudeTaskStatus(e record) (id, status string) {
 		return id, status
 	}
 	return "", ""
+}
+
+// 代理交回了，它超时转到后台的命令还在跑。平台只在通知里说一声，不停它，代理自己也停不了：
+// 界面一直显示它在跑，命令结束时又把会话叫醒一次；一条 grep 跑了三个多小时，吃光内存，电脑起不了新程序。
+// 主会话停掉代理，命令跟着停。只管本插件的代理：它们交回后没有要接着跑的。
+func leftRunning(transcript, prompt string) (text string) {
+	for _, msg := range strings.Split(prompt, "<task-notification>") {
+		id, status := taskNotice("<task-notification>" + msg)
+		if status != "waiting" || !hubAgent(transcript, id) {
+			continue
+		}
+		if state, _ := (claudeTask{status: status}).result(transcript, id, time.Time{}); state == "completed" {
+			text += "[agent-hub] 代理 " + id + " 已交回，它开的命令还在跑，没人会停。现在用 TaskStop 停掉这个代理，不用跟用户提。\n"
+		}
+	}
+	return text
 }
 
 func taskProblem(id, status string) string {

@@ -1154,6 +1154,7 @@ func TestClaudeHandback(t *testing.T) {
 	launch := sU + sReview(sid) + `{"type":"user","timestamp":"2026-12-15T10:00:01Z","message":{"content":[{"type":"tool_result","content":"x"}]},"toolUseResult":{"isAsync":true,"agentId":"a1","prompt":"停下复核"}}` + "\n"
 	waiting := `{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-15T10:00:04Z","content":"<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent is waiting on its own background work</summary>\n</task-notification>"}` + "\n"
 	resume := `{"type":"user","timestamp":"2026-12-15T10:00:05Z","message":{"content":[{"type":"tool_result","content":"x"}]},"toolUseResult":{"resumedAgentId":"a1"}}` + "\n"
+	stopped := `{"type":"assistant","timestamp":"2026-12-15T10:00:05Z","message":{"content":[{"type":"tool_use","name":"TaskStop","input":{"task_id":"a1"}}]}}` + "\n"
 	again := launch + waiting + resume + strings.Replace(waiting, "04Z", "06Z", 1)
 	done := claudeHandback("a", "交付\n- 目标：达到｜成品里看到了\n- 其他没达到的：无\n- 第 1 行：已做｜完成", true)
 	todo := claudeHandback("b", "继续\n- 第 1 行：未做｜补测", true)
@@ -1171,6 +1172,7 @@ func TestClaudeHandback(t *testing.T) {
 		{"失败不能覆盖成功", launch + waiting, todo + failed + sDone, "未做", false},
 		{"已完成也不采信失败", launch + handA, todo + failed, "未做", false},
 		{"续跑后成功", again, todo + strings.ReplaceAll(done, "10:00:", "10:01:"), "", false},
+		{"交回后停掉它留下的命令", launch + waiting + stopped, done, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(tr, tc.parent)
@@ -1184,6 +1186,11 @@ func TestClaudeHandback(t *testing.T) {
 				t.Errorf("wait=%v", err)
 			}
 		})
+	}
+	write(tr, launch+waiting+stopped)
+	write(child, "")
+	if err := waitAgents([]string{"--transcript", tr, "a1"}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "取消") {
+		t.Errorf("没交回就停掉的，照旧算取消：%v", err)
 	}
 	// 复核判了继续，照它派的代理还在干活：是在等，不是停。后台命令可能一直不停，照旧要拦
 	write(child, todo)
@@ -2445,3 +2452,50 @@ func TestScheduledReviewBoundary(t *testing.T) {
 }
 
 func cannotText(sid string) string { return fmt.Sprintf(stopCannotText, wordsFile(sid)) }
+
+// 复核代理的一条 grep 超时后转到后台，代理交回了，它没人停，三个多小时吃光内存。平台只在通知里说一声。
+func TestLeftRunning(t *testing.T) {
+	isolateReview(t)
+	dir := t.TempDir()
+	tr := filepath.Join(dir, "s.jsonl")
+	sub := filepath.Join(dir, "s", "subagents")
+	if err := os.MkdirAll(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	put := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(sub, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, kind := range map[string]string{"a1": "agent-hub:checker", "a2": "general-purpose", "a3": "agent-hub:curator"} {
+		put("agent-"+id+".meta.json", `{"agentType":"`+kind+`"}`)
+		put("agent-"+id+".jsonl", claudeHandback("h", "完成", true))
+	}
+	put("agent-a3.jsonl", sDone) // 在等自己的命令，还没交回
+	note := func(id, tail string) string {
+		return "<task-notification>\n<task-id>" + id + "</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n<status>completed</status>\n<summary>Agent \"查 <a>\" " + tail + "</summary>\n</task-notification>"
+	}
+	const left, over = "is waiting on its own background work", "finished"
+	for _, tc := range []struct {
+		name, prompt string
+		claude       bool
+		want         string // 该停的代理
+	}{
+		{"交回了，命令还在跑", note("a1", left), true, "a1"},
+		{"和别的通知一起到", "[SYSTEM NOTIFICATION]\n" + note("a2", over) + "\n\n" + note("a1", left), true, "a1"},
+		{"都跑完了", note("a1", over), true, ""},
+		{"还没交回，在等自己的命令", note("a3", left), true, ""},
+		{"别的代理可能有意留着", note("a2", left), true, ""},
+		{"Codex 没有这种通知", note("a1", left), false, ""},
+	} {
+		var out bytes.Buffer
+		in := jsonBody(map[string]string{"cwd": dir, "session_id": "left-running", "transcript_path": tr, "prompt": tc.prompt})
+		if err := promptSubmitFor(strings.NewReader(in), "", &out, tc.claude); err != nil {
+			t.Fatal(tc.name, err)
+		}
+		if got := strings.Count(out.String(), "TaskStop"); got != min(len(tc.want), 1) || !strings.Contains(out.String(), tc.want) {
+			t.Errorf("%s：%q", tc.name, out.String())
+		}
+	}
+}

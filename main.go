@@ -1148,6 +1148,8 @@ func promptSubmitFor(in io.Reader, cwd string, out io.Writer, claude bool) error
 	kids := ""
 	if !claude {
 		kids = childFeedback(input.SessionID, feedbackFull) // Claude 不加：宿主已给主会话 Linked sessions 清单（A20e）
+	} else if input.AgentID == "" {
+		fmt.Fprint(out, leftRunning(input.TranscriptPath, input.Prompt))
 	}
 	// 目标和纠正提醒只管用户本人说的话
 	said := trimReminder(input.Prompt)
