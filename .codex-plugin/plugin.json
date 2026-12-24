@@ -1,0 +1,7 @@
+{
+  "name": "agent-hub",
+  "version": "0.1.0",
+  "description": "项目记录、节点树与代理工作流程。",
+  "skills": "./skills/",
+  "hooks": "./hooks/codex.json"
+}

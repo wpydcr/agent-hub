@@ -1,0 +1,11 @@
+#!/bin/sh
+# macOS、Linux 的入口：Claude 钩子、Codex 钩子和 PATH 上的 agent-hub 都经这里，转给同目录本机系统和架构的程序。
+# Windows 的钩子不经它：Claude 按 bin/agent-hub 找到 agent-hub.exe，Codex 用 commandWindows。
+# Windows 的 Git Bash 在 PATH 上先找到它（不带 .exe），所以转给 agent-hub.exe。
+# 没带的平台（如 Intel Mac）exec 报找不到 agent-hub-<系统>-<架构>，退出码非 0。
+dir=$(dirname "$0")
+os=$(uname -s)
+case $os in MINGW* | MSYS* | CYGWIN*) exec "$dir/agent-hub.exe" "$@" ;; esac
+arch=$(uname -m)
+case $arch in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
+exec "$dir/agent-hub-$(echo "$os" | tr 'A-Z' 'a-z')-$arch" "$@"

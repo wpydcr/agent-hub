@@ -1,0 +1,4 @@
+{
+  "name": "agent-hub",
+  "description": "会话开始时注入项目的目标、节点树和用法；附带 agent-hub 命令"
+}

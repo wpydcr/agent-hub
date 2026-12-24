@@ -1,0 +1,1 @@
+{"questions":[{"question":"导出月报时，要不要同时存一份 PDF？现在只存表格，打印时版式会变；多存一份，两份可能对不上（表格改了、PDF 没跟着改）。","header":"月报格式","multiSelect":false,"options":[{"label":"两份都存（推荐）","description":"每次导出时一起生成，文件名带同一个日期。"},{"label":"只存表格","description":"维持现状，打印前再调版式。"}]}]}
