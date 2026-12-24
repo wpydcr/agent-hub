@@ -462,7 +462,8 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 		}
 	}
 	var status, reply string
-	again := false // 复核后又叫原来的代理接着干
+	again := false  // 复核后又叫原来的代理接着干
+	agents := false // 有代理在干活
 	for id, run := range tasks {
 		if run.line == 0 {
 			continue // 只有通知，没见过派发
@@ -485,7 +486,7 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 		case run.line > t.round && (id == stopAgent || hubAgent(transcript, id)):
 			t.hub = append(t.hub, id)
 		default:
-			t.waiting = true
+			t.waiting, agents = true, agents || run.agent
 		}
 	}
 	t.took = at.Sub(began)
@@ -508,8 +509,8 @@ func claudeStopTurn(transcript, sid, last string) stopTurn {
 		} else {
 			t.list = "这一轮跑了 review，之后没有派停下复核。"
 		}
-		if t.list != "" {
-			t.waiting = false // 别的后台任务不能掩盖已中断或未通过的复核。
+		if t.list != "" && !agents {
+			t.waiting = false // 后台命令可能一直不停，不能掩盖没通过的复核。代理会交回，那时再核
 		}
 	}
 	if last != "" {
@@ -931,6 +932,7 @@ type claudeTask struct {
 	line      int
 	at, start time.Time // at 沿用父记录最近的时间算超时，start 只认本次派发时间
 	resumed   bool
+	agent     bool // 代理，不是后台命令
 	status    string
 }
 
@@ -954,7 +956,7 @@ func (tasks claudeTasks) update(e record, line int, at time.Time) (id string, re
 			}
 			if id != "" {
 				start, _ := time.Parse(time.RFC3339, e.Timestamp)
-				tasks[id] = claudeTask{line: line, at: at, start: start, resumed: bg.ResumedAgentID != ""}
+				tasks[id] = claudeTask{line: line, at: at, start: start, resumed: bg.ResumedAgentID != "", agent: id != bg.BackgroundTaskID}
 				return id, review
 			}
 		}

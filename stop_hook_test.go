@@ -1185,6 +1185,14 @@ func TestClaudeHandback(t *testing.T) {
 			}
 		})
 	}
+	// 复核判了继续，照它派的代理还在干活：是在等，不是停。后台命令可能一直不停，照旧要拦
+	write(child, todo)
+	for name, run := range map[string]string{"代理": `"isAsync":true,"agentId":"w1"`, "命令": `"backgroundTaskId":"b1"`} {
+		write(tr, launch+handA+`{"type":"user","timestamp":"2026-12-15T10:00:08Z","message":{"content":[{"type":"tool_result","content":"x"}]},"toolUseResult":{`+run+"}}\n"+sDone)
+		if got := claudeStopTurn(tr, sid, ""); got.list == "" || got.waiting != (name == "代理") {
+			t.Errorf("%s还在跑：waiting=%v list=%q", name, got.waiting, got.list)
+		}
+	}
 	write(child, done)
 	for _, parent := range []string{launch, again} {
 		write(tr, parent)
