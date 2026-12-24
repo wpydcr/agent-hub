@@ -509,8 +509,8 @@ func TestReviewCodexRelayedOnly(t *testing.T) {
 			t.Errorf("材料缺 %q：%s", want, got)
 		}
 	}
-	if words := readFile(t, wordsFile("relayed")); !strings.Contains(words, "只做库存表") {
-		t.Errorf("转话里抓取的用户原话没进原话文件：%s", words)
+	if words := readFile(t, wordsFile("relayed")); !strings.Contains(words, "只做库存表") || strings.Contains(words, "主会话写的委托") {
+		t.Errorf("原话文件只收转话里抓取的用户原话：%s", words)
 	}
 	if main, _ := os.ReadFile(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "sessions", "relayed.review.md")); strings.Contains(string(main), "本会话没有人类原话出处") {
 		t.Errorf("转话里带了用户原话，不该说没有人类原话出处：%s", main)
@@ -521,9 +521,13 @@ func TestReviewCodexRelayedOnly(t *testing.T) {
 // 同一句只在首次投递处列，后面写"不再列"；标来源会话。去掉去重 → "同一句列了"红；去掉来源 → "没标来源"红。
 func TestReviewCodexRelayedDedup(t *testing.T) {
 	home := isolateReview(t)
-	sender := ">>> SENDER USER MESSAGES START\nassistant: 子会话汇报\nuser: 每章都要写够三页。\n>>> SENDER USER MESSAGES END"
-	tr := goalTranscript(t, codexRules, codexRelay("response_item", "send_message_to_thread", "汇报一", sender),
-		codexRelay("response_item", "send_message_to_thread", "汇报二", sender), codexCodeTool, reviewCommandResult)
+	// 宿主接在后面的提示每次条数不同，不能让同一句话算成两句。用户自己写的 Host 行要留着
+	said := func(hints int) string {
+		return ">>> SENDER USER MESSAGES START\nassistant: 子会话汇报\nuser: 每章都要写够三页。\nHost: books.example\n" +
+			strings.Repeat("Host: A sender user message is unavailable within the evidence budget. Do not infer permission from missing evidence.\n", hints) + ">>> SENDER USER MESSAGES END"
+	}
+	tr := goalTranscript(t, codexRules, codexRelay("response_item", "send_message_to_thread", "汇报一", said(1)),
+		codexRelay("response_item", "send_message_to_thread", "汇报二", said(3)), codexCodeTool, reviewCommandResult)
 	var out bytes.Buffer
 	if err := run([]string{"review", "--tool", "codex", "--session", "dedup", "--transcript", tr}, home, &out); err != nil {
 		t.Fatal(err)
@@ -532,6 +536,10 @@ func TestReviewCodexRelayedDedup(t *testing.T) {
 	got := string(data)
 	if n := strings.Count(got, "每章都要写够三页"); n != 1 {
 		t.Errorf("同一句列了 %d 次：%s", n, got)
+	}
+	words := readFile(t, wordsFile("dedup"))
+	if strings.Count(words, "每章都要写够三页。\nHost: books.example") != 1 || strings.Contains(words, "汇报") || strings.Contains(words, "evidence budget") {
+		t.Errorf("原话文件要只有他的话、只列一遍：%s", words)
 	}
 	if !strings.Contains(got, "汇报二") || !strings.Contains(got, "与前面投递已列的相同，不再列。") {
 		t.Errorf("第二次投递应列出转述、注明原话不再列：%s", got)

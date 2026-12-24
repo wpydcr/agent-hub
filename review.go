@@ -410,6 +410,7 @@ func scanReview(tool, transcript, sid string, notices map[int]cannotItem, limit 
 				open, preview := "", ""
 				direct := false
 				job := ""
+				var quoted *string // 转话里头一次抓到的用户原话
 				kind := "用户原话"
 				if tool == "codex" && e.Type == "response_item" {
 					var c codexRecord
@@ -473,6 +474,8 @@ func scanReview(tool, transcript, sid string, notices map[int]cannotItem, limit 
 								preview += reviewExcerpt(input, size) + "｜转来用户摘录：" + reviewExcerpt(quotes, total-size)
 							}
 							if len(users) > 0 {
+								q := strings.Join(fresh, "\n\n")
+								quoted = &q
 								kind = "别的会话转话，含投递时抓取的用户原话"
 								list := "：\n- " + strings.Join(fresh, "\n- ")
 								if len(fresh) == 0 {
@@ -533,6 +536,9 @@ func scanReview(tool, transcript, sid string, notices map[int]cannotItem, limit 
 					}
 					said[n] = preview
 					full[n], mine[n] = trimReminder(open), !strings.Contains(kind, "委派")
+					if quoted != nil { // 只要他的话。信的正文是会话写的，来往一多就有几十万字
+						full[n], mine[n] = *quoted, *quoted != ""
+					}
 					writeSource(n - 1)
 					src = n
 					lastInput, lastKind = open, kind

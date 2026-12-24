@@ -283,6 +283,9 @@ func (e codexRecord) opensRound() bool {
 	return id != "" || input != "" || len(users) > 0
 }
 
+// 宿主另起一行接在用户的话后面的提示。条数每次不同，不去掉，同一句话就去不了重。
+var hostHint = regexp.MustCompile(`^(?:Host: A sender user message is unavailable|Host notice: some original assistant context is unavailable)`)
+
 // 主会话用 create_thread、send_message_to_thread 转来的消息（A21a5c）。返回主会话写的 <input> 转述，
 // 和桌面版转达那一刻从发送方线程抓下的用户原话（metadata.sender_user_messages.text 里 "user: " 开头的行，续行并入；"assistant: " 的不收）。
 func (e codexRecord) relayed() (input string, users []string) {
@@ -303,7 +306,7 @@ func (e codexRecord) relayed() (input string, users []string) {
 			inject, user = !strings.Contains(l, "</codex_internal_context>"), false
 		case strings.HasPrefix(l, "user: "):
 			users, user = append(users, strings.TrimPrefix(l, "user: ")), true
-		case strings.HasPrefix(l, "assistant: "), strings.HasPrefix(l, ">>>"):
+		case strings.HasPrefix(l, "assistant: "), strings.HasPrefix(l, ">>>"), hostHint.MatchString(l):
 			user = false
 		case user:
 			users[len(users)-1] += "\n" + l

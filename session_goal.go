@@ -66,7 +66,7 @@ type goalState struct {
 	Goal     string `json:",omitempty"` // 最新写给用户的那一段
 	Answer   string `json:",omitempty"` // 他看到以后说的，封顶 ctxMax
 	Round    int    `json:",omitempty"` // 头一次写给他的那一轮；-1 是停下以前就写过
-	Asked    []int  `json:",omitempty"` // 停下时叫过它写的那几轮
+	Asked    []int  `json:",omitempty"` // 停下时最近叫它写的那一轮
 }
 
 func goalFile(sid string) string { return filepath.Join(hubHome(), "sessions", sid+".goal.json") }
@@ -91,7 +91,8 @@ var notAnswer = regexp.MustCompile(`^(?:\[Request interrupted|<command-|<local-c
 // 只查只答的代理，派它们不算动手
 var lookOnly = map[string]bool{"Explore": true, "Plan": true, "web-fetch": true, "claude-code-guide": true}
 
-// 两处都最多拦这么多次，不管写没写，免得会话卡住。自定，无出处
+// 动手前最多拦这么多次，不管写没写，免得会话卡住。自定，无出处。
+// 停下时每轮叫一次，直到写给他：叫了以后那一轮可能被打断，按次数封顶他就再也看不到
 const goalDenials = 2
 
 type sessionGoal struct {
@@ -361,7 +362,7 @@ func goalStop(tool, sid, transcript, last string, t *stopTurn) (ask bool) {
 	if st.Round != 0 {
 		return false
 	}
-	if !t.spoke || !t.worked && !t.ask && len(readChildren(sid)) == 0 || t.pending(tool) || len(st.Asked) >= goalDenials || slices.Contains(st.Asked, t.round) {
+	if !t.spoke || !t.worked && !t.ask && len(readChildren(sid)) == 0 || t.pending(tool) || slices.Contains(st.Asked, t.round) {
 		return false
 	}
 	g := readGoal(tool, transcript, nil)
@@ -375,7 +376,7 @@ func goalStop(tool, sid, transcript, last string, t *stopTurn) (ask bool) {
 		return false
 	}
 	// 停下时叫过，动手前就不再拦。两处都叫，同一份答复会写好几遍
-	st.Asked, st.Settled = append(st.Asked, t.round), true
+	st.Asked, st.Settled = []int{t.round}, true
 	return st.write(sid) == nil // 记不下就不叫，免得每次都拦
 }
 

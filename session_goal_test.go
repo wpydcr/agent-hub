@@ -247,8 +247,16 @@ func TestGoalAtStopClaude(t *testing.T) {
 	if r := stop("used", mid, done); !strings.Contains(r, goalDenyMark) {
 		t.Errorf("最后的答复里没有，下一轮还要叫：%s", r)
 	}
-	if r := stop("used", mid+goalLines(goalUser("周四呢？"))+run, done); strings.Contains(r, goalDenyMark) {
-		t.Errorf("全会话最多叫两次：%s", r)
+	// 叫了没写成（例如那一轮被打断），他每次再开口都要叫，直到写给他；写成一次就不再叫
+	for _, day := range []string{"周四", "周五", "周六"} {
+		mid += goalLines(goalUser(day+"呢？")) + run
+		if r := stop("used", mid, done); !strings.Contains(r, goalDenyMark) {
+			t.Errorf("他还没看到过，%s那一轮还要叫：%s", day, r)
+		}
+	}
+	stop("used", mid, goal)
+	if r := stop("used", mid+goalLines(goalSays(goal), goalUser("周日呢？"))+run, done); strings.Contains(r, goalDenyMark) || !strings.Contains(goalNow("used"), goal) {
+		t.Errorf("写给他过，不再叫：%s", r)
 	}
 
 	// 从没改过产出、只跑过命令的，也照旧要复核：写目标不能顶掉它
