@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -68,8 +69,8 @@ func compactClaude(path string) (string, error) {
 	}
 	was, now := "", fmt.Sprint(compactAt)
 	for _, m := range autoCompactRE.FindAllSubmatch(b, -1) {
-		if string(m[2]) != now {
-			was += " " + string(m[2])
+		if v := " " + string(m[2]); v != " "+now && !strings.Contains(was, v) {
+			was += v
 		}
 	}
 	b = autoCompactRE.ReplaceAll(b, []byte("${1}"+now))

@@ -29,6 +29,15 @@ func TestHomesIsolated(t *testing.T) {
 			t.Error("清空变量后落到了临时目录以外")
 		}
 	}
+	// codex 自己找主目录时不看上面这些变量：起它时要明写
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\necho \"$CODEX_HOME\" > \"$0.txt\"\n"), 0o777)
+	os.WriteFile(filepath.Join(bin, "codex.cmd"), []byte("@echo %CODEX_HOME%>\"%~dp0codex.txt\"\r\n"), 0o777)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	codexAppServer(30 * time.Second)
+	if got := strings.TrimSpace(readFile(t, filepath.Join(bin, "codex.txt"))); got != codexHome() {
+		t.Errorf("起 codex 时没指定目录：%q", got)
+	}
 }
 
 // 两端的配置目录和状态都换成空的临时目录，返回两份设置的路径
@@ -71,8 +80,8 @@ func TestCompactClaude(t *testing.T) {
 		{"缺文件", missing, "{\n  \"autoCompactWindow\": 400000}\n", "原来 没设"},
 		{"缺键", "\ufeff{\r\n\t\"env\": {\"A\":\"\\u4e2d<&>\"},\r\n\t\"n\":12345678901234567890 \r\n}\r\n",
 			"\ufeff{\n  \"autoCompactWindow\": 400000,\r\n\t\"env\": {\"A\":\"\\u4e2d<&>\"},\r\n\t\"n\":12345678901234567890 \r\n}\r\n", "原来 没设"},
-		{"更大、按模型写的", `{"modelSettings":{"m-a":{"autoCompactWindow":200000,"z":1},"m-b":{"autoCompactWindow":"auto"}},"x":[1, 2],"autoCompactWindow" : 1000000 }`,
-			`{"modelSettings":{"m-a":{"autoCompactWindow":400000,"z":1},"m-b":{"autoCompactWindow":400000}},"x":[1, 2],"autoCompactWindow" : 400000 }`, `原来 200000 "auto" 1000000`},
+		{"更大、按模型写的", `{"modelSettings":{"m-a":{"autoCompactWindow":200000,"z":1},"m-b":{"autoCompactWindow":"auto"},"m-c":{"autoCompactWindow":"auto"}},"x":[1, 2],"autoCompactWindow" : 1000000 }`,
+			`{"modelSettings":{"m-a":{"autoCompactWindow":400000,"z":1},"m-b":{"autoCompactWindow":400000},"m-c":{"autoCompactWindow":400000}},"x":[1, 2],"autoCompactWindow" : 400000 }`, `原来 200000 "auto" 1000000`},
 		{"已对", `{"autoCompactWindow": 400000}`, `{"autoCompactWindow": 400000}`, ""},
 	} {
 		p, _ := compactHome(t)

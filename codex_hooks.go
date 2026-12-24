@@ -220,6 +220,7 @@ func codexAppServer(wait time.Duration) (call func(method string, params, result
 		return nil, nil, fmt.Errorf("PATH 上找不到 codex：%w", err)
 	}
 	cmd := exec.Command(bin, "app-server")
+	cmd.Env = append(os.Environ(), "CODEX_HOME="+codexHome()) // 没设时 codex 自己找主目录，可能和这里算的不是一个
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, nil, err
