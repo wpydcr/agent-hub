@@ -50,7 +50,7 @@ func codexCall(raw []byte) (Call, error) {
 	case "SessionStart":
 		c.Event = "start"
 	case "UserPromptSubmit":
-		c.Event, c.Text, c.User = "news", in.Prompt, !cxLetter.MatchString(in.Prompt)
+		c.Event, c.Text, c.User, c.Order = "news", in.Prompt, !cxLetter.MatchString(in.Prompt), true
 	case "PreToolUse":
 		c.Event = "before"
 	case "PostToolUse":
@@ -94,8 +94,9 @@ func codexAnswer(c Call, a Answer) (stdout []byte, stderr string, exit int) {
 
 var (
 	cxSends = regexp.MustCompile(`(^|_)(collaboration)?(spawn_agent|create_thread)$`)
-	cxReads = regexp.MustCompile(`(^|_)(collaboration)?(update_plan|wait|wait_agent|list_agents|followup_task|send_message|send_message_to_thread|close_agent|view_image|write_stdin|get_goal)$`)
+	cxReads = regexp.MustCompile(`(^|_)(collaboration)?(update_plan|wait|wait_agent|list_agents|close_agent|view_image|write_stdin|get_goal)$`)
 	cxGoal  = regexp.MustCompile(`(^|_)(update|set)_goal`)
+	cxAsks  = regexp.MustCompile(`request_user_input(_async)?$`) // the app has the second
 )
 
 func codexKind(c Call) (what, target string) {
@@ -104,10 +105,11 @@ func codexKind(c Call) (what, target string) {
 	json.Unmarshal(b, &arg)
 	switch {
 	case c.Tool == "Bash":
-		if readOnly(arg.Command) {
-			return "read", arg.Command
+		if cmd := unwrap(arg.Command); readOnly(cmd) {
+			return "read", cmd
+		} else {
+			return "change", cmd
 		}
-		return "change", arg.Command
 	case c.Tool == "apply_patch":
 		var files []string
 		for l := range strings.SplitSeq(arg.Command, "\n") {
@@ -118,12 +120,12 @@ func codexKind(c Call) (what, target string) {
 		return "change", strings.Join(files, "\n")
 	case cxSends.MatchString(c.Tool):
 		return "send", arg.said()
-	case strings.HasSuffix(c.Tool, "request_user_input"), cxGoal.MatchString(c.Tool) && bytes.Contains(b, []byte("blocked")):
+	case cxAsks.MatchString(c.Tool), cxGoal.MatchString(c.Tool) && bytes.Contains(b, []byte("blocked")):
 		return "question", string(b) // reporting a goal as blocked hands the work back to the user, like a question
 	case cxReads.MatchString(c.Tool), strings.HasPrefix(c.Tool, "mcp__") && mcpReads.MatchString(c.Tool[strings.LastIndex(c.Tool, "__")+2:]):
 		return "read", c.Tool
 	}
-	return "change", c.Tool
+	return "change", firstOf(arg.said(), fields(c.Input), c.Tool)
 }
 
 // Keep the user's own provider: on an error the material is not sent anywhere else. The prompt goes

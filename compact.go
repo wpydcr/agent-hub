@@ -28,8 +28,7 @@ var ccCompact = regexp.MustCompile(`("autoCompactWindow"\s*:\s*)([^,}\s]+)`)
 
 // compactClaude returns what to tell the user; nothing when there was nothing to do.
 func compactClaude() string {
-	home, _ := os.UserHomeDir()
-	path := filepath.Join(firstOf(os.Getenv("CLAUDE_CONFIG_DIR"), filepath.Join(home, ".claude")), "settings.json")
+	path := filepath.Join(claudeHome(), "settings.json")
 	mark := compactMark(path)
 	if exists(mark) {
 		return ""

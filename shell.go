@@ -1,17 +1,54 @@
 package main
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 )
+
+// A script handed to PowerShell in Base64, by its own switch or by a wrapper with one of its kind.
+var encoded = regexp.MustCompile(`(?i)\s-e[a-z]*[\s:=]+["']?([A-Za-z0-9+/]{16,}={0,2})["']?`)
+
+// unwrap puts such a script in the place of the call that carries it. Otherwise nobody can tell what a
+// session does: neither the outsider nor the check whether a command only looks.
+func unwrap(cmd string) string {
+	m := encoded.FindStringSubmatchIndex(cmd)
+	if m == nil {
+		return cmd
+	}
+	b, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(cmd[m[2]:m[3]], "="))
+	half := make([]uint16, len(b)/2)
+	for i := range half {
+		half[i] = binary.LittleEndian.Uint16(b[2*i:])
+	}
+	text := string(utf16.Decode(half))
+	unreadable := func(r rune) bool { return !unicode.IsPrint(r) && !unicode.IsSpace(r) && r != '\ufeff' }
+	if strings.ContainsFunc(text, unreadable) {
+		text = string(b)
+	}
+	if err != nil || !utf8.ValidString(text) || strings.ContainsFunc(text, unreadable) {
+		return cmd
+	}
+	from, rest := strings.LastIndexAny(cmd[:m[0]], ";&|\n")+1, cmd[m[1]:]
+	if to := strings.IndexAny(rest, ";&|\n"); to >= 0 {
+		rest = rest[to:]
+	} else {
+		rest = ""
+	}
+	return strings.TrimSpace(cmd[:from] + strings.Trim(text, "\ufeff \r\n\t") + rest)
+}
 
 // readOnly says whether a shell command only looks. Only commands we know count; anything else is taken
 // for a change, which then waits a few seconds for the brief.
 // ponytail: a small word list, not a shell parser. A miss costs seconds, not work.
 func readOnly(cmd string) bool {
-	cmd, ok := bare(cmd)
+	cmd, ok := bare(unwrap(cmd))
 	cmd = devNull.ReplaceAllString(cmd, " ")
 	if !ok || strings.Contains(cmd, "<<") || strings.Contains(cmd, ">") {
 		return false

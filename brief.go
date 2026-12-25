@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -14,18 +15,20 @@ var thinkPrompt string
 // Brief is what the outsider hands over: what the user wants, what of it is there, what they set. Only
 // about a session that has stopped does it also say how to go on. Or nothing has to change.
 type Brief struct {
-	Leave   yes      `json:"leave,omitempty"`
-	Want    string   `json:"want,omitempty"`
-	Bar     []Demand `json:"bar,omitempty"`
-	Size    string   `json:"size,omitempty"` // answer small work
-	Tell    string   `json:"tell_them,omitempty"`
-	Parts   []string `json:"parts,omitempty"` // ids on the project's map that this is about
-	Again   yes      `json:"again,omitempty"` // their last message had to correct the session
-	RestsOn string   `json:"rests_on,omitempty"`
-	Holds   []Hold   `json:"holds,omitempty"`
-	Drop    string   `json:"drop,omitempty"`
-	Show    string   `json:"show,omitempty"`
-	Do      []Piece  `json:"do,omitempty"`
+	Leave yes      `json:"leave,omitempty"`
+	Want  string   `json:"want,omitempty"`
+	Bar   []Demand `json:"bar,omitempty"`
+	Owed  []Demand `json:"owed,omitempty"` // kept by the program: what was missing in earlier briefs and still is
+	Done  nums     `json:"done_with,omitempty"`
+	Size  string   `json:"size,omitempty"` // answer small work
+	Tell  string   `json:"tell_them,omitempty"`
+	Parts []string `json:"parts,omitempty"` // ids on the project's map that this is about
+	Again yes      `json:"again,omitempty"` // their last message had to correct the session
+	First string   `json:"look_first,omitempty"`
+	Holds []Hold   `json:"holds,omitempty"`
+	Drop  string   `json:"drop,omitempty"`
+	Show  string   `json:"show,omitempty"`
+	Do    []Piece  `json:"do,omitempty"`
 }
 
 type Demand struct {
@@ -41,6 +44,8 @@ type Hold struct {
 	By    string   `json:"by,omitempty"`
 	Until string   `json:"until,omitempty"`
 	Looks []string `json:"looks_like,omitempty"`
+
+	Wide map[string]int `json:"wide,omitempty"` // kept by the program: which of these meant nothing, how often
 }
 
 type Piece struct {
@@ -55,6 +60,18 @@ type yes bool
 
 func (y *yes) UnmarshalJSON(b []byte) error {
 	*y = yes(strings.HasPrefix(strings.ToLower(strings.Trim(string(b), `" `)), "true"))
+	return nil
+}
+
+// nums takes numbers however they are written.
+type nums []int
+
+func (n *nums) UnmarshalJSON(b []byte) error {
+	for _, x := range strings.FieldsFunc(string(b), func(r rune) bool { return r < '0' || r > '9' }) {
+		if i, err := strconv.Atoi(x); err == nil {
+			*n = append(*n, i)
+		}
+	}
 	return nil
 }
 
@@ -76,6 +93,7 @@ func parseBrief(reply string, evs []Event) (b Brief, err error) {
 	for _, h := range holds {
 		ok := false
 		if h.By, ok = whose(h.Quote, evs); ok {
+			h.Wide = nil
 			b.Holds = append(b.Holds, h)
 		}
 	}
@@ -99,10 +117,67 @@ func whose(quote string, evs []Event) (by string, ok bool) {
 	return "another session", slices.ContainsFunc(evs, holds)
 }
 
+// Arbitrary. barMax and owedShown are what a session has to read, the outsider sees all of it.
+const (
+	barMax    = 5
+	owedShown = 5
+	owedMax   = 40
+	holdsMax  = 8
+)
+
+func missing(bar []Demand) []Demand {
+	return slices.DeleteFunc(slices.Clone(bar), func(d Demand) bool { return d.There == "seen" })
+}
+
+// idle: they only asked something, and nothing from before is owed.
+func (b Brief) idle() bool { return b.Size == "answer" && len(b.Owed) == 0 }
+
+// open is what was missing by this brief, the oldest first.
+func (b Brief) open() []Demand { return slices.Concat(b.Owed, missing(b.Bar)) }
+
+// standing is what stays until the outsider puts its number into done_with.
+func (b Brief) standing() (lines []string) {
+	for _, d := range b.open() {
+		lines = append(lines, fmt.Sprintf("%d. owed: %s", len(lines)+1, d))
+	}
+	for _, h := range b.Holds {
+		lines = append(lines, fmt.Sprintf("%d. limit: %s", len(lines)+1, h))
+	}
+	return lines
+}
+
+// carry takes over what stood in the last brief. Each is written afresh for the work at hand, and they may
+// have turned to something else: that must not make anybody forget what they are owed or what they set.
+// Nor must it get lost that they asked for more at once than a session can keep in view.
+func (b Brief) carry(last Brief) Brief {
+	b.Owed = nil
+	first := min(barMax, len(b.Bar))
+	n := 0
+	stays := func() bool { n++; return !slices.Contains(b.Done, n) }
+	same := func(text, quote, text2, quote2 string) bool {
+		return text == text2 || quote != "" && squeeze(quote) == squeeze(quote2)
+	}
+	for _, d := range last.open() {
+		if stays() && !slices.ContainsFunc(b.Bar, func(x Demand) bool { return same(x.Must, x.Quote, d.Must, d.Quote) }) {
+			b.Owed = append(b.Owed, d)
+		}
+	}
+	var holds []Hold
+	for _, h := range last.Holds {
+		if stays() && !slices.ContainsFunc(b.Holds, func(x Hold) bool { return same(x.Rule, x.Quote, h.Rule, h.Quote) }) {
+			holds = append(holds, h)
+		}
+	}
+	b.Bar, b.Owed = b.Bar[:first], append(b.Owed, missing(b.Bar[first:])...)
+	b.Holds = append(holds, b.Holds...)
+	b.Owed, b.Holds, b.Done = b.Owed[max(0, len(b.Owed)-owedMax):], b.Holds[max(0, len(b.Holds)-holdsMax):], nil
+	return b
+}
+
 // at leaves of the brief what the outsider may say at that moment, whatever it wrote.
 func (b Brief) at(moment string) Brief {
 	if moment != atStop {
-		b.RestsOn, b.Do = "", nil
+		b.Do = nil
 	}
 	if moment == atNews {
 		b.Drop, b.Show = "", ""
@@ -133,11 +208,19 @@ func (b Brief) String() string {
 		line("They say yes when:")
 	}
 	for _, d := range b.Bar {
-		there := map[string]string{"seen": "there", "claimed": "only claimed so far"}[d.There]
-		line("- %s%s [%s]", d.Must, quoted(d.Quote, d.By), firstOf(there, "not there yet"))
+		line("- %s", d)
 	}
-	if b.RestsOn != "" {
-		line("Everything rests on this, and nobody knows it yet: %s", b.RestsOn)
+	if len(b.Owed) > 0 {
+		line("Still owed to them from before:")
+	}
+	for _, d := range b.Owed[:min(owedShown, len(b.Owed))] { // the oldest: those are the ones forgotten
+		line("- %s", d)
+	}
+	if n := len(b.Owed) - owedShown; n > 0 {
+		line("- and %d more", n)
+	}
+	if b.First != "" {
+		line("Look at this before you make anything: %s", b.First)
 	}
 	for _, h := range b.Holds {
 		line("%s", h)
@@ -169,6 +252,11 @@ func (b Brief) String() string {
 	return s.String()
 }
 
+func (d Demand) String() string {
+	there := map[string]string{"seen": "there", "claimed": "only claimed so far"}[d.There]
+	return d.Must + quoted(d.Quote, d.By) + " [" + firstOf(there, "not there yet") + "]"
+}
+
 func (h Hold) String() string {
 	return "In force until " + firstOf(h.Until, "they lift it") + ": " + h.Rule + quoted(h.Quote, h.By)
 }
@@ -183,17 +271,17 @@ func quoted(q, by string) string {
 	return " — " + by + `"` + oneLine(q) + `"`
 }
 
-// breaks finds the limit that an action seems to go against. The outsider named the signs; whether it
-// really does, it is asked again before anything is refused.
-func (b Brief) breaks(action string) *Hold {
+// breaks finds the limit that an action seems to go against, and by which sign. The outsider named the
+// signs; whether it really does, it is asked again before anything is refused.
+func (b Brief) breaks(action string) (*Hold, string) {
 	action = strings.ToLower(strings.ReplaceAll(action, `\`, "/"))
 	for i, h := range b.Holds {
 		for _, l := range h.Looks {
 			l = strings.ToLower(strings.ReplaceAll(strings.Trim(strings.TrimSpace(l), "*`"), `\`, "/"))
-			if len([]rune(l)) >= 3 && strings.Contains(action, l) {
-				return &b.Holds[i]
+			if len(l) >= 3 && len([]rune(l)) >= 2 && h.Wide[l] < wideMax && strings.Contains(action, l) {
+				return &b.Holds[i], l
 			}
 		}
 	}
-	return nil
+	return nil, ""
 }

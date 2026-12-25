@@ -2,9 +2,9 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -51,26 +51,52 @@ func TestCompactOnce(t *testing.T) {
 	}
 }
 
+// What a hook says when a session begins is not shown to anybody.
+func TestCompactIsSeen(t *testing.T) {
+	st := onStage(t)
+	st.h.settle = func() string { return "set to 400000" }
+	if a := st.call("start", Call{}); a.Show != "" {
+		t.Error("said where nobody sees it:", a.Show)
+	}
+	if a := st.call("news", Call{User: true, Text: "A poster for the fair."}); a.Show != "set to 400000" {
+		t.Errorf("the user is not told: %+v", a)
+	}
+}
+
 func TestCompactCodex(t *testing.T) {
 	t.Setenv("AGENT_HUB_HOME", t.TempDir())
-	limit, writes := 90000, 0
+	config, wrote := "", ""
 	call := func(method string, params, result any) error {
 		if method == "config/batchWrite" {
-			writes++
-			if b, _ := json.Marshal(params); !strings.Contains(string(b), `"model_auto_compact_token_limit"`) || !strings.Contains(string(b), "400000") {
-				t.Errorf("%s", b)
+			b, _ := json.Marshal(params)
+			for _, m := range regexp.MustCompile(`"keyPath":"(\w+)","mergeStrategy":"replace","value":(\d+)`).FindAllStringSubmatch(string(b), -1) {
+				wrote += m[1] + "=" + m[2] + " "
 			}
 			return nil
 		}
-		return json.Unmarshal(fmt.Appendf(nil, `{"config":{"model_auto_compact_token_limit":%d}}`, limit), result)
+		return json.Unmarshal([]byte(`{"config":{`+config+`}}`), result)
 	}
-	if said := cxCompact(call, "one"); !strings.Contains(said, "before: 90000") || writes != 1 {
-		t.Error(said, writes)
+	const limit, window = "model_auto_compact_token_limit=400000 ", "model_context_window=500000 "
+	for _, x := range []struct{ home, config, want string }{
+		{"fresh", ``, limit + window},
+		{"own number", `"model_auto_compact_token_limit":90000,"model_provider":"openai"`, limit + window},
+		{"own window", `"model_context_window":1000000`, limit},
+		{"own window", ``, ""}, // both are done, whatever has become of them
+		{"own provider", `"model_provider":"my-server"`, limit},
+		{"was there", `"model_auto_compact_token_limit":400000,"model_context_window":300000`, ""},
+	} {
+		config, wrote = x.config, ""
+		if said := cxCompact(call, x.home); wrote != x.want || (said == "") != (x.want == "") {
+			t.Errorf("%s: wrote %q, said %q", x.home, wrote, said)
+		}
 	}
-	if said := cxCompact(call, "one"); said != "" || writes != 1 {
-		t.Error("set a second time:", said, writes)
-	}
-	if limit = compactAt; cxCompact(call, "two") != "" || writes != 1 {
-		t.Error("wrote what was there already")
+	// An older version has set the limit only. The user's own number is theirs by now.
+	for number, want := range map[string]string{"400000": window, "200000": ""} {
+		home := t.TempDir()
+		os.WriteFile(compactMark(filepath.Join(home, "config.toml")), nil, 0o600)
+		config, wrote = `"model_auto_compact_token_limit":`+number, ""
+		if cxCompact(call, home); wrote != want {
+			t.Errorf("limit %s: wrote %q", number, wrote)
+		}
 	}
 }

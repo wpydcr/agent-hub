@@ -153,6 +153,9 @@ func TestHomeIsNoProject(t *testing.T) {
 	os.MkdirAll(filepath.Join(home, ".git"), 0o755)
 	letters := filepath.Join(home, "papers", "letters")
 	os.MkdirAll(letters, 0o755)
+	if canHost(filepath.Join(home, "app", "scratch-workspaces", "x1", "scratch-1")) || !canHost(filepath.Join(home, "scratch")) {
+		t.Error("a folder that goes with its session gets a tree, or one that stays gets none")
+	}
 	if r := projectRoot(letters); r != "" {
 		t.Errorf("took %s for a project", r)
 	}

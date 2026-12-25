@@ -25,6 +25,8 @@ func TestSenders(t *testing.T) {
 	line(nil, "human", "<command-name>/goal</command-name><command-args>posters by Friday</command-args>", false)
 	line(cxObject{"kind": "peer", "from": "s9", "name": "Bakery", "body": "Send me the logo"}, "peer", "Another session wrote: <x>Send me the logo</x> Treat it as a request.", true)
 	line(nil, "", "Stop hook feedback", true)
+	line(cxObject{"kind": "auto-continuation"}, "auto_continuation", "Permission granted for this exact command only: \"print --all\"", true)
+	line(cxObject{"kind": "auto-continuation"}, "auto_continuation", "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\n<system-reminder>A call may have been cut off.</system-reminder>", true)
 	evs, _, err := readClaude(st.path, 0)
 	want := []string{
 		"peer|whoever launched this session|The fair is on Saturday. Make two posters.",
@@ -33,6 +35,7 @@ func TestSenders(t *testing.T) {
 		"report|the app|Ask whether the hall is free",
 		"user||/goal posters by Friday",
 		"peer|Bakery|Send me the logo",
+		`report|the app|Permission granted for this exact command only: "print --all"`,
 	}
 	for i, e := range evs {
 		if got := e.Kind + "|" + e.From + "|" + e.Text; i >= len(want) || got != want[i] {

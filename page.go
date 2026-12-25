@@ -31,7 +31,7 @@ const pageIdle = 3 * time.Minute // arbitrary; browsers let a page in the backgr
 func projectsFile() string { return filepath.Join(filepath.Dir(liveDir()), "projects.txt") }
 
 func projects() (roots []string) {
-	b, _ := os.ReadFile(projectsFile())
+	b, _ := slurp(projectsFile())
 	for _, r := range strings.Split(string(b), "\n") {
 		if r = strings.TrimSpace(r); r != "" && exists(treeDir(r)) {
 			roots = append(roots, r)
@@ -42,10 +42,11 @@ func projects() (roots []string) {
 
 func addProject(root string) {
 	locked(projectsFile()+".lock", func() error {
-		if slices.ContainsFunc(projects(), func(r string) bool { return samePath(r, root) }) {
-			return nil
+		b, err := slurp(projectsFile())
+		if err != nil || slices.ContainsFunc(projects(), func(r string) bool { return samePath(r, root) }) {
+			return err
 		}
-		return replaceFile(projectsFile(), []byte(strings.Join(append(projects(), root), "\n")+"\n"))
+		return replaceFile(projectsFile(), append(b, "\n"+root+"\n"...)) // also those on a disk that is not there now
 	})
 }
 
@@ -68,11 +69,12 @@ type pageData struct {
 	Nodes    []pageNode
 	Sessions []pageSession
 	Files    []string
-	Tally    string // the last hundred messages: 1 had to correct a session, 0 did not
+	Tally    string            // the last hundred messages: 1 had to correct a session, 0 did not
+	Heard    map[string]string // when a hook last ran in each host; empty: never
 }
 
 func look(root string) pageData {
-	d := pageData{Projects: projects(), Root: root}
+	d := pageData{Projects: projects(), Root: root, Heard: heard()}
 	if !slices.ContainsFunc(d.Projects, func(r string) bool { return samePath(r, root) }) {
 		d.Root = ""
 		if len(d.Projects) > 0 {
@@ -106,11 +108,37 @@ func look(root string) pageData {
 	return d
 }
 
+// heard: a host that runs no hook cannot say so, and nobody would notice. Hosts that are not on this
+// computer are left out.
+func heard() map[string]string {
+	m := map[string]string{}
+	for host, home := range map[string]string{"claude": claudeHome(), "codex": codexHome()} {
+		if !exists(home) {
+			continue
+		}
+		var last time.Time
+		files, _ := filepath.Glob(filepath.Join(liveDir(), host+"-*.json"))
+		for _, f := range files {
+			if st, err := os.Stat(f); err == nil && st.ModTime().After(last) {
+				last = st.ModTime()
+			}
+		}
+		if m[host] = ""; !last.IsZero() {
+			m[host] = ago(last)
+		}
+	}
+	return m
+}
+
+func claudeHome() string {
+	user, _ := os.UserHomeDir()
+	return firstOf(os.Getenv("CLAUDE_CONFIG_DIR"), filepath.Join(user, ".claude"))
+}
+
 // ownFiles are the files that tell sessions how to work and that the user may want to change: the rules
 // of the project and of this computer, what sessions noted down, and the words agent-hub keeps.
 func ownFiles(root string) (list []string) {
-	home, _ := os.UserHomeDir()
-	cc, cx := firstOf(os.Getenv("CLAUDE_CONFIG_DIR"), filepath.Join(home, ".claude")), codexHome()
+	cc, cx := claudeHome(), codexHome()
 	try := []string{filepath.Join(root, "AGENTS.md"), filepath.Join(root, "CLAUDE.md"), filepath.Join(cc, "CLAUDE.md"), filepath.Join(cx, "AGENTS.md"), wordsFile()}
 	notes, _ := filepath.Glob(filepath.Join(cc, "projects", ccFolder(root), "memory", "*.md"))
 	for _, p := range append(try, notes...) {

@@ -50,10 +50,10 @@ We looked for other causes in our own session logs. A thinking budget twenty tim
 
 | When | What happens |
 |---|---|
-| Something arrives | It is thought through in the background, which mostly takes 8 to 15 seconds. The session can read and look around meanwhile; its first change waits. |
+| Something arrives | It is thought through in the background, which mostly takes 10 to 20 seconds. The session can read and look around meanwhile; its first change waits. |
 | An action goes against a limit you set, such as "no translation before I have accepted the text" | It is refused, with your own words |
 | The session works down a long list alone | It has to look at the list once as a whole and send out what does not have to wait. Starting helpers takes no click from you. |
-| A helper starts | It gets your words as you typed them, not as somebody passed them on |
+| A helper starts | It gets your words as you typed them, not as somebody passed them on, and what you say while it is at work |
 | A helper has been silent for ten minutes | The session that waits for it is woken (Claude Code) |
 | It has been at it for ten minutes | The outsider looks again: is this still worth it, what could you have right now? |
 | It wants to ask you something | Only what nobody else can know gets through to you |
@@ -100,15 +100,17 @@ or on macOS and Linux:
 ~/.codex/plugins/cache/agent-hub/agent-hub/0.1.0/bin/agent-hub codex
 ```
 
-It writes seven hooks to `~/.codex/hooks.json` and **marks them as trusted for you**. Quit the desktop app fully and open it again.
+It writes seven hooks to `~/.codex/hooks.json` and **marks them as trusted for you**. Quit the desktop app fully and open it again. In the app, open your threads as **Codex**. Those opened as **ChatGPT** run with OpenAI and not on your computer, and no plugin's hooks run there.
 
 One program, nothing else to install, for Windows (x64), macOS (Apple Silicon) and Linux (x64). [Details, updating, removing](docs/install.md) · [Other systems](docs/build.md)
 
 **Before you install**, three things it does without asking:
 
-- It calls Claude or Codex in the background with your own account, about 3 cents a time with a large model. That came to about 7% on top of our own use.
+- It calls Claude or Codex in the background with your own account, 3 to 13 cents a time with a large model. Going by the records of two weeks of our own work, that is 2 to 6% on top, nearly all of it long sessions. The smaller the job, the larger the share: 10 to 35% when it is a matter of a few messages.
 - It lets sessions start helpers. What a helper then does still goes by your permission settings.
-- It sets, once in each tool, that sessions compact themselves at about 400,000 tokens. [Change it](docs/install.md#what-it-does-on-your-computer) as you like.
+- It sets, once in each tool, that sessions compact themselves at about 400,000 tokens. In Codex that takes a larger window than some models have by default, and there a request above 272,000 tokens uses up more of your plan. [Change it](docs/install.md#what-it-does-on-your-computer) as you like.
+
+Keys and passwords in what you typed, in files and in what commands print are blotted out before anything goes to that call or into a file. A password that is a plain word, with nothing beside it that says what it is, is not found.
 
 Say `agent-hub off` to a session and everything stops.
 
@@ -120,7 +122,8 @@ We tried it on moments from real sessions that it had not been built on. What sh
 - **When something arrives, it is good at what you want and bad at how to get there.** When we let it tell sessions what to do next, it set right only 1½ of the 6 that were going wrong (one of them halfway), and it led 2 of the 3 that were doing fine off their way. So it no longer does. It says what you want and what is missing; the way is the session's own. Whether that half makes your days better, we do not know yet. `agent-hub open` shows how many of your messages had to correct a session. If that number does not go down, throw agent-hub out.
 - It is a model too. It can misunderstand you, and then it leads the session astray. That is why you see its line.
 - What another program types into the input box counts as typed by you.
-- It cannot wake a Codex session that has stopped.
+- It goes by the record and does not look things up. A wrong figure in an answer gets past it, unless something in the record shows the right one.
+- It cannot wake a Codex session that has stopped. If a long line of work has to go on while you are away, have the session set a timer: each time it rings, the check at the stop begins afresh.
 - When your quota is used up, the session goes on without it. A line tells you so at its next change.
 
 ## When to skip it

@@ -4,7 +4,7 @@ For the people and agents who change this repository. No session gets to read th
 
 agent-hub is for everybody who uses Claude Code or Codex, whatever the work is: a report, a film, a move to another city, a program. It rests on one cause: a session goes by what is nearest to it, the last message, the last error, what it has just made, and not by what the user wants to end up with. So somebody else looks from the end back, at moments a session cannot get around. There are four parts:
 
-- **The record** (`record.go`, `codex_record.go`, `material.go`): who said what, what was done, what came of it. Copied by a program, never retold.
+- **The record** (`record.go`, `codex_record.go`, `material.go`, `veil.go`): who said what, what was done, what came of it. Copied by a program, never retold.
 - **The outsider** (`think.go`, `brief.go`, `prompts/`): one call to a model that has not followed the session. It says what the user wants, what of it is there and what they set. The way there is the session's own, until it has stopped.
 - **The gate** (`gate.go`): the next action, a question to the user, the stop. It does not think.
 - **The tree** (`tree.go`, `grow.go`, `page.go`): the parts of the result, where each stands, what was tried, notes between sessions.

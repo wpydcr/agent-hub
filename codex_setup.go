@@ -206,7 +206,7 @@ func installCodex(exe string) (string, error) {
 	if err != nil {
 		return "Hooks written, but trust is not confirmed. Check /hooks in Codex.", err
 	}
-	return "Codex now trusts the agent-hub hooks. " + cxCompact(call, home) + "If you use the desktop app, quit it fully and open it again.", nil
+	return "Codex now trusts the agent-hub hooks. " + cxCompact(call, home) + "If you use the desktop app, quit it fully and open it again. It is there in threads opened as “Codex”; those opened as “ChatGPT” run with OpenAI, not on this computer, and run no hooks.", nil
 }
 
 type cxCall = func(method string, params, result any) error
@@ -262,33 +262,51 @@ func cxServer(home string) (call cxCall, stop func(), err error) {
 	return call, stop, nil
 }
 
+// Codex cuts down the memory at the smaller of compactAt and nine tenths of the window, so the window has to
+// leave room for it. It never goes beyond what the model can take, as long as Codex knows the model.
+const cxWindow = 500000
+
 // cxCompact sets, once, the size at which sessions cut down their memory, and returns what to tell the
-// user. The window stays as it is: a larger one costs more with every request, that is for the user to decide.
+// user. A window that they or their own provider have set stays.
 func cxCompact(call cxCall, home string) string {
-	const key = "model_auto_compact_token_limit"
 	file := filepath.Join(home, "config.toml")
-	mark := compactMark(file)
-	if exists(mark) {
+	limit, window := compactMark(file), compactMark(file+" window")
+	if exists(limit) && exists(window) {
 		return ""
 	}
 	var now struct {
 		Config struct {
-			Limit int `json:"model_auto_compact_token_limit"`
+			Limit    int    `json:"model_auto_compact_token_limit"`
+			Window   int    `json:"model_context_window"`
+			Provider string `json:"model_provider"`
 		}
 	}
 	err := call("config/read", cxObject{}, &now)
-	if err == nil && now.Config.Limit != compactAt {
-		err = call("config/batchWrite", cxObject{"edits": []cxObject{{"keyPath": key, "mergeStrategy": "replace", "value": compactAt}}}, nil)
+	was, edits, said := now.Config, []cxObject{}, []string{}
+	set := func(key string, value, before int) {
+		edits = append(edits, cxObject{"keyPath": key, "mergeStrategy": "replace", "value": value})
+		said = append(said, fmt.Sprintf("%s = %d (before: %d)", key, value, before))
+	}
+	if !exists(limit) && was.Limit != compactAt {
+		set("model_auto_compact_token_limit", compactAt, was.Limit)
+		was.Limit = compactAt
+	}
+	if !exists(window) && was.Window == 0 && was.Limit == compactAt && (was.Provider == "" || was.Provider == "openai") {
+		set("model_context_window", cxWindow, 0)
+	}
+	if err == nil && len(edits) > 0 {
+		err = call("config/batchWrite", cxObject{"edits": edits}, nil)
 	}
 	if err != nil {
-		return fmt.Sprintf("%s could not be set in %s: %v. ", key, file, err)
+		return fmt.Sprintf("The size at which sessions cut down their memory could not be set in %s: %v. ", file, err)
 	}
 	os.MkdirAll(liveDir(), 0o755)
-	os.WriteFile(mark, nil, 0o644)
-	if now.Config.Limit == compactAt {
+	os.WriteFile(limit, nil, 0o644)
+	os.WriteFile(window, nil, 0o644)
+	if len(edits) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Sessions now cut down their memory at about %d tokens, earlier with a model whose window is smaller (%s in %s, before: %d; 0 is not set). Change it there if you want another number, agent-hub will not touch it again. ", compactAt, key, file, now.Config.Limit)
+	return fmt.Sprintf("Sessions now cut down their memory at about %d tokens. Set in %s, where 0 is not set: %s. With some models a request above 272000 tokens uses up more of the plan. Change the numbers there if you want others, agent-hub will not touch them again. ", compactAt, file, strings.Join(said, ", "))
 }
 
 // cxTrust uses the host's own config API: hashes are read, not computed, and no other command or project

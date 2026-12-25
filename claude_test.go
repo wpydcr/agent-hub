@@ -84,6 +84,9 @@ func TestClaudeKind(t *testing.T) {
 			t.Errorf("%s %v is a %s, want %s", x.tool, x.input, what, x.what)
 		}
 	}
+	if _, target := claudeKind(Call{Tool: "mcp__mail__send_message", Input: cxObject{"to": "rivera@hotel.example", "body": "Is there a lift?"}}); !strings.Contains(target, "rivera@hotel.example") {
+		t.Error("a limit about whom to write to cannot be noticed:", target)
+	}
 }
 
 // Costs a real call: AGENT_HUB_LIVE=1 go test -run TestClaudeLive

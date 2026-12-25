@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,18 +23,23 @@ import (
 type Event struct {
 	ID   string // the host's own id; dedup and matching results to calls rely on it
 	At   time.Time
-	Kind string // user answer reject stop peer report say edit run dispatch read plan tool compact
-	Text string // user, answer, reject, peer, report, say: exact words; edit, read: file path; run: command; dispatch: brief; plan: the open items; tool: tool name
+	Kind string // user answer reject stop peer report timer say edit run use dispatch read plan tool error compact
+	Text string // user, answer, reject, peer, report, timer, say, error: exact words; edit, read: file path; run: command; use: what the tool was given; dispatch: brief; plan: the open items; tool: tool name
 	Ask  string // answer only: the question and options the session wrote. Not the user's words
-	Note string // run and dispatch: the short label the session gave this step
+	Note string // run and dispatch: the short label the session gave this step; use: the tool
 	From string // peer, report: the session or helper that sent it
+	To   string // dispatch: the session it was sent to, when there was one already
 	OK   *bool  // nil when the host recorded no outcome
 	Out  string // the end of the raw result; read: its beginning
+
+	Barred bool // refused by the host's own check and not by the user; Out is all the host said
 }
 
 func (e Event) human() bool { return e.Kind == "user" || e.Kind == "answer" || e.Kind == "reject" }
 
-func (e Event) arrived() bool { return e.human() || e.Kind == "peer" || e.Kind == "report" }
+func (e Event) arrived() bool {
+	return e.human() || e.Kind == "peer" || e.Kind == "report" || e.Kind == "timer"
+}
 
 // task is the message a session was launched with, when it was not the user who opened it.
 func task(evs []Event) *Event {
@@ -43,8 +49,27 @@ func task(evs []Event) *Event {
 	return nil
 }
 
-// Events that do something: edit, run, dispatch. Reading and searching do not count.
-func (e Event) acts() bool { return e.Kind == "edit" || e.Kind == "run" || e.Kind == "dispatch" }
+// Events that do something: edit, run, use, dispatch. Reading and searching do not count.
+func (e Event) acts() bool {
+	return e.Kind == "edit" || e.Kind == "run" || e.Kind == "use" || e.Kind == "dispatch"
+}
+
+// fields is what a tool was given, on one line. The short ones come first: they say whom and what it is about.
+func fields(in map[string]any) string {
+	var p []string
+	for k, v := range in {
+		s, ok := v.(string)
+		if !ok {
+			b, _ := json.Marshal(v)
+			s = string(b)
+		}
+		if s = short(s, 200, 60); s != "" && s != "null" {
+			p = append(p, k+": "+s)
+		}
+	}
+	slices.SortFunc(p, func(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), cmp.Compare(a, b)) })
+	return strings.Join(p, "; ")
+}
 
 const (
 	outMax  = 400  // arbitrary: conclusions and errors tend to sit at the end of a result
@@ -146,7 +171,7 @@ func ccText(raw json.RawMessage) string {
 }
 
 var (
-	ccNoise   = regexp.MustCompile(`(?s)<system-reminder[^>]*>.*?</system-reminder[^>]*>\s*|<artifact-content-authored-by-others/>\s*`)
+	ccNoise   = regexp.MustCompile(`(?s)<system-reminder[^>]*>.*?</system-reminder[^>]*>\s*|<artifact-content-authored-by-others/>\s*|\[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT\]\s*`)
 	ccCommand = regexp.MustCompile(`(?s)<command-name>(.*?)</command-name>`)
 	ccArgs    = regexp.MustCompile(`(?s)<command-args>(.*?)</command-args>`)
 	ccTags    = regexp.MustCompile(`</?(?:system-reminder|side-sessions-event)[^>]*>`)
@@ -165,8 +190,8 @@ func ccClean(t string) string {
 	return strings.TrimSpace(t)
 }
 
-// Tools that hand work or words to another agent or session.
-var ccDispatch = regexp.MustCompile(`^(Agent|Task|SendMessage|mcp__.*__(start_session|hand_off_to_session|send_message))$`)
+// Tools that hand work or words to another agent or session. A mail program has a send_message too.
+var ccDispatch = regexp.MustCompile(`^(Agent|Task|SendMessage|mcp__\w*session\w*__(start_session|hand_off_to_session|send_message))$`)
 
 func ccCall(b ccBlock, at time.Time) Event {
 	str := func(k ...string) string {
@@ -182,11 +207,15 @@ func ccCall(b ccBlock, at time.Time) Event {
 	case b.Name == "Edit" || b.Name == "Write" || b.Name == "MultiEdit" || b.Name == "NotebookEdit":
 		e.Kind, e.Text = "edit", str("file_path", "notebook_path")
 	case b.Name == "Bash" || b.Name == "PowerShell":
-		e.Kind, e.Text, e.Note = "run", str("command"), str("description")
+		e.Kind, e.Text, e.Note = "run", unwrap(str("command")), str("description")
 	case b.Name == "Read":
 		e.Kind, e.Text = "read", str("file_path")
 	case ccDispatch.MatchString(b.Name):
 		e.Kind, e.Text, e.Note = "dispatch", str("prompt", "message", "content", "remaining_plan"), str("description", "title", "summary")
+	default:
+		if what, _ := claudeKind(Call{Tool: b.Name, Input: b.Input}); what == "change" {
+			e.Kind, e.Text, e.Note = "use", fields(b.Input), b.Name[strings.LastIndex(b.Name, "__")+1:]
+		}
 	}
 	return e
 }
@@ -222,9 +251,11 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 				if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
 					add("say", strings.TrimSpace(b.Text))
 				} else if b.Type == "tool_use" {
-					if open, ok := plan.update(b.Input); ok {
-						add("plan", open)
-						continue
+					if listTool.MatchString(b.Name) {
+						if open, ok := plan.update(b.Input); ok {
+							add("plan", open)
+							continue
+						}
 					}
 					calls[b.ID] = len(evs)
 					evs = append(evs, ccCall(b, l.Timestamp))
@@ -245,7 +276,9 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 				if i, ok := calls[b.ToolUseID]; ok && !ccBackground(l.ToolUseResult) {
 					ok := !b.IsError
 					evs[i].OK, evs[i].Out = &ok, tail(out, outMax)
-					if evs[i].Kind == "read" {
+					// a hook's refusal has the second kind too, but not the host's words
+					evs[i].Barred = l.ToolDenialKind == "automode-blocked" || l.ToolDenialKind == "permission-rule" && strings.HasPrefix(out, "Permission for this ")
+					if evs[i].Kind == "read" || evs[i].Barred {
 						evs[i].Out = head(out, readMax)
 					}
 				}
@@ -261,7 +294,7 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 			raw := ccText(l.Message.Content)
 			t := ccClean(raw)
 			switch {
-			case t == "" || l.IsMeta && l.Origin.Kind != "peer" && l.TurnOrigin != "scheduled":
+			case t == "" || l.IsMeta && l.Origin.Kind != "peer" && l.Origin.Kind != "auto-continuation" && l.TurnOrigin != "scheduled":
 			case l.RowSource == "harness" && strings.HasPrefix(t, "[Request interrupted"):
 				add("stop", "")
 			case l.Origin.Kind == "human", l.Origin.Kind == "" && l.TurnOrigin == "human":
@@ -269,6 +302,8 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 			case l.Origin.Kind == "peer":
 				m := l.Origin.mail(t)
 				add(m.Kind, m.Text).From = m.From
+			case l.Origin.Kind == "auto-continuation": // they have allowed what the host's own check had refused
+				add("report", t).From = "the app"
 			case l.Origin.Kind != "" || l.TurnOrigin == "":
 			case l.TurnOrigin == "sdk", from == 0 && !slices.ContainsFunc(evs, Event.arrived):
 				add("peer", t).From = "whoever launched this session"
@@ -279,6 +314,38 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 	})
 	return evs, next, err
 }
+
+// sameEnds cuts off what most results end with, a wrapper's or a host's standing remark: it says nothing
+// about any of them, and it hides what does.
+func sameEnds(evs []Event) {
+	last := func(s string) (before, line string) {
+		s = strings.TrimSpace(s)
+		i := strings.LastIndexByte(s, '\n') + 1
+		return s[:i], strings.TrimSpace(s[i:])
+	}
+	for range 3 {
+		count, n := map[string]int{}, 0
+		for _, e := range evs {
+			if e.Kind == "run" && strings.Contains(strings.TrimSpace(e.Out), "\n") {
+				_, l := last(e.Out)
+				count[l]++
+				n++
+			}
+		}
+		cut := false
+		for i := range evs {
+			if before, l := last(evs[i].Out); evs[i].Kind == "run" && n > 3 && count[l] > n/2 { // arbitrary
+				evs[i].Out, cut = strings.TrimSpace(before), true
+			}
+		}
+		if !cut {
+			return
+		}
+	}
+}
+
+// Only these change the list. Other tools have fields with the same names.
+var listTool = regexp.MustCompile(`(^|_)(TodoWrite|TaskCreate|TaskUpdate|update_plan)$`)
 
 // list is the session's own task list. Hosts write it whole ({items|todos|plan: [...]}) and may then
 // only move through it ({advance}, {done, start}), or piece by piece (TaskCreate, TaskUpdate).
@@ -368,7 +435,8 @@ func ccAnswers(l ccLine, add func(string, string) *Event) {
 			Question string
 			Options  []struct{ Label string }
 		}
-		Answers map[string]any
+		Answers     map[string]any
+		Annotations map[string]struct{ Notes string } // what they wrote beside the option they picked
 	}
 	if json.Unmarshal(l.ToolUseResult, &r) != nil {
 		return
@@ -379,7 +447,7 @@ func ccAnswers(l ccLine, add func(string, string) *Event) {
 			for _, o := range q.Options {
 				ask += "\x1f" + o.Label
 			}
-			add("answer", fmt.Sprint(a)).Ask = ask
+			add("answer", strings.TrimSpace(fmt.Sprint(a)+"\n"+r.Annotations[q.Question].Notes)).Ask = ask
 		}
 	}
 }
@@ -447,7 +515,13 @@ type reader func(path string, from int64) ([]Event, int64, error)
 
 // readWhole returns every event of a conversation, earlier records of it first.
 // parent holds the events of the session that launched it, if any.
-func readWhole(read reader, origin func(string, []Event) ([]string, string), path string) (evs, parent []Event, err error) {
+func readWhole(from reader, origin func(string, []Event) ([]string, string), path string) (evs, parent []Event, err error) {
+	read := func(path string, at int64) ([]Event, int64, error) {
+		evs, next, err := from(path, at)
+		hide(evs)
+		sameEnds(evs)
+		return evs, next, err
+	}
 	evs, _, err = read(path, 0)
 	if err != nil {
 		return nil, nil, err

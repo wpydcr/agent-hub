@@ -29,7 +29,10 @@ var claude = host{
 
 // The host wraps what does not come from the user in one of these. If one is missed, the message only
 // counts as the user's until the record says otherwise.
-var ccWrapped = regexp.MustCompile(`^\s*<(task-notification|agent-message|cross-session-message|teammate-message)\b`)
+var (
+	ccWrapped = regexp.MustCompile(`^\s*<(task-notification|agent-message|cross-session-message|teammate-message)\b`)
+	ccLetter  = regexp.MustCompile(`^\s*<(cross-session-message|teammate-message)\b`)
+)
 
 func claudeCall(raw []byte) (Call, error) {
 	var in struct {
@@ -56,7 +59,7 @@ func claudeCall(raw []byte) (Call, error) {
 		if strings.Contains(head(in.Prompt, 200), "<summary>Stop hook feedback</summary>") {
 			return c, nil // our own words, or another plugin's: nothing has arrived
 		}
-		c.Event, c.Text, c.User = "news", in.Prompt, !ccWrapped.MatchString(in.Prompt)
+		c.Event, c.Text, c.User, c.Order = "news", in.Prompt, !ccWrapped.MatchString(in.Prompt), ccLetter.MatchString(in.Prompt)
 	case "PreToolUse":
 		c.Event = "before"
 	case "PostToolBatch":
@@ -106,22 +109,25 @@ func claudeAnswer(c Call, a Answer) (stdout []byte, stderr string, exit int) {
 	return stdout, "", 0
 }
 
-var ccReads = []string{"Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch", "ToolSearch", "Skill", "TodoWrite", "ListAgents", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskOutput", "TaskStop", "Monitor", "SendMessage", "ExitPlanMode", "EnterPlanMode"}
+var ccReads = []string{"Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch", "ToolSearch", "Skill", "TodoWrite", "ListAgents", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskOutput", "TaskStop", "Monitor", "ExitPlanMode", "EnterPlanMode", "MarkChapter", "ReadNotifications", "SearchPlugins", "SearchSkills", "SuggestSkills"}
 
 // An MCP tool that says it reads. Anything else waits for the brief like a change does, which costs a
 // few seconds and never blocks for good.
-var mcpReads = regexp.MustCompile(`(?i)(^|_)(read|get|list|search|find|query|show|screenshot|status|update_plan|wrap_up|mark)`)
+var mcpReads = regexp.MustCompile(`(?i)(^|[_.])(read|get|fetch|list|search|find|query|show|screenshot|status|wait|update_plan|update_running_summary|wrap_up|mark)`)
 
 func claudeKind(c Call) (what, target string) {
 	str := func(k string) string { s, _ := c.Input[k].(string); return s }
 	switch {
 	case c.Tool == "Bash" || c.Tool == "PowerShell":
-		if readOnly(str("command")) {
-			return "read", str("command")
+		if cmd := unwrap(str("command")); readOnly(cmd) {
+			return "read", cmd
+		} else if says := str("description"); says != "" { // names the thing in plain words, where the command has the name of some script
+			return "change", cmd + "\n# " + says
+		} else {
+			return "change", cmd
 		}
-		return "change", str("command")
-	case c.Tool == "Agent" || c.Tool == "Task" || strings.HasSuffix(c.Tool, "__start_session"):
-		return "send", str("prompt")
+	case c.Tool == "Agent" || c.Tool == "Task" || strings.HasSuffix(c.Tool, "__start_session") || strings.HasSuffix(c.Tool, "__hand_off_to_session"):
+		return "send", firstOf(str("prompt"), str("remaining_plan"))
 	case c.Tool == "AskUserQuestion":
 		var q struct {
 			Questions []struct {
@@ -142,7 +148,7 @@ func claudeKind(c Call) (what, target string) {
 	case slices.Contains(ccReads, c.Tool), strings.HasPrefix(c.Tool, "mcp__") && mcpReads.MatchString(c.Tool[strings.LastIndex(c.Tool, "__")+2:]):
 		return "read", c.Tool
 	}
-	return "change", firstOf(str("file_path"), str("notebook_path"), c.Tool)
+	return "change", firstOf(str("file_path"), str("notebook_path"), str("message"), fields(c.Input), c.Tool)
 }
 
 // askClaude calls the outsider with the user's own login. No tools, no plugins, no settings, nothing

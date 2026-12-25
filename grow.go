@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 //go:embed prompts/grow.md
@@ -34,7 +35,7 @@ func grow(ctx context.Context, h host, s State, evs, parent []Event) (touched []
 	if len(t) == 0 {
 		input += "\n\n# What the project had before there was a map\n" + firstOf(atHand(s.Root), "(nothing)")
 	}
-	reply, err := h.ask(ctx, s.Exe, s.Model, "low", input)
+	reply, err := h.ask(ctx, s.Exe, s.Model, "low", veil(input))
 	if err != nil {
 		return nil, err
 	}
@@ -193,25 +194,35 @@ func lastObject(s string, v any) error {
 	return json.Unmarshal([]byte(s[i:j+1]), v)
 }
 
-// said reports whether the user really wrote these words. Spaces and line breaks do not count.
+// said reports whether the user really wrote these words. Spaces and punctuation do not count: a model that
+// copies a sentence likes to put its own kind of comma into it.
 func said(quote string, evs []Event) bool {
 	q := squeeze(quote)
 	return q != "" && slices.ContainsFunc(evs, func(e Event) bool { return e.human() && strings.Contains(squeeze(e.Text), q) })
 }
 
-func squeeze(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), "")) }
+func squeeze(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, s)
+}
 
 // What the user said that holds for any work of theirs. Copied, never reworded; they can edit the file.
 func wordsFile() string { return filepath.Join(filepath.Dir(liveDir()), "words.md") }
 
-func keptWords() (list []string) {
-	b, _ := os.ReadFile(wordsFile())
+func keptWords() []string { list, _ := loadWords(); return list }
+
+func loadWords() (list []string, err error) {
+	b, err := slurp(wordsFile())
 	for _, l := range strings.Split(string(b), "\n") {
 		if l = strings.TrimSpace(l); strings.HasPrefix(l, "- ") {
 			list = append(list, l)
 		}
 	}
-	return list
+	return list, err
 }
 
 func keepWords(quotes []string, evs []Event) error {
@@ -220,7 +231,10 @@ func keepWords(quotes []string, evs []Event) error {
 		return nil
 	}
 	return locked(wordsFile()+".lock", func() error {
-		list := keptWords()
+		list, err := loadWords()
+		if err != nil {
+			return err
+		}
 		for _, q := range quotes {
 			if !strings.Contains(squeeze(strings.Join(list, " ")), squeeze(q)) {
 				list = append(list, "- "+time.Now().Format("2006-01-02")+" "+oneLine(q))

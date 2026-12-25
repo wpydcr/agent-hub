@@ -53,7 +53,7 @@ function top() { const r = kids(''); return r.length === 1 && kids(r[0].ID).leng
 
 function draw() {
   const y = scrollY, box = document.querySelector('.tree'), x = box ? box.scrollLeft : 0
-  if (!D.Root) return app.replaceChildren($('p', { class: 'say' }, 'Nothing here yet. Work with Claude Code or Codex as you always do: once a session has brought something about, its project shows up here by itself.'))
+  if (!D.Root) return app.replaceChildren($('p', { class: 'say' }, 'Nothing here yet. Work with Claude Code or Codex as you always do: once a session has brought something about, its project shows up here by itself.'), $('p', { class: 'say' }, heard()))
   const [head, tabs] = top(), name = r => r.split(/[\\/]/).filter(Boolean).pop()
   if (!tabs.some(n => n.ID === tab)) tab = tabs.length ? tabs[0].ID : ''
   app.replaceChildren($('header', {},
@@ -72,8 +72,11 @@ function draw() {
   app.append($('div', { class: 'stage' }, $('div', { class: 'tree' }, at0 && branch(at0, 0)), open && D.Nodes.some(n => n.ID === open) && panel(D.Nodes.find(n => n.ID === open))))
   const last = D.Tally.slice(-50), before = D.Tally.slice(0, -50), ones = s => [...s].filter(c => c === '1').length
   if (last.length >= 20) app.append($('p', { class: 'why' }, `Of your last ${last.length} messages, ${ones(last)} had to correct a session` + (before.length >= 20 ? `; of the ${before.length} before, ${ones(before)}.` : '.')))
+  app.append($('p', { class: 'why' }, heard()))
   document.querySelector('.tree').scrollLeft = x; scrollTo(0, y)
 }
+const heard = () => Object.entries({ claude: ['Claude Code', 'Open a new session: those that were open before the install go on without it.', ''], codex: ['Codex', 'Quit the app fully and open it again.', ' Threads opened as “ChatGPT” instead of “Codex” run with OpenAI, not on this computer, and are never heard.'] })
+  .filter(([h]) => h in D.Heard).map(([h, [name, how, but]]) => name + (D.Heard[h] ? ': last heard ' + D.Heard[h] + '.' : ' has never been heard. ' + how) + but).join(' ')
 function branch(n, deep) {
   const k = kids(n.ID), shut = folded[n.ID] ?? (deep >= 3 || k.length > 0 && deep > 0 && all(n).every(m => ['works', 'dropped'].includes(m.State))), w = who(n.ID), notes = (n.Log || []).filter(e => e.Kind === 'note').length
   return $('div', { class: 'branch' },

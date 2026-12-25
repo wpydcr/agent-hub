@@ -48,6 +48,14 @@ func TestNamedFiles(t *testing.T) {
 			t.Errorf("%q: the file is not there", said)
 		}
 	}
+	var many []Event
+	for _, n := range strings.Split("abcdefgh", "") {
+		os.WriteFile(filepath.Join(dir, n+".md"), []byte("Table "+n+strings.Repeat(" by the window", readMax)), 0o644)
+		many = append(many, Event{Kind: "user", Text: "And " + n + ".md"})
+	}
+	if s := (Material{Events: many, Dir: dir}).text(atNews); !strings.Contains(s, "Table h") || strings.Contains(s, "Table a") || strings.Index(s, "Table g") > strings.Index(s, "Table h") {
+		t.Error("what they named last is not there, or everything is")
+	}
 	read := []Event{{Kind: "user", Text: "Plan the menu for guests.txt"}, {Kind: "read", Text: filepath.Join(dir, "guests.txt"), Out: "Aunt Mary is not coming"}}
 	if s := (Material{Events: read}).text(atNews); !strings.Contains(s, "not coming") {
 		t.Error("what the session read is not there")

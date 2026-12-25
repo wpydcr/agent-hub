@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -104,6 +106,94 @@ func TestCodexParents(t *testing.T) {
 		}
 		if _, got := originCodex(child, evs); got != c.want {
 			t.Fatalf("parent %q, want %q", got, c.want)
+		}
+	}
+}
+
+func cxTyped(text string) string {
+	b, _ := json.Marshal(text)
+	return `{"type":"response_item","payload":{"type":"message","role":"user","id":` + string(b) + `,"content":[{"type":"input_text","text":` + string(b) + `}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}]}}}`
+}
+
+// cxPack makes a zstd file of short blocks. They are not packed, but their heads break up every row.
+func cxPack(b []byte) []byte {
+	out := []byte{0x28, 0xb5, 0x2f, 0xfd, 0, 0x58}
+	for part := range slices.Chunk(b, 31) {
+		out = append(append(out, byte(len(part)<<3), 0, 0), part...)
+	}
+	return append(out, 1, 0, 0)
+}
+
+// When the user goes back in a session, or forks it, Codex goes on in a new file and leaves what no longer
+// counts at the end of the old one. Read together, the files are what one file would have been.
+func TestCodexSplit(t *testing.T) {
+	said := func(evs []Event) (s []string) {
+		for _, e := range evs {
+			if e.Kind == "user" {
+				s = append(s, e.Text)
+			}
+		}
+		return s
+	}
+	call := `{"type":"response_item","payload":{"type":"function_call","name":%q,"call_id":%q,"arguments":%q}}`
+	for _, c := range []struct {
+		dir               string
+		names, said, back []string
+		slip              int    // how far the cut is inside a row
+		first             string // what the first file goes on from
+	}{
+		{"sessions/2031/04/05", []string{"main-id", "main-id_n9", "main-id_n5"}, []string{"Plan the school trip to the lighthouse", "Forty children, so two coaches", "Home by five"}, []string{"Go by train", "Leave out lunch"}, 0, `null`},
+		{"archived_sessions", []string{"old-id", "main-id", "main-id_n5"}, []string{"Subtitle the film in Dutch", "Two lines at most", "The songs stay in Breton"}, []string{"Dub it", "Three lines are fine"}, 9, `{"thread_id":"n5","end_byte_offset":9999}`},
+	} {
+		home := t.TempDir()
+		child := filepath.Join(home, "sessions/2031/04/06/rollout-2031-04-06T06-00-00-child-id.jsonl")
+		os.MkdirAll(filepath.Join(home, c.dir), 0o700)
+		os.MkdirAll(filepath.Dir(child), 0o700)
+		os.WriteFile(child, []byte(`{"type":"response_item","payload":{"type":"function_call_output","id":"m1","name":"create_thread","output":"<codex_delegation><source_thread_id>main-id</source_thread_id><input>find a hall</input></codex_delegation>"}}`+"\n"), 0o600)
+		keep := [][]string{
+			{cxTyped(c.said[0]), fmt.Sprintf(call, "update_plan", "p1", `{"plan":[{"step":"ask","status":"in_progress"},{"step":"book","status":"pending"}]}`), fmt.Sprintf(call, "exec_command", "c1", `{"cmd":"count"}`)},
+			{`{"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"40"}}`, cxTyped(c.said[0]), cxTyped(c.said[1])},
+			{fmt.Sprintf(call, "update_plan", "p2", `{"advance":true}`), cxTyped(c.said[2])},
+		}
+		var files []string
+		base := c.first
+		for i, name := range c.names {
+			text := `{"type":"session_meta","payload":{"id":"main-id","history_base":` + base + "}}\n" + strings.Join(keep[i], "\n") + "\n"
+			base = fmt.Sprintf(`{"thread_id":%q,"end_byte_offset":%d}`, name[strings.Index(name, "_")+1:], len(text)+c.slip)
+			if i < len(c.back) {
+				text += cxTyped(c.back[i]) + "\n"
+			}
+			files = append(files, filepath.Join(home, c.dir, fmt.Sprintf("rollout-2031-04-05T0%d-00-00-%s.jsonl", 6+i, name)))
+			os.WriteFile(files[i], []byte(text), 0o600)
+		}
+
+		one := cxRead(t, cxSample(t, slices.Concat(keep...)...))
+		evs, next, err := readCodex(files[2], 0)
+		if err != nil || len(one) != 6 || !slices.Equal(said(evs), c.said) || !reflect.DeepEqual(evs, one) {
+			t.Errorf("%v\n%+v\nwant %+v", err, evs, one)
+		}
+		if st, _ := os.Stat(files[2]); next != st.Size() {
+			t.Error("the place to go on from is in another file:", next)
+		}
+		if evs, _, _ := readCodex(files[2], next-int64(len(cxTyped(c.said[2]))+1)); !slices.Equal(said(evs), c.said[2:]) {
+			t.Error("what is new in this file:", said(evs))
+		}
+		if _, up, err := readWhole(readCodex, originCodex, child); err != nil || !slices.Equal(said(up), c.said) {
+			t.Error("a session it sent out sees", said(up), err)
+		}
+		for i, f := range files { // a week later
+			b, _ := os.ReadFile(f)
+			os.Remove(f)
+			files[i] += ".zst"
+			os.WriteFile(files[i], cxPack(b), 0o600)
+			os.WriteFile(files[i]+".tmp", nil, 0o600)
+		}
+		if _, up, err := readWhole(readCodex, originCodex, child); err != nil || !slices.Equal(said(up), c.said) {
+			t.Error("in packed files:", said(up), err)
+		}
+		os.Remove(files[1])
+		if evs, _, err := readCodex(files[2], 0); err != nil || !slices.Equal(said(evs), c.said[2:]) {
+			t.Error("with a file missing:", said(evs), err)
 		}
 	}
 }
@@ -285,14 +375,32 @@ func TestCodexKind(t *testing.T) {
 		{"spawn_agent", cxObject{"message": "count the cellar"}, "send", "count the cellar"},
 		{"mcp__threads__create_thread", cxObject{"prompt": "count the cellar"}, "send", "count the cellar"},
 		{"request_user_input", cxObject{"questions": []any{}}, "question", ""},
+		{"request_user_input_async", cxObject{"questions": []any{cxObject{"title": "Red or white?"}}}, "question", "Red or white?"},
 		{"update_goal", cxObject{"status": "blocked"}, "question", "blocked"},
 		{"update_goal", cxObject{"status": "complete"}, "change", ""},
 		{"update_plan", nil, "read", ""},
 		{"mcp__shop__list_orders", nil, "read", ""},
-		{"mcp__shop__place_order", nil, "change", ""},
+		{"mcp__shop__place_order", cxObject{"item": "flour", "to": "mill@grain.example"}, "change", "to: mill@grain.example"},
 	} {
 		if what, target := codexKind(Call{Tool: x.tool, Input: x.input}); what != x.what || !strings.Contains(target, x.target) {
 			t.Errorf("%s %v is a %s of %q, want %s of %q", x.tool, x.input, what, target, x.what, x.target)
 		}
+	}
+}
+
+// Tools of another server: what they were given, what came back and whether it worked. One that only reads
+// is no action, and what goes to another thread is a letter.
+func TestCodexTools(t *testing.T) {
+	item := func(id, tool, args, status, result string) string {
+		return `{"timestamp":"2026-05-02T09:00:00Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"McpToolCall","id":"` + id + `","server":"x","tool":"` + tool + `","arguments":` + args + `,"status":"` + status + `","result":{"content":[{"type":"text","text":"` + result + `"}]}}}}`
+	}
+	a := cxRead(t, cxSample(t,
+		item("1", "js", `{"title":"Fill in the order form","code":"await page.fill('#sacks', '40')"}`, "completed", "40 sacks"),
+		item("2", "github.fetch_file", `{"path":"README.md"}`, "completed", "text"),
+		item("3", "place_order", `{"item":"flour"}`, "failed", "the shop is closed"),
+		item("4", "send_message_to_thread", `{"threadId":"t9","prompt":"Order the flour"}`, "completed", "ok"),
+		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"x","last_agent_message":null,"error":{"message":"Selected model is at capacity.","codex_error_info":"server_overloaded"}}}`))
+	if len(a) != 5 || a[0].Kind != "use" || !strings.Contains(a[0].title(), "Fill in the order form") || a[0].Out != "40 sacks" || a[1].acts() || !a[2].acts() || a[2].OK == nil || *a[2].OK || a[2].Out != "the shop is closed" || a[3].Kind != "dispatch" || a[3].To != "t9" || a[4].Kind != "error" || a[4].Text != "Selected model is at capacity." {
+		t.Fatalf("%+v", a)
 	}
 }

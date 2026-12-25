@@ -9,12 +9,13 @@ import (
 type Call struct {
 	Event   string // start news before after stop interrupt; helper: one begins; batch: the model gets the results of all it had decided on
 	Session string
-	Agent   string // set when a helper makes the call; gates leave helpers alone
+	Agent   string // set when a helper makes the call
 	Dir     string
 	Record  string // raw session record
 	Model   string
 	Text    string // news: what arrived; stop: the last reply
 	User    bool   // news: the user typed it, not a helper, a timer or another session
+	Order   bool   // news: another session wrote, not a helper
 	Tool    string // before, after
 	Input   map[string]any
 	Running []Job // stop: helpers and commands still going

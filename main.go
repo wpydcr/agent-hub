@@ -58,7 +58,7 @@ func run(dir, cmd string, a []string) error {
 		}
 	case cmd == "note" && need(2):
 		root, by := projectRoot(dir), author()
-		text := strings.Join(a[1:], " ")
+		text := veil(strings.Join(a[1:], " "))
 		ids, err := editTree(root, by, []Op{{Do: "note", ID: a[0], Text: text}})
 		if err == nil && len(ids) == 0 {
 			err = fmt.Errorf("there is no part %s", a[0])
@@ -105,7 +105,7 @@ func run(dir, cmd string, a []string) error {
 		if need(3) {
 			n, _ = strconv.Atoi(a[2])
 		}
-		return printMaterial(a[0], a[1], n)
+		return printMaterial(dir, a[0], a[1], n)
 	default:
 		fmt.Println(usage)
 	}
@@ -165,12 +165,16 @@ func note(line string) {
 	}
 }
 
-func printMaterial(path, when string, lines int) error {
-	read := reader(readClaude)
+func printMaterial(dir, path, when string, lines int) error {
+	h := claude
+	if strings.HasPrefix(filepath.Base(path), "rollout-") {
+		h = codex
+	}
+	read := h.read
 	if lines > 0 { // cut the record at that line; its lineage is still looked up at the original place
 		read = func(p string, from int64) ([]Event, int64, error) {
 			if p != path {
-				return readClaude(p, from)
+				return h.read(p, from)
 			}
 			var cut int64
 			n := 0
@@ -180,25 +184,26 @@ func printMaterial(path, when string, lines int) error {
 				}
 				n++
 			})
-			evs, _, err := readClaude(p, from)
+			head, err := os.ReadFile(p)
 			if err != nil {
 				return nil, 0, err
 			}
-			head, _ := os.ReadFile(p)
-			tmp, err := os.CreateTemp("", "agent-hub-*.jsonl")
+			dir, err := os.MkdirTemp("", "agent-hub-")
 			if err != nil {
-				return evs, 0, err
+				return nil, 0, err
 			}
-			defer os.Remove(tmp.Name())
-			tmp.Write(head[:cut])
-			tmp.Close()
-			return readClaude(tmp.Name(), 0)
+			defer os.RemoveAll(dir)
+			p = filepath.Join(dir, filepath.Base(p))
+			if err := os.WriteFile(p, head[:cut], 0o600); err != nil {
+				return nil, 0, err
+			}
+			return h.read(p, 0)
 		}
 	}
-	evs, parent, err := readWhole(read, originClaude, path)
+	evs, parent, err := readWhole(read, h.origin, path)
 	if err != nil {
 		return err
 	}
-	fmt.Print(Material{Events: evs, Parent: parent}.text(when))
+	fmt.Print(veil(Material{Events: evs, Parent: parent, Dir: dir, Silent: h.silent}.text(when)))
 	return nil
 }

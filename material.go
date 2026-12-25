@@ -35,20 +35,33 @@ type Material struct {
 	Parent []Event  // the session that launched this one
 	Kept   []string // the user's words from other work that still count
 	Brief  string   // the brief in force; left empty when the user spoke, their words get a fresh look
+	Stands []string // what was missing by it and the limits in it, numbered
 	Tree   string
+	Below  []string // how the sessions it launched are doing
 	Wrote  []Event  // what the user wrote on that tree with their own hands
 	Open   []string // commands still going when the session stopped
 	Dir    string   // where files the user named by their name alone are; empty: do not look on the disk
+	Silent bool     // the host tells the session that launched this one nothing
+	Woken  int      // how often it was sent back since it last got something to do
 }
 
 var (
 	spaces = regexp.MustCompile(`\s*\n\s*`)
 	pasted = regexp.MustCompile(`(?s)<pasted_content[^>]*>(.*?)</pasted_content[^>]*>`)
-	cdPart = regexp.MustCompile(`^[(\s]*(cd\s+("[^"]*"|'[^']*'|\S+)\s*(&&|;)\s*)+`)
+	setsUp = regexp.MustCompile(`(?i)^[(\s]*(?:(?:(?:cd|pushd|set-location|export|set)\s[^;\n]*?|\$(?:erroractionpreference|progresspreference|outputencoding|env:\w+)\s*=[^;\n]*?|\[[\w.]+\]::\w+\s*=[^;\n]*?)\s*(?:&&|;|\n)\s*)+`)
 )
 
-// A step is named by the label the session gave it, or by the command without its leading cd.
-func (e Event) title() string { return firstOf(e.Note, cdPart.ReplaceAllString(e.Text, "")) }
+// A step is named by the label the session gave it, or by the command without what only gets things ready.
+func (e Event) title() string {
+	if e.Kind == "use" {
+		return strings.TrimPrefix(e.Note, "_") + " " + e.Text
+	}
+	t := firstOf(e.Note, setsUp.ReplaceAllString(e.Text, ""), e.Text)
+	if e.Kind == "dispatch" && e.OK != nil && !*e.OK {
+		return "nobody started on: " + t
+	}
+	return t
+}
 
 // One line; when too long, keep the head and the end.
 func short(s string, head, end int) string {
@@ -84,6 +97,8 @@ func (e Event) mark() string {
 	switch {
 	case e.OK == nil:
 		return ""
+	case e.Barred:
+		return "refused by the host's own check: "
 	case *e.OK:
 		return "ok: "
 	}
@@ -100,19 +115,38 @@ func plural(n int, one string) string {
 	return fmt.Sprintf("%d %ss", n, one)
 }
 
+// most counts names and lists those that come up most.
+func most(names []string) string {
+	count, order := map[string]int{}, []string{}
+	for _, n := range names {
+		if count[n]++; count[n] == 1 {
+			order = append(order, n)
+		}
+	}
+	slices.SortStableFunc(order, func(a, b string) int { return count[b] - count[a] })
+	var l []string
+	for _, n := range order[:min(6, len(order))] {
+		l = append(l, fmt.Sprintf("%s ×%d", n, count[n]))
+	}
+	s := strings.Join(l, ", ")
+	if len(order) > 6 {
+		s += fmt.Sprintf(" and %d more", len(order)-6)
+	}
+	return s
+}
+
 // What happened in one stretch, counted.
 func counted(evs []Event) string {
-	files, order := map[string]int{}, []string{}
-	var runs, bad, peers, reports int
-	var sent []string
+	var runs, bad, peers, reports, rang int
+	var files, used, sent, broke []string
 	for _, e := range evs {
 		switch e.Kind {
 		case "edit":
-			f := filepath.Base(strings.ReplaceAll(e.Text, `\`, "/"))
-			if files[f] == 0 {
-				order = append(order, f)
-			}
-			files[f]++
+			files = append(files, filepath.Base(strings.ReplaceAll(e.Text, `\`, "/")))
+		case "use":
+			used = append(used, strings.TrimPrefix(e.Note, "_"))
+		case "error":
+			broke = append(broke, "a turn ended with an error: "+short(e.Text, 120, 0))
 		case "run":
 			runs++
 			if e.OK != nil && !*e.OK {
@@ -124,20 +158,13 @@ func counted(evs []Event) string {
 			peers++
 		case "report":
 			reports++
+		case "timer":
+			rang++
 		}
 	}
 	var p []string
-	if len(order) > 0 {
-		slices.SortStableFunc(order, func(a, b string) int { return files[b] - files[a] })
-		var f []string
-		for _, n := range order[:min(6, len(order))] {
-			f = append(f, fmt.Sprintf("%s ×%d", n, files[n]))
-		}
-		s := "edited " + strings.Join(f, ", ")
-		if len(order) > 6 {
-			s += fmt.Sprintf(" and %d more", len(order)-6)
-		}
-		p = append(p, s)
+	if len(files) > 0 {
+		p = append(p, "edited "+most(files))
 	}
 	if runs > 0 {
 		s := plural(runs, "command")
@@ -145,6 +172,9 @@ func counted(evs []Event) string {
 			s += fmt.Sprintf(" (%d failed)", bad)
 		}
 		p = append(p, s)
+	}
+	if len(used) > 0 {
+		p = append(p, "used "+most(used))
 	}
 	if len(sent) > 0 {
 		s := plural(len(sent), "dispatch") + " (" + strings.Join(sent[:min(4, len(sent))], "; ")
@@ -159,6 +189,10 @@ func counted(evs []Event) string {
 	if reports > 0 {
 		p = append(p, plural(reports, "report")+" from helpers")
 	}
+	if rang > 0 {
+		p = append(p, "a timer woke it "+plural(rang, "time"))
+	}
+	p = append(p, broke[max(0, len(broke)-1):]...)
 	if len(p) == 0 {
 		return "no action"
 	}
@@ -327,30 +361,40 @@ var namedFile = regexp.MustCompile(`(?i)(?:[a-z]:[\\/])?[^\s"'<>|*?:，。；：
 func handed(evs []Event, dir string) (lines []string) {
 	seen := map[string]bool{}
 	same := func(p string) string { return strings.ToLower(strings.ReplaceAll(p, `\`, "/")) }
-	for _, e := range evs {
-		if !e.human() {
-			continue
-		}
-		for _, p := range namedFile.FindAllString(e.Text, -1) {
+	left := 4 * readMax // arbitrary; what they named last counts most
+	for i := len(evs) - 1; i >= 0; i-- {
+		var here []string
+		for _, at := range namedFile.FindAllStringIndex(evs[i].Text, -1) {
+			p := evs[i].Text[at[0]:at[1]]
 			// "seefacts.txt" without a space in between happens in scripts that do not use any
 			p = firstOf(strings.TrimLeftFunc(p, func(r rune) bool { return r > 0x2e80 }), p)
-			if seen[same(p)] || len(lines) == 4 { // arbitrary
+			if !evs[i].human() || seen[same(p)] || left <= 0 {
 				continue
 			}
 			seen[same(p)] = true
-			text := beginning(dir, p, readMax)
-			if i := slices.IndexFunc(evs, func(x Event) bool {
+			t := beginning(dir, p, readMax)
+			if j := slices.IndexFunc(evs, func(x Event) bool {
 				return x.Kind == "read" && x.Out != "" && strings.HasSuffix("/"+same(x.Text), "/"+strings.TrimLeft(same(p), "/"))
-			}); text == "" && i >= 0 {
-				text = evs[i].Out
+			}); t == "" && j >= 0 {
+				t = evs[j].Out
 			}
-			if text != "" {
-				lines = append(lines, "## "+p+"\n"+text)
+			if t == "" {
+				continue
 			}
+			before, after := clause.Split(evs[i].Text[:at[0]], -1), clause.Split(evs[i].Text[at[1]:], 2)
+			// arbitrary: so short a file is there for the key in it
+			if len([]rune(t)) < 200 && keyWord.MatchString(before[len(before)-1]+" "+after[0]) && veil(t) == t {
+				t = "(not shown to you: it may hold a key or a password)"
+			}
+			left -= len([]rune(t))
+			here = append(here, "## "+p+"\n"+t)
 		}
+		lines = append(here, lines...)
 	}
 	return lines
 }
+
+var clause = regexp.MustCompile(`[\n，。；！？]|[,;.!?]\s`)
 
 // made is the result itself, not what the session says about it: the files it wrote since they last
 // spoke, the latest first, as they are on the disk.
@@ -391,7 +435,7 @@ func beginning(dir, p string, limit int) string {
 // Tried on real moments, the outsider was right about what the user wants and often wrong about how to
 // get there: it turned three of five sessions that were doing fine off their way. So it says how to go on
 // only when a session has stopped.
-const itsOwnWay = "It knows the way better than you do: leave out rests_on, drop, show and do."
+const itsOwnWay = "It knows the way better than you do: leave out drop, show and do."
 
 func mail(evs []Event, kind string, keep, front, end int) (lines []string) {
 	for _, e := range evs {
@@ -427,20 +471,25 @@ func (m Material) text(moment string) string {
 	}
 	sec("What they wrote on the project's map", wrote...)
 	sec("What they said in other work and never took back", m.Kept...)
-	n := len(m.Events)
-	letters, given := m.Events, task(m.Events)
+	letters, given, newest := m.Events, task(m.Events), -1
+	for i, e := range m.Events {
+		if e.arrived() {
+			newest = i
+		}
+	}
 	if given != nil {
 		sec("The piece of work this session was launched with (not the user's words; where they differ, the user's words win)", short(given.Text, 5000, 1000))
 		letters = letters[slices.IndexFunc(letters, Event.arrived)+1:]
 	}
-	fresh := moment == atNews && n > 0 && m.Events[n-1].Kind == "peer" && len(letters) > 0
-	if fresh {
-		letters = letters[:len(letters)-1]
+	fresh := len(letters) // the letters from here on are what the session has just got: it has done nothing since
+	for moment == atNews && fresh > 0 && !letters[fresh-1].acts() && !letters[fresh-1].human() {
+		fresh--
 	}
-	sec("What other sessions sent (not the user's words; where they differ, the user's words win)", mail(letters, "peer", 5, 900, 100)...)
+	sec("What other sessions sent (not the user's words; where they differ, the user's words win)", mail(letters[:fresh], "peer", 5, 900, 100)...)
 	if m.Tree != "" {
 		sec("The project: its parts and where each stands", m.Tree)
 	}
+	sec("The sessions it launched, as the program sees them right now (what is not there yet is by what somebody like you found when they last looked at that session)", m.Below...)
 
 	label, from := "[%d]", 0
 	if len(at) > 0 {
@@ -456,14 +505,14 @@ func (m Material) text(moment string) string {
 	since := m.Events[from:] // everything since they last spoke
 	sec("What the session did after each message (counted by the program)", fit(steps(m.Events, at, label), stepsMax, 0, 2)...)
 	if m.Brief != "" {
-		sec("What you worked out last time, still in force", m.Brief)
+		sec("What you worked out last time, still in force (what has come since can prove a line of it wrong, a second opinion on the same facts cannot)", m.Brief)
 	}
 
+	sec("What they were still owed and what they had set when you last looked (each stays until you put its number into done_with)", m.Stands...)
+
 	if moment == atNews {
-		if n > 0 && !m.Events[n-1].human() {
-			if fresh {
-				sec("What has just arrived: a message from another session (not the user's words)", mail(m.Events[n-1:], "peer", 1, 4000, 500)...)
-			}
+		if newest >= 0 && !m.Events[newest].human() {
+			sec("What has just arrived: a message from another session (not the user's words)", mail(letters[fresh:], "peer", 3, 4000, 500)...)
 			sec("What has just arrived: reports from helpers", mail(since, "report", 4, 1500, 700)...)
 			sec("What the session has told them since they last spoke", told(since, toldMax/3)...)
 			sec("Now", "The session is still working and has not acted on this yet. "+itsOwnWay)
@@ -483,18 +532,7 @@ func (m Material) text(moment string) string {
 
 	sec("What helpers have reported since they last spoke", mail(since, "report", 6, 700, 300)...)
 	sec("The same command run again and again", repeats(since)...)
-	var did []string
-	for _, e := range since {
-		if !e.acts() {
-			continue
-		}
-		l := clock(e.At) + " " + e.Kind + " " + short(e.title(), 90, 0)
-		if e.Kind != "edit" && e.Out != "" {
-			l += " → " + e.mark() + tail(short(e.Out, 400, 0), 160)
-		}
-		did = append(did, l)
-	}
-	sec("The session's latest actions (oldest first; each result is the end of the raw output)", did[max(0, len(did)-20):]...)
+	sec("The session's latest actions (oldest first; each result is the end of the raw output)", latest(since, 20)...)
 	open := ""
 	for _, e := range m.Events {
 		if e.Kind == "plan" {
@@ -506,16 +544,92 @@ func (m Material) text(moment string) string {
 	}
 	sec("What it has told them since they last spoke (oldest first)", told(since, toldMax)...)
 	if moment == atStop {
+		sec("What the host's own checks refused to the session, not the user (in the host's words: how the user gets asked)", barred(since)...)
 		sec("What it wrote since they last spoke (the beginning of each file, as it is now)", made(since, m.Dir)...)
 		still := ""
 		if len(m.Open) > 0 {
 			still = " Still going in the background, and it goes on by itself when one of them ends: " + strings.Join(m.Open, "; ")
 		}
+		if m.Woken > 0 {
+			still += " It was sent back " + plural(m.Woken, "time") + " since anybody gave it something to do, the last time with what you worked out."
+		}
+		if m.Silent {
+			still += m.wakes(given)
+		}
 		sec("Now", "The session has stopped. They have its last reply in front of them."+still)
 	} else {
-		sec("Now", "The session is still working. It has not handed anything to the user. It knows the way better than you do: leave out rests_on and do.")
+		sec("Now", "The session is still working. It has not handed anything to the user. It knows the way better than you do: leave out do.")
 	}
 	return b.String()
+}
+
+// wakes says what nobody can see from inside a session that has stopped: who has heard of its result, and
+// what will get it going again.
+func (m Material) wakes(given *Event) string {
+	var did, sent, rang time.Time
+	for _, e := range m.Events {
+		switch {
+		case e.Kind == "dispatch" && given != nil && e.To == given.From:
+			sent = e.At
+		case e.acts() && e.Kind != "dispatch":
+			did = e.At
+		case e.Kind == "timer":
+			rang = e.At
+		}
+	}
+	s := " It goes on only when the user types, another session writes to it or a timer rings; "
+	if rang.IsZero() {
+		s += "no timer has rung so far."
+	} else {
+		s += "a timer last rang at " + clock(rang) + "."
+	}
+	switch {
+	case given == nil:
+	case sent.IsZero():
+		s += " The session that launched it sees nothing of this reply, and nothing was ever sent to it."
+	case sent.Before(did):
+		s += " The session that launched it sees nothing of this reply; the last message to it went out at " + clock(sent) + ", and work has been done since."
+	default:
+		s += " The session that launched it was written to at " + clock(sent) + "."
+	}
+	return s
+}
+
+// latest is what the session did last and what came of it.
+func latest(evs []Event, n int) (lines []string) {
+	for _, e := range evs {
+		if !e.acts() {
+			continue
+		}
+		l := clock(e.At) + " " + e.Kind + " " + short(e.title(), 120, 0)
+		if e.Kind != "edit" && e.Out != "" {
+			l += " → " + e.mark() + tail(short(e.Out, 400, 0), 160)
+		}
+		lines = append(lines, l)
+	}
+	return lines[max(0, len(lines)-n):]
+}
+
+// barred is what the session was kept from and has not tried again. Whether the user gets asked can hang
+// on what it did after that.
+func barred(evs []Event) (lines []string) {
+	after := 0
+	for i := len(evs) - 1; i >= 0 && len(lines) < 3; i-- { // arbitrary
+		e := evs[i]
+		switch {
+		case !e.Barred:
+			if e.acts() {
+				after++
+			}
+		case !slices.ContainsFunc(evs[i+1:], func(x Event) bool { return x.Kind == e.Kind && x.Text == e.Text }):
+			l := clock(e.At) + " " + e.Kind + " " + short(e.title(), 160, 0) + " (" + plural(after, "action") + " after it)"
+			if len(lines) == 0 { // they all say the same
+				l += "\n" + short(e.Out, readMax, 0)
+			}
+			lines = append([]string{l}, lines...)
+		}
+	}
+	return lines
 }
 
 // told returns what the session said, the latest in full, older ones shorter.
@@ -527,6 +641,9 @@ func told(evs []Event, limit int) (lines []string) {
 		n := 400
 		if len(lines) == 0 || len([]rune(evs[i].Text)) > 900 { // arbitrary: long ones are deliveries, not remarks
 			n = 3500
+		}
+		if len(lines) == 0 {
+			n = 6000
 		}
 		l := clock(evs[i].At) + " " + short(evs[i].Text, min(n, limit), 0)
 		limit -= len([]rune(l))

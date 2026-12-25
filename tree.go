@@ -116,19 +116,25 @@ func oneLine(s string) string {
 	return spaces.ReplaceAllString(strings.TrimSpace(strings.ReplaceAll(s, "\r", "")), " / ")
 }
 
-func readTree(root string) Tree {
-	t := Tree{}
+func readTree(root string) Tree { t, _ := loadTree(root); return t }
+
+// loadTree fails when a node cannot be read now: a new one would get its number and be written over it.
+func loadTree(root string) (t Tree, err error) {
+	t = Tree{}
 	if root == "" {
-		return t
+		return t, nil
 	}
 	fs, _ := filepath.Glob(filepath.Join(treeDir(root), "*.md"))
 	for _, f := range fs {
-		if text, err := os.ReadFile(f); err == nil {
+		text, e := slurp(f)
+		if e != nil {
+			err = e
+		} else if text != nil { // nil: somebody has just deleted it
 			id := canon(strings.TrimSuffix(filepath.Base(f), ".md"))
 			t[id] = parseNode(id, string(text))
 		}
 	}
-	return t
+	return t, err
 }
 
 // editTree applies the ops one after the other and returns the ids they touched. An op about a node
@@ -147,7 +153,11 @@ func editTree(root, by string, ops []Op) (touched []string, err error) {
 		os.WriteFile(ign, []byte("# The tree quotes people. Delete this file to share it through git.\n*\n"), 0o644)
 	}
 	err = locked(filepath.Join(dir, ".lock"), func() error {
-		t, given := readTree(root), map[string]string{}
+		t, err := loadTree(root)
+		if err != nil {
+			return err
+		}
+		given := map[string]string{}
 		find := func(id string) *Node { return t[canon(firstOf(given[id], id))] }
 		for _, o := range ops {
 			n, up := find(o.ID), find(o.In)

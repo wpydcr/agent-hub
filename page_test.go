@@ -32,7 +32,8 @@ func TestPage(t *testing.T) {
 	if code, _ := ask("", "/look", nil); code != http.StatusForbidden {
 		t.Error("another web page can read everything")
 	}
-	if code, s := ask("k", "/look", nil); code != 200 || !strings.Contains(s, "The roof") || !strings.Contains(s, "AGENTS.md") {
+	change("codex", "s1", func(*State) {})
+	if code, s := ask("k", "/look", nil); code != 200 || !strings.Contains(s, "The roof") || !strings.Contains(s, "AGENTS.md") || !strings.Contains(s, `"Heard":{"claude":"","codex":"just now"}`) {
 		t.Error(code, s)
 	}
 	if code, s := ask("k", "/edit", cxObject{"Root": root, "Op": Op{Do: "change", ID: "A1", State: "works", Now: "it no longer leaks"}}); code != 200 {
