@@ -1,7 +1,6 @@
 {
   "name": "agent-hub",
   "version": "0.1.0",
-  "description": "项目记录、节点树与代理工作流程。",
-  "skills": "./skills/",
+  "description": "Works out from your own words what you want and what of it is still missing, and puts that in front of the session before it acts",
   "hooks": "./hooks/codex.json"
 }

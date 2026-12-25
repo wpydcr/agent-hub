@@ -1,21 +1,54 @@
 # How it works
 
-Internal rules of the reviews, handoffs and reminders. You don't need any of this to use agent-hub.
+One program, the same for Claude Code and Codex. The host calls it at certain moments (hooks); it answers in milliseconds, unless an action has to wait, and leaves the thinking to a process of its own in the background.
 
-Turns that only read files or answer a question skip the review. Before ending any other turn, declaring completion, pausing or moving on to polish, the agent runs `agent-hub review` and sends an independent checker to compare the result with the original request. The review separates user messages from delegated instructions in the native session log. Encrypted delegation text stays unreadable.
+## The record
 
-Codex Stop checks the command's exit code and the review material and dispatch lines for this session. It follows the generated checker name through the native start and completion events and checks the final reply from that agent. The first line must be 交付 (deliver), 继续 (continue), 提问 (ask) or 阻塞 (blocked). A missing decision or 继续 prompts the executor to finish the work. Later commands, edits or worker activity require fresh review. Older records without output or exit status only support checking the command text.
+Whatever the session said about itself is left out of the evidence. A program reads the raw record that the host keeps and copies from it: what you typed, word for word; what the session did and the raw result; what helpers handed back; what other sessions sent. Who said something is taken from the fields of the record, never guessed from the text. What another session or the app itself puts into the input box is not taken for yours. A quote that cannot be found in the record is thrown away, and so is every limit that rests on it. In a session that another one launched, a limit can also come from the message it was launched with; then it says so.
 
-The input index points to the preceding assistant answer so the checker can recover what the user was responding to. The checker compares the full request with actual results. Stop tracks review reminders by the unique checker name. Waiting for a checker, an invalid reply and an explicit 继续 can each prompt once per review, including on a resumed Codex turn. Commands and edits preserve an outstanding decision until a fresh review replaces it. Question and handoff reminders remain limited to once per turn. Stop cannot judge the answer itself, prevent a native Goal update or force a stopped host to resume.
+## The outsider
 
-For independent steps, pass a fresh worker the node path, the user's words and the necessary scope and interfaces. Ordinary Codex workers get the project goal and entry point without the node tree or the coordinator's instructions. Replace a worker whose premise is wrong. A new worker should check the original input before relying on previous conclusions.
+One call to the model your session uses, with that material and [one question](../prompts/think.md): what do they want to end up with, going by everything they have said? What of it is there, seen by somebody and not just claimed? What did they set?
 
-For Codex session handoffs, `handoff <node> -` leaves a pending request with the coordinator. After `handoff <node> <new-id> --thread <old-id>`, the replacement must update the same node with `set <node> --status 进行中` or a progress summary from its own session. The request survives reminder delivery and can be recovered at session start or the next user message. Confirm the actual outcome separately. The coordinator still needs a host event to receive a reminder.
+It has no tools, no memory and no history with the session. That is the point.
 
-In the local project page, **打开主会话** opens the current coordinator in Codex Desktop. Refresh the page after a handoff. `agent-hub -C <project> coordinator` lists the same contacts and recent child replies. Independent groups have separate entries. Handoffs pause the old Goal and leave the previous chat visible unless you request archiving. Check existing global rules for older instructions to archive automatically.
+- **When something arrives**, it says what you want, what is still missing and which limits you set. How to get there is up to the session, which knows the work.
+- **When a session has been at it for ten minutes**, it may also say what to stop, and what you can have right now.
+- **When a session has stopped**, it also gets the beginning of the files the session wrote, and says what is left to do. Or it says nothing.
 
-Child chats get a link to include in their replies. Coordinators get short excerpts of their children's latest answers on resume, on user input and when tool activity picks up a change. A new turn invalidates the preceding answer. The review asks for a consolidated outcome and any remaining work. The plugin cannot wake an idle chat or send messages on its own.
+"Nothing has to change" is an answer too. The session does not notice it then.
 
-After 30 minutes of work, the next tool event triggers a midway check. In Claude Code, a turn that only reads or answers doesn't trigger it until it has run for 30 minutes itself. In a linked project it needs a node in progress; sessions without a project record get the check too. The digest lists the run from the first request, one line per round (the first 5 and the last 45): what you said, how many actions followed, which subagents reported back and what the agent said when it stopped. The checker names the result you want, whether it has moved, and the one thing blocking it. If a Codex Goal identifies one project node by its full README path and that node is already complete, other sessions' work will not trigger a midway check for this thread. An ambiguous Goal keeps the usual check. If reading the log or saving the digest fails, the next eligible event retries. The Codex digest points to the last eight commands and four file change events by log line, with exit codes and up to three paths per change.
+What a session refuses for reasons of safety, or because a permission was denied, is closed: the outsider is not allowed to send it back there. That stays with you. When a session says that a rule keeps it from going on, the outsider leaves it too: it does not see your rule files and cannot check.
 
-The final review still runs. It includes excerpts and log line numbers for checker replies since the latest input. The checker verifies the current scope and reuses unchanged evidence, focusing on gaps, conflicting evidence and later changes. A previous reply cannot authorize the current stop.
+## Where a session cannot get past
+
+| Moment | What the hook does |
+|---|---|
+| Something has arrived and the session wants to change something or send somebody out | The action waits until it has been thought through: at most 50 seconds on Claude Code, 25 on Codex. If there is something the session has to know, the action is refused once and the session is shown it. Whatever it had started in the same go is refused too, so that it reads first. If nothing has to change, or the time is up, the action goes through. Reading and looking around never waits. |
+| An action looks as if it breaks a limit you set | A second, short look: does this really break it? If so it is refused, with your own words. After two refusals it goes through, because the outsider can be wrong. |
+| Three or more open pieces on the session's own list, and nobody sent out | Refused once: look at the list as a whole, what on it does not wait for anything else? |
+| A helper starts | It gets your last messages, word for word, and what you want. So do the helpers it starts itself. |
+| A helper the session waits for writes nothing for ten minutes | Claude Code: the session is woken and told. Codex offers no way to do that. |
+| The session wants to ask you something | The outsider sees the question first. What can be settled without you goes back to the session. |
+| The session stops | Claude Code: you have the answer at once, the check runs behind it and wakes the session if something is missing. Codex: the turn stays open for up to 45 seconds. At most three times until you speak again. A server or a command that is still running in the background does not put the check off; the outsider is told about it. |
+| You press stop | It stays stopped. |
+
+When a call takes more than 30 seconds, a second one starts and the first good answer counts. When none comes, or your quota is used up, the session goes on without it, and a line tells you so at its next change.
+
+## The tree
+
+After a session has stopped, the outsider brings the project's tree up to date: the parts of the result, where each stands, what was tried and why it failed. Only what the record shows counts as a result. New sessions get an overview at the start; the outsider reads the map every time, which is how it notices that something was tried before. In a very large one, finished parts are shortened.
+
+The outsider names the parts that the work at hand is about. What is known about them, what was tried and what somebody left there, reaches the session together with what you want, before it acts. The helpers it starts get it too.
+
+Notes hang on the parts, and everybody sees new ones in the overview for three days. When a session leaves one, it reaches the sessions at work on that part like any other message: the outsider weighs it first, and it is not simply obeyed. When you write something there, a note or a change, it counts as said by you.
+
+`agent-hub open` shows it all in the browser.
+
+## Your words outlast a project
+
+A few things you say hold beyond the work at hand, such as "never send me a table without a one-line answer on top". They are kept word for word in `~/.agent-hub/words.md`, and only the outsider reads them. Delete a line there, or in the browser, and it is gone.
+
+## Does it help?
+
+Each time you say something, the outsider also notes whether you had to correct the session or ask for something again. `agent-hub open` shows how many of your last fifty messages were such corrections, next to the fifty before. That is the only number that matters.

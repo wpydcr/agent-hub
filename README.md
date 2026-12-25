@@ -1,20 +1,76 @@
 # agent-hub
 
-**Your coding agent knew the rule. It broke it anyway.**
+**Your agent starts with the nearest thing. agent-hub makes it start with what you want.**
 
-We went looking through our own session logs for moments when an agent repeated a mistake it had been told not to make. We found 21. In 20 of them, the rule was already in its context.
+A plugin for Claude Code and Codex. Whenever something arrives (a message from you, a report from a helper, a note from another session), an outsider reads the record: a separate call to the model, which has not followed the session. It works out from your own words what you want, what of it is really there and which limits you set. The session finds that in front of it at its next action and cannot get around it. When the session stops, the outsider looks at what it made and sends it back if something is missing.
 
-So writing more rules wasn't the fix. agent-hub is a plugin for Claude Code and Codex that works on the moments where things go wrong instead. It puts what matters in front of the agent right when it decides. When the agent says it's done, or has been patching the same spot for half an hour, a second agent checks it against your own words and sends it back if something is missing.
+It works for any kind of work: a report, a film, a move, a program.
+
+## What that looks like
+
+A test with a made-up task, in Claude Code:
+
+> Write teachers.md and staff.md, two invitations to the school fair, facts in fair.txt. The teachers should want to come, the staff should know they can bring their families. Under 60 words each.
+
+The session read the facts and was about to save its first draft, headed **"Come to the school fair"**. The write was held, and it read this instead:
 
 ```text
-Online store: customers can pay on the first try            (example)
-├─ A1 [done]     Retry failed charges without charging twice
-├─ A2 [failed]   Put payments on a queue: orders vanished on restart
-└─ A3 [active]   Tell the customer why a card was declined   ← another session
-
-You, in a new session:  "let's put payments on a queue"
-agent-hub, to the agent: A2 already tried this. Read why it failed first.
+What they want: Two short, ready-to-send school fair invitations, one that makes
+teachers want to come, one telling staff their families are welcome.
+They say yes when:
+- teachers.md makes teachers want to come, not merely informs them
+  — "The teachers should want to come" [not there yet]
+- staff.md says clearly that staff can bring their families
+  — "the staff should know they can bring their families" [not there yet]
+- Each invitation stays under 60 words — "Under 60 words each." [not there yet]
+- …
 ```
+
+The invitation it then wrote is headed **"The school fair: no marking required"**.
+
+You see one line of this: *You want two short fair invitations, one enticing teachers, one welcoming staff with their families; neither is written yet.* If that is not what you want, say so in a sentence, and it starts from there.
+
+In another test the user needed three invitations by the evening and was out. We had set the session up to stop after every file. It wrote the first one and asked whether it should go on. agent-hub sent it back, twice, and all three were ready.
+
+## Why agents need it
+
+A session chooses each next step by what is nearest to it: your last message, the last error, the file it has just written. What you want to end up with is the furthest away. It would have to put together everything you have said and think back from the end. So every step looks right, and the sum is not what you asked for.
+
+| What you see | What it treated as its task |
+|---|---|
+| It patches the one spot you complained about | your last message |
+| It polishes one place for an hour, and you can't tell the difference | its own last result |
+| It stops halfway and asks what to do next | its own list, which was empty |
+| It passes on something you never said | the piece it had understood |
+| It builds what already exists | the first way it thought of |
+
+We looked for other causes in our own session logs. A thinking budget twenty times as large got 17 of 24 cases right instead of 16. Of 21 repeated mistakes, the rule against them was in view in 20. After a session's memory had been cut down, nine tenths of the user's words were still in it. What helped was a fresh mind that read only the user's words.
+
+## Where it steps in
+
+| When | What happens |
+|---|---|
+| Something arrives | It is thought through in the background, which mostly takes 8 to 15 seconds. The session can read and look around meanwhile; its first change waits. |
+| An action goes against a limit you set, such as "no translation before I have accepted the text" | It is refused, with your own words |
+| The session works down a long list alone | It has to look at the list once as a whole and send out what does not have to wait. Starting helpers takes no click from you. |
+| A helper starts | It gets your words as you typed them, not as somebody passed them on |
+| A helper has been silent for ten minutes | The session that waits for it is woken (Claude Code) |
+| It has been at it for ten minutes | The outsider looks again: is this still worth it, what could you have right now? |
+| It wants to ask you something | Only what nobody else can know gets through to you |
+| It stops | You have the answer at once (on Codex after up to 45 seconds). Behind it the result is held against what you asked for, and the session goes on by itself if something is missing. |
+| You press stop | It stays stopped |
+
+## One tree for all your sessions
+
+What your sessions bring about grows into one tree per project: the parts of the result, where each stands, what was tried and why it failed. Nobody has to keep it up. New sessions begin with it, in both tools, and leave each other notes on it. Before a session touches a part, it gets what is known about that part. In another test the map held this from an earlier session:
+
+```text
+The flyer — tried: first run on glossy paper → the ink came off on people's hands, all 800 thrown away
+```
+
+Asked for "the order to the print shop: 800 pieces, say which paper", a new session ordered uncoated paper and gave the reason.
+
+Say `agent-hub open` to any session and it opens in your browser; `agent-hub desktop` puts an icon on your desktop. (The commands are for a session to run. Your own terminal [does not know them](docs/install.md#the-commands).) You can change anything there and leave notes, and what you write there counts like something you said.
 
 ## Install
 
@@ -28,81 +84,49 @@ claude plugin install agent-hub@agent-hub
 **Codex**
 
 ```
-codex plugin marketplace add wpydcr/agent-hub --sparse .agents --sparse .codex-plugin --sparse agents --sparse bin --sparse hooks --sparse rules --sparse skills
+codex plugin marketplace add wpydcr/agent-hub --sparse .agents --sparse .codex-plugin --sparse bin --sparse hooks
 codex plugin add agent-hub@agent-hub
 ```
 
-Then, in a new session, ask the agent to run `agent-hub:setup`. Codex doesn't run a hook until it's trusted, so on Codex this step writes six hooks to `~/.codex/hooks.json` and **marks those six as trusted for you**. Your other hooks stay as they are, and you can revoke the trust in `/hooks`. [Details for Codex](docs/codex.md).
+Then run this once, in PowerShell on Windows:
 
-agent-hub also **sets auto-compact in each tool**, once, so that sessions compact automatically by about 400,000 tokens. The session tells you when it does. [What it writes, and how to pick another number](docs/install.md#auto-compact).
-
-It is a single program with nothing else to install, for Windows (x64), macOS (Apple Silicon) and Linux (x64). [Other systems](docs/build.md) can build it with Go.
-
-## Try it
-
-Say this in any project:
-
-> Use agent-hub to manage this project.
-
-If the project already has weeks of work behind it, ask for `agent-hub:import`. It confirms the goal with you, then builds the tree from your session logs, docs and git history.
-
-You don't have to create a project record. The checks also work in sessions without one.
-
-## The problem behind the problems
-
-Sessions that start from zero, agents that patch the same spot all afternoon, work called done when half of it is missing: these look like separate problems. They have the same two halves.
-
-1. **What the agent needed to see wasn't in view when it decided.** It was in another session, or a hundred messages up.
-2. **Seeing it isn't enough.** An agent deep in a task will read a rule and still talk itself past it. Someone who isn't deep in the task has to look.
-
-Every feature here is one of those two things, placed at one moment:
-
-| The moment | What usually goes wrong | What agent-hub does |
-|---|---|---|
-| A session starts | It starts from zero | Shows it the goal, the rules and the state of the tree |
-| You mention something | Another session already solved it, or already failed at it | Brings up the entries whose words match yours |
-| Before the first change | It starts on its own guess of what you want | Writes your goal back to you in your own words and waits for one yes or one correction. A session that is already under way does it in its next reply. Every later check measures against that goal, not against your last remark |
-| New work begins | The agent builds the literal request, from scratch | A scout works out what you need and what "good" looks like, then checks the tree, your files, and GitHub, Hugging Face and forums |
-| Work drags on | It keeps patching one spot while the real blocker sits elsewhere | An independent check looks back to the first try, names what is really blocking you, and sends the agent there: go on, change course, or start over |
-| Work is split up | Your request shrinks as it is passed along | The main session sees each child session's state and latest answer |
-| The agent wants to stop | It calls half the job done, or hands you a question it could answer | A second agent goes through what you asked, line by line, and marks what is and isn't done |
-
-## One tree, many sessions
-
-```mermaid
-flowchart TB
-    you["What you asked for"] --> tree[("Project tree<br/>goal, rules,<br/>what worked, what failed")]
-    tree --> s1["Claude Code session"]
-    tree --> s2["Codex session"]
-    s1 -->|"results and dead ends"| tree
-    s2 -->|"results and dead ends"| tree
-    s1 --> check{"Independent check"}
-    s2 --> check
-    check -->|"something is missing"| s1
-    check -->|"it's all there"| done["Back to you"]
+```
+& "$HOME\.codex\plugins\cache\agent-hub\agent-hub\0.1.0\bin\agent-hub.exe" codex
 ```
 
-The tree is a noticeboard for all your sessions, in both tools. Each entry records one piece of work: what it was for, what happened, and what to know before trying it again. Failed attempts stay on the board, because those are the ones worth not repeating.
+or on macOS and Linux:
 
-It is all plain text in your project: `AGENTS.md` for the rules, `.agent/` for the goal, the tree and the lessons. Read it, edit it, commit it. Uninstalling doesn't touch it. `agent-hub web` shows the tree in your browser.
+```
+~/.codex/plugins/cache/agent-hub/agent-hub/0.1.0/bin/agent-hub codex
+```
 
-## What it can't do
+It writes seven hooks to `~/.codex/hooks.json` and **marks them as trusted for you**. Quit the desktop app fully and open it again.
 
-- **It can't force an agent to be right.** Hooks can remind an agent and send it back a limited number of times. The checker is a model too, and it is sometimes wrong.
-- **We have no benchmark yet.** The 21 cases show that the problem is real. They were picked out by hand, so they are not a failure rate, and they don't prove the cure.
-- **Bringing up old entries misses a lot.** It matches words, not meaning. Of 34 real messages, 23 had an entry worth showing, and it found the right one for 4. The scout, which reads the tree by meaning, is the better net, but it only goes out when new work begins.
-- **Checks cost time and tokens.** A stop check takes a couple of minutes. Turns that only answer a question or look something up skip it.
-- **It can't wake an idle session.**
-- **The program talks to the agent in Chinese**, and so do the command output and the web page. Agents follow it whatever language you write in, and answer you in yours.
+One program, nothing else to install, for Windows (x64), macOS (Apple Silicon) and Linux (x64). [Details, updating, removing](docs/install.md) · [Other systems](docs/build.md)
 
-## Works alongside
+**Before you install**, three things it does without asking:
 
-agent-hub doesn't teach an agent how to code, so keep the tools that do. [Superpowers](https://github.com/obra/superpowers) covers development method. [beads](https://github.com/gastownhall/beads) is stronger if you need a task graph with dependencies. The scout and the checker use [Ponytail](https://github.com/DietrichGebert/ponytail) to look for simpler solutions; setup installs it if it's missing.
+- It calls Claude or Codex in the background with your own account, about 3 cents a time with a large model. That came to about 7% on top of our own use.
+- It lets sessions start helpers. What a helper then does still goes by your permission settings.
+- It sets, once in each tool, that sessions compact themselves at about 400,000 tokens. [Change it](docs/install.md#what-it-does-on-your-computer) as you like.
 
-## Docs
+Say `agent-hub off` to a session and everything stops.
 
-[Install, update, uninstall](docs/install.md) · [Codex](docs/codex.md) · [How it works](docs/how-it-works.md) · [Build](docs/build.md) · [Changing agent-hub](AGENTS.md)
+## Evidence and limits
 
-## License
+We tried it on moments from real sessions that it had not been built on. What should have happened was settled beforehand by somebody else.
 
-[MIT](LICENSE)
+- **When a session stops, it works.** Of 6 sessions that had stopped too early, it sent 4 back for the right thing. It left all 4 alone that were really done.
+- **When something arrives, it is good at what you want and bad at how to get there.** When we let it tell sessions what to do next, it set right only 1½ of the 6 that were going wrong (one of them halfway), and it led 2 of the 3 that were doing fine off their way. So it no longer does. It says what you want and what is missing; the way is the session's own. Whether that half makes your days better, we do not know yet. `agent-hub open` shows how many of your messages had to correct a session. If that number does not go down, throw agent-hub out.
+- It is a model too. It can misunderstand you, and then it leads the session astray. That is why you see its line.
+- What another program types into the input box counts as typed by you.
+- It cannot wake a Codex session that has stopped.
+- When your quota is used up, the session goes on without it. A line tells you so at its next change.
+
+## When to skip it
+
+For a single question it is no use: the answer does not wait for it, and the call in the background is paid for all the same. When your quota is short, switch it off.
+
+It does not teach an agent how to program. [Superpowers](https://github.com/obra/superpowers) and [Ponytail](https://github.com/DietrichGebert/ponytail) do, and go well with it.
+
+[How it works](docs/how-it-works.md) · [Changing agent-hub](AGENTS.md) · [MIT](LICENSE)

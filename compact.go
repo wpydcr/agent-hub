@@ -2,143 +2,86 @@ package main
 
 import (
 	"bytes"
-	"cmp"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
-	"time"
 )
 
-// 会话在约 40 万 token 自动压缩：会话开始时把本端设置里的压缩点写成 compactAt，叫会话告诉用户。
-// 每份设置只写成一次，留一个空标记；以后用户改成别的数或删掉，都不再动。
-const (
-	compactAt   = 400000
-	compactWait = 1500 * time.Millisecond // 等 Codex 每次回应的上限，一共等三次。自定：起动不到 0.4 秒；宿主 10 秒杀掉钩子，注入会一起丢
-)
+// Sessions cut down their own memory at about 400,000 tokens. The program sets this once in each tool.
+// Whatever the user makes of it afterwards stays.
+const compactAt = 400000
 
-var compactLine = compactSettings // 测试里换掉，免得每个会话开始的测试都起 app-server
-
-// 返回要会话告诉用户的话，没改就是空的
-func compactSettings(tool string) string {
-	path, set := filepath.Join(cmp.Or(os.Getenv("CLAUDE_CONFIG_DIR"), filepath.Dir(globalPaths()[0])), "settings.json"), compactClaude
-	if tool == "codex" {
-		path, set = filepath.Join(codexHome(), "config.toml"), compactCodex
-	}
-	mark := filepath.Join(hubHome(), "compact-"+hashOf([]byte(path))[:12])
-	if _, err := os.Stat(mark); err == nil {
-		return ""
-	}
-	said, err := set(path)
-	if err != nil {
-		mark += ".failed"
-		if _, err := os.Stat(mark); err == nil {
-			return "" // 说过了；每次会话开始仍会再试
-		}
-		said = fmt.Sprintf("没能把 %s 的自动压缩点设成 %d：%v。以后每次会话开始再试。", path, compactAt, err)
-	} else if said != "" {
-		said = fmt.Sprintf("插件让会话在约 %d token 自动压缩。%s：%s他要换数就直接改那个值，程序不再动它。", compactAt, path, said)
-	}
-	os.MkdirAll(hubHome(), 0o777)
-	os.WriteFile(mark, nil, 0o666)
-	if said == "" {
-		return ""
-	}
-	return "[agent-hub] " + said + "在下一次答复里用陈述句把这件事告诉用户。\n"
+// The mark says that it was done. Its name goes by the path of the settings file.
+func compactMark(settings string) string {
+	sum := sha256.Sum256([]byte(settings))
+	return filepath.Join(filepath.Dir(liveDir()), fmt.Sprintf("compact-%x", sum[:6]))
 }
 
-var autoCompactRE = regexp.MustCompile(`("autoCompactWindow"\s*:\s*)([^,}\s]+)`)
+// Per-model values win over the general one, so all of them are set.
+var ccCompact = regexp.MustCompile(`("autoCompactWindow"\s*:\s*)([^,}\s]+)`)
 
-// 只换这个键的值，其余字节不动。modelSettings 里按模型写的优先于顶层；写 "auto" 时由宿主给数，不保证是 40 万，所以一起换。
-func compactClaude(path string) (string, error) {
+// compactClaude returns what to tell the user; nothing when there was nothing to do.
+func compactClaude() string {
+	home, _ := os.UserHomeDir()
+	path := filepath.Join(firstOf(os.Getenv("CLAUDE_CONFIG_DIR"), filepath.Join(home, ".claude")), "settings.json")
+	mark := compactMark(path)
+	if exists(mark) {
+		return ""
+	}
 	old, err := os.ReadFile(path)
-	b := old
-	if errors.Is(err, fs.ErrNotExist) {
+	if err != nil && !os.IsNotExist(err) {
+		return ""
+	}
+	b, was, err := compacted(old)
+	if err == nil && len(was) > 0 {
+		if real, e := filepath.EvalSymlinks(path); e == nil {
+			path = real
+		}
+		if now, _ := os.ReadFile(path); !bytes.Equal(now, old) {
+			err = errors.New("the file changed while we were at it")
+		} else {
+			err = replaceFile(path, b)
+		}
+	}
+	if err != nil { // the next session tries again
+		note("auto-compact not set in " + path + ": " + err.Error())
+		return ""
+	}
+	os.WriteFile(mark, nil, 0o644)
+	if len(was) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("agent-hub has set autoCompactWindow to %d in %s (before: %s). Change it there if you want another number, agent-hub will not touch it again.", compactAt, path, strings.Join(was, ", "))
+}
+
+// compacted sets the number and leaves every other byte alone. was: the values there were.
+func compacted(old []byte) (b []byte, was []string, err error) {
+	b = old
+	if len(bytes.TrimSpace(b)) == 0 {
 		b = []byte("{}\n")
-	} else if err != nil {
-		return "", err
 	}
 	var top map[string]any
 	if json.Unmarshal(bytes.TrimPrefix(b, []byte("\ufeff")), &top) != nil {
-		return "", errors.New("它不是有效的 JSON 对象")
+		return nil, nil, errors.New("not a valid settings file")
 	}
-	was, now := "", fmt.Sprint(compactAt)
-	for _, m := range autoCompactRE.FindAllSubmatch(b, -1) {
-		if v := " " + string(m[2]); v != " "+now && !strings.Contains(was, v) {
-			was += v
+	for _, m := range ccCompact.FindAllSubmatch(b, -1) {
+		if v := string(m[2]); v != fmt.Sprint(compactAt) && !slices.Contains(was, v) {
+			was = append(was, v)
 		}
 	}
-	b = autoCompactRE.ReplaceAll(b, []byte("${1}"+now))
+	b = ccCompact.ReplaceAll(b, fmt.Appendf(nil, "${1}%d", compactAt))
 	if _, ok := top["autoCompactWindow"]; !ok {
-		head := "{\n  \"autoCompactWindow\": " + now
+		first := fmt.Sprintf("{\n  \"autoCompactWindow\": %d", compactAt)
 		if len(top) > 0 {
-			head += ","
+			first += ","
 		}
-		b, was = bytes.Replace(b, []byte("{"), []byte(head), 1), was+" 没设"
+		b, was = bytes.Replace(b, []byte("{"), []byte(first), 1), append(was, "not set")
 	}
-	if was == "" {
-		return "", nil
-	}
-	return "autoCompactWindow 改成 " + now + "（原来" + was + "）。", replaceConfig(path, old, b)
-}
-
-// 写临时文件再改名，读的人看不到写了一半的。权限和符号链接不变；只读的、读出以后又被改过的不写。
-func replaceConfig(path string, old, b []byte) error {
-	mode := fs.FileMode(0o600)
-	if _, err := os.Lstat(path); err == nil {
-		if path, err = filepath.EvalSymlinks(path); err != nil {
-			return err
-		}
-		st, err := os.Stat(path)
-		if err != nil {
-			return err
-		}
-		if mode = st.Mode().Perm(); mode&0o200 == 0 {
-			return errors.New("文件是只读的")
-		}
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), "agent-hub-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name()) // 改名成功后它已不在
-	_, err = f.Write(b)
-	if err = errors.Join(err, f.Chmod(mode), f.Sync(), f.Close()); err != nil {
-		return err
-	}
-	if cur, _ := os.ReadFile(path); !bytes.Equal(cur, old) {
-		return errors.New("读出以后它又被改过")
-	}
-	return os.Rename(f.Name(), path)
-}
-
-// 经 Codex 自己的 app-server 读写，注释和格式不变，同 codexTrust。
-// 只写压缩点，不调大窗口：每次请求会带更多内容，多花的额度收不回来，由用户自己定。
-func compactCodex(string) (string, error) {
-	call, stop, err := codexAppServer(compactWait)
-	if err != nil {
-		return "", err
-	}
-	defer stop()
-	var r struct {
-		Config struct {
-			Limit int `json:"model_auto_compact_token_limit"`
-		}
-	}
-	if err := call("config/read", map[string]any{}, &r); err != nil {
-		return "", err
-	}
-	if r.Config.Limit == compactAt {
-		return "", nil
-	}
-	const key = "model_auto_compact_token_limit"
-	edit := map[string]any{"keyPath": key, "mergeStrategy": "replace", "value": compactAt}
-	if err := call("config/batchWrite", map[string]any{"edits": []any{edit}}, nil); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%s 改成 %d（原来 %d，0 是没设）。Codex 最多用到窗口的九成，窗口小的模型会更早压。正开着的 Codex 桌面版要完全退出再重开，已开着的会话才生效。", key, compactAt, r.Config.Limit), nil
+	return b, was, nil
 }

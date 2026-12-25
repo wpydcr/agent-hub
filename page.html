@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>agent-hub</title>
+<style>
+:root { --bg:#f5f6f8; --card:#fff; --ink:#1d2129; --dim:#6b7280; --line:#c9cfd8; --edge:#e2e6ec; --todo:#9aa3af; --doing:#2563eb; --works:#15924a; --broken:#dc2626; --dropped:#8b6f5c; --hit:#eef4ff; }
+@media (prefers-color-scheme: dark) { :root { --bg:#15171b; --card:#1f2228; --ink:#e8eaee; --dim:#9aa3af; --line:#454b56; --edge:#2e333c; --doing:#6ea0ff; --works:#3fc479; --broken:#ff7070; --dropped:#b39a88; --hit:#24304a; } }
+* { box-sizing:border-box } body { margin:0; font:15px/1.5 system-ui,"Segoe UI","Microsoft YaHei",sans-serif; color:var(--ink); background:var(--bg) }
+button,input,textarea,select { font:inherit; color:inherit } button { cursor:pointer; background:none; border:0; padding:0; text-align:left }
+header { display:flex; gap:16px; align-items:center; padding:10px 20px; border-bottom:1px solid var(--edge); background:var(--card) }
+header select { max-width:360px; padding:4px 8px; border:1px solid var(--line); border-radius:6px; background:var(--card) } header .sp { flex:1 } header button { color:var(--dim); padding:4px 10px; border-radius:6px } header button.on { background:var(--hit); color:var(--ink) }
+h1 { font-size:22px; margin:18px 20px 2px } .why { margin:0 20px 14px; color:var(--dim); max-width:900px }
+.now { display:flex; flex-wrap:wrap; gap:10px; margin:0 20px 16px } .now>* { background:var(--card); border:1px solid var(--edge); border-left:4px solid var(--c,var(--line)); border-radius:8px; padding:8px 12px; max-width:430px } .now b { display:block; font-weight:600 } .now small { color:var(--dim); display:block }
+.tabs { display:flex; flex-wrap:wrap; gap:4px; padding:0 20px; border-bottom:1px solid var(--line) } .tabs button { padding:7px 14px; border:1px solid transparent; border-bottom:0; border-radius:8px 8px 0 0; color:var(--dim) } .tabs button.on { background:var(--card); border-color:var(--line); color:var(--ink); font-weight:600; margin-bottom:-1px } .tabs i { display:block; height:3px; border-radius:2px; margin-top:4px; background:var(--edge); overflow:hidden } .tabs i u { display:block; height:100%; background:var(--works) }
+.stage { display:flex; align-items:flex-start } .tree { flex:1; min-width:0; overflow:auto; padding:22px 20px 80px }
+.branch { display:flex; align-items:flex-start; position:relative; padding:5px 0 } .kids { position:relative; margin:-5px 0 0 32px }
+.kids>.branch::before { content:""; position:absolute; left:-16px; top:0; bottom:0; border-left:2px solid var(--line) } .kids>.branch:first-child::before { top:27px } .kids>.branch:last-child::before { bottom:auto; height:27px } .kids>.branch:first-child:last-child::before { display:none }
+.kids>.branch::after { content:""; position:absolute; left:-16px; top:27px; width:16px; border-top:2px solid var(--line) } .card.up::after { content:""; position:absolute; right:-18px; top:21px; width:17px; border-top:2px solid var(--line) }
+.card { position:relative; width:250px; flex:none; background:var(--card); border:1px solid var(--edge); border-left:5px solid var(--c); border-radius:8px; padding:8px 11px } .card:hover { border-color:var(--c) } .card.on { background:var(--hit) } .card b { display:block; font-weight:600; line-height:1.35 } .card span { color:var(--dim); font-size:13.5px; line-height:1.4; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden } .card.off { opacity:.6 }
+.card small { display:flex; gap:8px; color:var(--dim); font-size:12px; margin-top:3px } .card .st { color:var(--c); font-weight:600; font-size:12px } .live::before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--doing); margin-right:5px; animation:p 1.6s infinite } @keyframes p { 50% { opacity:.25 } }
+.fold { align-self:flex-start; margin:14px 0 0 8px; color:var(--dim); font-size:13px; border:1px solid var(--line); border-radius:10px; padding:0 8px; background:var(--card) }
+aside { width:400px; flex:none; position:sticky; top:0; max-height:100vh; overflow:auto; background:var(--card); border-left:1px solid var(--line); padding:14px 18px 40px } aside label { display:block; color:var(--dim); font-size:12.5px; margin-top:8px } aside input,aside textarea,aside select { width:calc(100% + 9px); margin-left:-9px; font-size:15px; color:var(--ink); border:1px solid transparent; border-radius:6px; background:none; padding:2px 8px } aside option { background:var(--card) } aside :is(input,textarea,select):is(:hover,:focus),aside .put { border-color:var(--line); background:var(--bg) } aside [data-k=Name] { font-size:19px; font-weight:600 } aside [data-k=State] { color:var(--c); font-weight:600 } aside textarea { resize:none; min-height:1.9em; field-sizing:content }
+.go { background:var(--doing); color:#fff; padding:5px 14px; border-radius:6px; margin-top:8px } .go:disabled { display:none } .x { float:right; color:var(--dim); font-size:20px; line-height:1 }
+.log { list-style:none; padding:0; margin:14px 0 0 } .log li { border-left:2px solid var(--line); padding:0 0 12px 12px } .log small { color:var(--dim); display:block } .log .note { border-color:var(--doing) } .log .edit { color:var(--dim) }
+.files { display:flex; gap:16px; padding:18px 20px } .files nav { width:300px; flex:none } .files nav button { display:block; width:100%; padding:6px 10px; border-radius:6px; overflow-wrap:anywhere } .files nav button.on { background:var(--hit) } .files nav small { display:block; color:var(--dim) } .files div { flex:1 } .files textarea { width:100%; height:calc(100vh - 170px); font:13.5px/1.55 ui-monospace,Consolas,"Microsoft YaHei",monospace; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px }
+.say { margin:60px auto; max-width:460px; text-align:center; color:var(--dim) } #bar { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); background:var(--ink); color:var(--bg); border-radius:8px; padding:8px 16px } #bar:empty { display:none }
+</style>
+</head>
+<body><div id="app"></div><div id="bar"></div>
+<script type="module">
+const key = location.hash.slice(1), WORD = { todo:'not begun', doing:'being worked on', works:'works', broken:'does not work', dropped:'given up' }
+let D = null, seen = '', root = '', tab = '', open = '', files = false, file = null, folded = {}, dirty = false
+const $ = (t, a = {}, ...k) => { const e = document.createElement(t); for (const [n, v] of Object.entries(a)) n.startsWith('on') ? e[n] = v : n === 'style' ? e.style.cssText = v : v === true ? e.setAttribute(n, '') : v !== false && v != null && e.setAttribute(n, v); e.append(...k.flat().filter(x => x != null && x !== false && x !== '')); return e }
+const color = s => `--c:var(--${s})`, say = m => { bar.textContent = m; clearTimeout(say.t); if (m) say.t = setTimeout(() => bar.textContent = '', 6000) }
+async function call(path, body) {
+  const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { 'X-Key': key }, body: body && JSON.stringify(body) })
+  if (!r.ok) throw Error((await r.text()).trim())
+  return r.json()
+}
+async function pull(force) {
+  try {
+    const t = await call('/look?root=' + encodeURIComponent(root)), s = JSON.stringify(t)
+    if (bar.dataset.gone) { bar.textContent = ''; delete bar.dataset.gone }
+    if (s !== seen || force) { seen = s; D = t; root = D.Root; if (!dirty || force) draw() }
+  } catch (e) { if (e instanceof TypeError) { bar.dataset.gone = 1; bar.textContent = 'agent-hub has gone to sleep. Open it again from the desktop.' } else say(e.message) }
+}
+const kids = id => D.Nodes.filter(n => n.Under === id || (id === '' && !D.Nodes.some(m => m.ID === n.Under)))
+const all = n => [n, ...kids(n.ID).flatMap(all)]
+const who = id => D.Sessions.filter(s => s.Works && (s.Nodes || []).includes(id))
+function top() { const r = kids(''); return r.length === 1 && kids(r[0].ID).length ? [r[0], kids(r[0].ID)] : [null, r] }
+
+function draw() {
+  const y = scrollY, box = document.querySelector('.tree'), x = box ? box.scrollLeft : 0
+  if (!D.Root) return app.replaceChildren($('p', { class: 'say' }, 'Nothing here yet. Work with Claude Code or Codex as you always do: once a session has brought something about, its project shows up here by itself.'))
+  const [head, tabs] = top(), name = r => r.split(/[\\/]/).filter(Boolean).pop()
+  if (!tabs.some(n => n.ID === tab)) tab = tabs.length ? tabs[0].ID : ''
+  app.replaceChildren($('header', {},
+    $('select', { title: D.Root, onchange: e => { root = e.target.value; tab = open = ''; file = null; pull(true) } }, D.Projects.map(r => $('option', { value: r, selected: r === D.Root }, name(r)))),
+    $('span', { class: 'sp' }), $('button', { class: files ? '' : 'on', onclick: () => { files = false; draw() } }, 'Progress'), $('button', { class: files ? 'on' : '', onclick: () => { files = true; draw() } }, 'Rules and memory')))
+  if (files) return drawFiles()
+  app.append($('h1', {}, head ? $('button', { title: 'What this project is for: read and change', onclick: () => pick(head.ID) }, head.Name) : name(D.Root)))
+  if (head) app.append($('p', { class: 'why' }, [head.Now, head.Why].filter(Boolean).join(' — ')))
+  const stuck = D.Nodes.filter(n => n.State === 'broken'), at = D.Sessions.filter(s => s.Works)
+  if (stuck.length || at.length) app.append($('div', { class: 'now' },
+    at.map(s => $('button', { style: color('doing'), onclick: () => s.Nodes && s.Nodes.length && pick(s.Nodes[0]) }, $('b', { class: 'live' }, s.On || 'at work'), $('small', {}, s.Missing && 'still missing: ' + s.Missing.join('; ')), $('small', {}, s.Name + ', ' + s.Ago))),
+    stuck.map(n => $('button', { style: color('broken'), onclick: () => pick(n.ID) }, $('b', {}, n.Name), $('small', {}, n.Now)))))
+  app.append($('div', { class: 'tabs' }, tabs.map(n => { const a = all(n).filter(m => !kids(m.ID).length && m.State !== 'dropped'), ok = a.filter(m => m.State === 'works').length
+    return $('button', { class: n.ID === tab ? 'on' : '', title: ok + ' of ' + a.length + ' work', onclick: () => { tab = n.ID; draw() } }, n.Name, $('i', {}, $('u', { style: `width:${a.length ? 100 * ok / a.length : 0}%` }))) })))
+  const at0 = tabs.find(n => n.ID === tab)
+  app.append($('div', { class: 'stage' }, $('div', { class: 'tree' }, at0 && branch(at0, 0)), open && D.Nodes.some(n => n.ID === open) && panel(D.Nodes.find(n => n.ID === open))))
+  const last = D.Tally.slice(-50), before = D.Tally.slice(0, -50), ones = s => [...s].filter(c => c === '1').length
+  if (last.length >= 20) app.append($('p', { class: 'why' }, `Of your last ${last.length} messages, ${ones(last)} had to correct a session` + (before.length >= 20 ? `; of the ${before.length} before, ${ones(before)}.` : '.')))
+  document.querySelector('.tree').scrollLeft = x; scrollTo(0, y)
+}
+function branch(n, deep) {
+  const k = kids(n.ID), shut = folded[n.ID] ?? (deep >= 3 || k.length > 0 && deep > 0 && all(n).every(m => ['works', 'dropped'].includes(m.State))), w = who(n.ID), notes = (n.Log || []).filter(e => e.Kind === 'note').length
+  return $('div', { class: 'branch' },
+    $('button', { class: 'card' + (n.ID === open ? ' on' : '') + (n.State === 'dropped' ? ' off' : '') + (k.length && !shut ? ' up' : ''), style: color(n.State), onclick: () => pick(n.ID) }, $('b', {}, n.Name), $('span', {}, n.Now),
+      $('small', {}, $('span', { class: 'st' }, WORD[n.State]), w.length ? $('span', { class: 'live' }, w.length + ' at it') : '', notes ? notes + ' ✎' : '')),
+    k.length ? shut ? $('button', { class: 'fold', onclick: () => { folded[n.ID] = false; draw() } }, '+' + (all(n).length - 1)) : $('div', { class: 'kids' }, k.map(c => branch(c, deep + 1))) : '')
+}
+function pick(id) {
+  if (dirty && !confirm('Leave without saving?')) return
+  dirty = false; open = open === id ? '' : id
+  tab = (top()[1].find(n => all(n).some(m => m.ID === id)) || { ID: tab }).ID
+  draw()
+}
+function panel(n) {
+  const f = {}, field = (k, label, el) => { f[k] = el; el.dataset.k = k; el.value = n[k]; el.oninput = () => { dirty = true; save.disabled = false }; return $('label', {}, label, el) }
+  const save = $('button', { class: 'go', disabled: true, onclick: () => send({ Do: 'change', ID: n.ID, Name: f.Name.value, State: f.State.value, Now: f.Now.value, Why: f.Why.value, Where: f.Where.value ? [f.Where.value] : [] }) }, 'Save')
+  const note = $('textarea', { class: 'put', placeholder: 'Whoever is at work on this gets it at once', oninput: () => { dirty = !!note.value; put.disabled = !note.value.trim() } }), put = $('button', { class: 'go', disabled: true, onclick: () => send({ Do: 'note', ID: n.ID, Text: note.value }) }, 'Leave note')
+  return $('aside', { style: color(n.State) }, $('button', { class: 'x', title: 'Close', onclick: () => pick(n.ID) }, '×'), $('small', { style: 'color:var(--dim)' }, n.ID),
+    field('Name', 'What it is', $('input')), field('State', 'State', $('select', {}, Object.entries(WORD).map(([v, t]) => $('option', { value: v }, t)))),
+    field('Now', 'Where it stands', $('textarea')), field('Why', 'What it is for, and when it is good enough', $('textarea')), field('Where', 'Where to find it', $('textarea')), save,
+    $('label', {}, 'Leave a note', note), put,
+    $('ul', { class: 'log' }, (n.Log || []).slice().reverse().map(e => $('li', { class: e.Kind }, $('small', {}, [{ tried: 'tried', note: 'note', edit: 'changed' }[e.Kind], e.Kind && new Date(e.At).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }), e.By].filter(Boolean).join(', ')), e.Text))))
+}
+async function send(op) { try { await call('/edit', { Root: D.Root, Op: op }); dirty = false; await pull(true) } catch (e) { say(e.message) } }
+function drawFiles() {
+  const box = $('div'), nav = $('nav', {}, (D.Files || []).map(p => $('button', { class: file && file.Path === p ? 'on' : '', onclick: async () => { if (dirty && !confirm('Leave without saving?')) return; dirty = false; try { file = await call(`/file?root=${encodeURIComponent(D.Root)}&path=${encodeURIComponent(p)}`); draw() } catch (e) { say(e.message) } } }, p.split(/[\\/]/).pop(), $('small', {}, p))))
+  if (file) {
+    const t = $('textarea', { spellcheck: 'false', oninput: () => { dirty = true; ok.disabled = false } }), ok = $('button', { class: 'go', disabled: true, onclick: async () => { try { file = await call('/file', { ...file, Text: t.value, Was: file.Text }); dirty = false; say('Saved.'); draw() } catch (e) { say(e.message) } } }, 'Save')
+    t.value = file.Text; box.append(t, ok)
+  } else box.append($('p', { class: 'say' }, 'These files tell sessions how to work. Pick one to read or change it.'))
+  app.append($('div', { class: 'files' }, nav, box))
+}
+pull(true); setInterval(pull, 4000)
+</script>
+</body>
+</html>

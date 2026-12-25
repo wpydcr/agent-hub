@@ -1,4 +1,4 @@
 {
   "name": "agent-hub",
-  "description": "会话开始时注入项目的目标、节点树和用法；附带 agent-hub 命令"
+  "description": "Works out from your own words what you want and what of it is still missing, and puts that in front of the session before it acts"
 }

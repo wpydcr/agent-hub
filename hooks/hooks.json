@@ -6,21 +6,11 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/bin/agent-hub",
-            "args": ["hook", "session-start"],
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "SubagentStart": [
-      {
-        "matcher": "agent-hub:checker",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/agent-hub",
-            "args": ["hook", "checker-start"],
-            "timeout": 30
+            "args": [
+              "hook",
+              "claude"
+            ],
+            "timeout": 15
           }
         ]
       }
@@ -31,8 +21,26 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/bin/agent-hub",
-            "args": ["hook", "prompt-submit"],
+            "args": [
+              "hook",
+              "claude"
+            ],
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/agent-hub",
+            "args": [
+              "hook",
+              "claude"
+            ],
+            "timeout": 90
           }
         ]
       }
@@ -43,7 +51,25 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/bin/agent-hub",
-            "args": ["hook", "tool-batch"],
+            "args": [
+              "hook",
+              "claude"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/agent-hub",
+            "args": [
+              "hook",
+              "claude"
+            ],
             "timeout": 10
           }
         ]
@@ -55,21 +81,12 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/bin/agent-hub",
-            "args": ["hook", "stop"],
-            "timeout": 30
-          }
-        ]
-      }
-    ],
-    "PreToolUse": [
-      {
-        "matcher": "AskUserQuestion|Write|Bash|Edit|NotebookEdit|Agent",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/agent-hub",
-            "args": ["hook", "ask"],
-            "timeout": 10
+            "args": [
+              "hook",
+              "claude"
+            ],
+            "timeout": 86400,
+            "asyncRewake": true
           }
         ]
       }

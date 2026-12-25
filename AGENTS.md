@@ -1,23 +1,24 @@
-# 开发 agent-hub 的规则
+# Working on agent-hub
 
-本文件给改这个仓库的人和代理看。它不随插件发给会话。
+For the people and agents who change this repository. No session gets to read this file through the plugin.
 
-agent-hub 是通用插件。写报告、修网页、整理数据、做程序的项目都用它。它只做五件事：
-- a 记住用户要什么，送到干活的会话。
-- b 跑题、打转时，叫停或换路线。
-- c 主会话监督和协调，不替子会话干活。
-- d 没做成不算完。停了有人接。
-- e 前提错了，能重开并交接。
+agent-hub is for everybody who uses Claude Code or Codex, whatever the work is: a report, a film, a move to another city, a program. It rests on one cause: a session goes by what is nearest to it, the last message, the last error, what it has just made, and not by what the user wants to end up with. So somebody else looks from the end back, at moments a session cannot get around. There are four parts:
 
-改动以前，先说出它属于哪一件。说不出，就不加。
+- **The record** (`record.go`, `codex_record.go`, `material.go`): who said what, what was done, what came of it. Copied by a program, never retold.
+- **The outsider** (`think.go`, `brief.go`, `prompts/`): one call to a model that has not followed the session. It says what the user wants, what of it is there and what they set. The way there is the session's own, until it has stopped.
+- **The gate** (`gate.go`): the next action, a question to the user, the stop. It does not think.
+- **The tree** (`tree.go`, `grow.go`, `page.go`): the parts of the result, where each stands, what was tried, notes between sessions.
 
-会话读得到的文字包括：`agents/`、`skills/`、`rules/`，和程序送进会话、复核材料、命令输出的文字。对这些文字：
-1. 不为单次事故加规则。先问两句：换成写报告、修网页的项目，这条还成立吗？它管一类问题，还是补一次事故？答不上，就不加。换个说法留下，也是为单次事故加规则。
-2. 总字数只减不增。要加一条，先删或压短别的。比较时，用同一个脚本和同一份假会话量改动前后。
-3. 不写案例、日期、会话编号、节点编号、提交号和函数名。
-4. 不写某个行业的词，例如某种设备、某种性能指标。
-5. 同一段话只放一处。新说法替换旧说法，不叠加。
+Whatever differs between the two hosts is in `claude.go` and `codex*.go`. Nothing else knows which one it runs in.
 
-仓库是公开的。代码、注释、测试样本、文档和提交说明都不写真实项目的内容：用户的话、会话号、日期、数值、路径、哪台电脑。样本自己编。出处记在不公开的项目记录里。
+Before you change something:
 
-规则能由程序按结构化记录判时，不写成文字。测试用至少两个不同行业的情境，正例和反例都要有。
+1. Say which of the four parts it belongs to and what the user gets from it. If you cannot, leave it out.
+2. A session went wrong again? Change what the outsider sees or how it is asked. No new gate, no list of words to look for, no rule for one incident.
+3. Text alone does not hold a session. What matters is held by a hook.
+4. What sessions read only gets shorter.
+5. Prompts, messages, page and comments are in English. The one line shown to the user is in their language. Quotes stay as they were said.
+6. This repository is public. Samples in code, tests, documents and commit messages are made up: no words of real users, no session ids, dates or paths from anybody's work.
+7. A protection has a test that fails when you take the protection out. Use samples from more than one line of work, with cases that must pass and cases that must not.
+
+Checks before you hand it on: `go vet .` for the three systems, `go test ./...`, then build the three programs as in [docs/build.md](docs/build.md).
