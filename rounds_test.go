@@ -390,7 +390,7 @@ func TestLooksWhileHelpersRun(t *testing.T) {
 	st.h.stop = time.Second
 	file := filepath.Join(st.root, "agent-a1.jsonl")
 	os.WriteFile(file, []byte("{}\n"), 0o600)
-	busy := Call{Text: "The painters are asked. Shall I choose the colour?", Running: []Job{{"Ask the painters", file}}}
+	busy := Call{Text: "The painters are asked. Shall I choose the colour?", Running: []Job{{What: "Ask the painters", File: file}}}
 	st.says(map[string]string{"news": moveBrief, "stop": moveBrief, "letter": `{"changes": false}`})
 	st.call("news", Call{User: true, Text: "We have to open by March. Move the clinic."})
 	st.write("todo.md")

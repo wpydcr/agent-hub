@@ -27,6 +27,7 @@ const (
 	answerMax   = 90 * time.Second
 	routineMax  = 25 * time.Second
 	pastMax     = 12
+	handsMax    = 8
 	looksMax    = 20 // of each session
 	looksAge    = 72 * time.Hour
 )
@@ -180,7 +181,7 @@ func thinkOnce(ctx context.Context, h host, s State) {
 		old := func() bool { return overtaken(readState(statePath(s.Host, s.ID)).News) }
 		err = ask(ctx, h, s, "medium", prompt+m.text(moment), read, old)
 		if err == nil && moment == atTimer && bool(b.Leave) {
-			no := ask(ctx, h, s, "medium", othersPrompt+m.text(moment)+b.Off.found(), func(reply string) (err error) {
+			no := ask(ctx, h, s, "medium", othersPrompt+m.text(moment)+b.Off.found(s.Hands), func(reply string) (err error) {
 				b, err = b.shared(reply)
 				return err
 			}, old)
@@ -254,6 +255,10 @@ func thinkOnce(ctx context.Context, h host, s State) {
 		if moment == atNews && ordered { // whoever gives it work has spoken: they, or the session that launched it
 			s.Woken = 0
 		}
+		if b.Off != nil && b.Off.on() {
+			s.Hands = append(s.Hands, clock(began)+" "+names(b.Off.Hand, func(h Hand) string { return h.What }))
+			s.Hands = s.Hands[max(0, len(s.Hands)-handsMax):]
+		}
 		switch {
 		case !bool(b.Leave):
 			same := s.Brief.Goal == nil && b.Goal == nil || s.Brief.Goal != nil && b.Goal != nil && s.Brief.Goal.Job == b.Goal.Job
@@ -273,7 +278,7 @@ func thinkOnce(ctx context.Context, h host, s State) {
 				s.Past = append(s.Past, clock(began)+" "+when+", you "+came)
 				s.Past = s.Past[max(0, len(s.Past)-pastMax):]
 			}
-			became = fmt.Sprintf("brief %d: %s", s.N, b.Tell)
+			became = fmt.Sprintf("brief %d: %s", s.N, firstOf(b.Tell, became))
 		case over && !s.Acted.After(began): // on Codex a goal can get it going again while somebody reads
 			s.Given, s.Done, s.Woken = s.N, true, 0 // it is let go, so what it was not told yet has no use any more
 			s.Lacks = missing(b.Bar)

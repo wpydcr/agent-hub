@@ -298,7 +298,7 @@ func TestStopBesideOneThatNeverEnds(t *testing.T) {
 			}
 			st.calls.Store(0)
 			began := time.Now()
-			a := st.call("stop", Call{Text: "The rooms are drawn.", Running: []Job{{"npm run preview", ""}, {"Keep an eye on the orders", file}}})
+			a := st.call("stop", Call{Text: "The rooms are drawn.", Running: []Job{{What: "npm run preview"}, {What: "Keep an eye on the orders", File: file}}})
 			switch took := time.Since(began); {
 			case st.calls.Load() != 1 || took < hangs:
 				t.Errorf("gone %v, missing %v: looked at %d times, after %v", gone, missing, st.calls.Load(), took)

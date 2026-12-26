@@ -312,24 +312,28 @@ func (b Brief) steered(reply string, evs []Event) (Brief, error) {
 }
 
 // shared is the same brief with what others can do meanwhile. It is asked for only when all in hand is part of the job, and by
-// itself: asked both at once, the outsider went easy on sessions that had come off their way.
+// itself: asked both at once, the outsider went easy on sessions that had come off their way. The user gets no line about it: whether the
+// session sends anything out nobody knows yet, and when it does the app shows them.
 func (b Brief) shared(reply string) (Brief, error) {
 	var out struct {
-		Do   many[Piece]
-		Tell string `json:"tell_them"`
+		Do many[Piece]
 	}
 	if err := object(reply, &out); err != nil {
 		return b, err
 	}
 	if out.Do = slices.DeleteFunc(out.Do, func(p Piece) bool { return !p.out() }); len(out.Do) > 0 {
-		b.Leave, b.Do, b.Next, b.Tell = false, out.Do, "", out.Tell
+		b.Leave, b.Do, b.Next, b.Tell = false, out.Do, "", ""
 	}
 	return b, nil
 }
 
-// found is what the second question goes by.
-func (c Course) found() string {
-	s := "\n\n# What it has in hand, as it has just been written down\n"
+// found is what the second question goes by. Seen once, what a session is at looks nearly over; that it looked so before, and went on, shows
+// only in what it had in hand at the looks before this one.
+func (c Course) found(before []string) (s string) {
+	if len(before) > 0 {
+		s = "\n\n# What it had in hand when somebody looked before (all of it part of the job)\n" + strings.Join(before, "\n")
+	}
+	s += "\n\n# What it has in hand, as it has just been written down\n"
 	for _, h := range c.Hand {
 		s += "- " + h.What + "\n"
 	}
@@ -566,7 +570,9 @@ func (b Brief) came(last Brief) string {
 // at leaves of the brief what the outsider may say at that moment, whatever it wrote.
 func (b Brief) at(moment string, spoke bool) Brief {
 	if moment != atStop {
-		if b.Do, b.Show = b.apart(), ""; moment != atTimer && (moment != atNews || b.Size != "work" || len(b.Do) < 2) { // one thing alone goes on beside nothing
+		b.Do, b.Show = b.apart(), ""
+		short := len(b.Do) == 1 && b.Do[0].Who != "own session" // one piece alone, and no long line of work: sent out, it took longer and cost twice as much
+		if moment != atTimer && (moment != atNews || b.Size != "work" || short) {
 			b.Do = nil
 		}
 		if spoke && !bool(b.Again) { // what has to stop right now they say themselves
@@ -602,14 +608,14 @@ func (b Brief) hand(text, what, known string) string {
 }
 
 // share goes with what others can do. Told in general to send work out, sessions did so no more often than at any other time.
-const share = "Send out what is marked for others and not out yet, all of it in one go, each with what it needs to know. You hold the whole together: what comes back, what has to be settled, what the user gets. They hand back what came of it and what shows that it holds, not the detail. If one of these turns out to be over in a few steps, or you keep it for another reason, do it yourself and say so in a line."
+const share = "Send out in one go what is marked for others and not out yet, each with what it needs to know. Here it fills your memory, also when each step waits for the last. You hold the whole together: what comes back, what has to be settled, what the user gets. They hand back the result and what shows that it holds; what still comes up there is theirs too. What is over in a few steps do yourself; say so."
 
 // steer is what a session that has been at it for a while has to hear.
 func (b Brief) steer() string {
 	if !b.Off.on() {
 		return b.Off.String()
 	}
-	return "Somebody who has not followed you looked at what you have in hand. It is the job they gave, but you do by yourself, one after the other, what does not wait for each other:\n" + pieces(b.Do) + share + "\n"
+	return "Somebody who has not followed you looked at what you have in hand. It is the job they gave, but this is for others to do, so that its detail stays out of your memory:\n" + pieces(b.Do) + share + "\n"
 }
 
 func pieces(l []Piece) (s string) {
@@ -724,7 +730,7 @@ func (b Brief) text(read map[string]int, all bool) string {
 	for _, start := range []bool{true, false} {
 		l := slices.DeleteFunc(slices.Clone(b.Do), func(p Piece) bool { return bool(p.Start) != start })
 		if len(l) > 0 {
-			s.WriteString(map[bool]string{true: "Now, side by side:\n", false: "Only after that:\n"}[start] + pieces(l))
+			s.WriteString(map[bool]string{true: "Now:\n", false: "Only after that:\n"}[start] + pieces(l))
 		}
 	}
 	return s.String()

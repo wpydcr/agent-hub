@@ -26,7 +26,10 @@ type Call struct {
 	Order   bool    // news: another session wrote, not a helper
 	Tool    string  // before, after
 	Input   map[string]any
-	Running []Job // stop: helpers and commands still going
+	Running []Job    // stop: helpers and commands still going
+	Sent    []Letter // batch: what it has written to sessions that the host lets wait for it until they stop
+	Shut    bool     // batch: the host may keep letters from this session, or ask its user about them first
+	Timer   bool     // stop: one that the session has set will get it going again
 
 	lost *error // why something that it tells is not written down
 }
@@ -41,8 +44,18 @@ func readCall(raw []byte, in any) error {
 	return err
 }
 
+// Letter is what one session has written to another. To is the id of the other one, as the hooks know it.
+type Letter struct {
+	At             time.Time
+	From, To, Text string
+	Read           bool // the other one has had it from us, and the host has not brought its own copy yet
+}
+
 // Job is something a session waits for. The host keeps a helper's own record in File.
-type Job struct{ What, File string }
+type Job struct {
+	What, File string
+	Watch      bool // it looks out for something and may never end: no work
+}
 
 // Answer is what the hook gives back.
 type Answer struct {
@@ -66,6 +79,8 @@ type host struct {
 	ask func(ctx context.Context, s State, model, effort, input string) (string, error)
 	// draw puts a line for the user into the conversation as well, where the host folds up what a hook shows. nil: there is no way to.
 	draw func(session, line string)
+	// notify tells the user something while they are not looking. Only where idle is set.
+	notify func(session, text string)
 	// kind says what an action is: read change send question; target is the file, command, brief or question.
 	kind func(Call) (what, target string)
 	// exe is the host program itself, found through the hook's parent process.
@@ -96,6 +111,7 @@ type host struct {
 	room  int           // how much of what a session gets when it begins the host hands on in one piece; 0: roomMax
 	hold  time.Duration // longest a hook may hold an action
 	stop  time.Duration // longest the stop hook waits for the verdict
+	idle  time.Duration // so long a session stands still before it is woken, or the user told that it waits for them; 0: nobody can wake one there
 }
 
 // forThem is what the timer says that a session sets for those it launched, and by which it is known again. The hook at the stop does

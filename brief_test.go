@@ -24,13 +24,13 @@ func TestBriefQuotes(t *testing.T) {
 		t.Error("a rule nobody set is still in force", b.Holds)
 	}
 	s := b.String()
-	for _, want := range []string{"Under 1200 a month — \"nothing over 1200\"\n", "In force until they lift it:\n- no agency fees (until they agree to a fee) — \"I will not pay an agency\"\n", "Now, side by side:\n- The agency's answer about the dog [hand it to a helper]", "Only after that:\n- Letters to landlords [you do it yourself] Good when: names the dog"} {
+	for _, want := range []string{"Under 1200 a month — \"nothing over 1200\"\n", "In force until they lift it:\n- no agency fees (until they agree to a fee) — \"I will not pay an agency\"\n", "Now:\n- The agency's answer about the dog [hand it to a helper]", "Only after that:\n- Letters to landlords [you do it yourself] Good when: names the dog"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in\n%s", want, s)
 		}
 	}
-	// The way is the session's own until it has stopped.
-	if s := b.at(atNews, true).String(); strings.Contains(s, "about the dog") || !strings.Contains(s, "nothing over 1200") {
+	// Once it is at work, the way is the session's own until it has stopped.
+	if s := b.at(atLate, true).String(); strings.Contains(s, "about the dog") || !strings.Contains(s, "nothing over 1200") {
 		t.Error("told how to go on, or not what they want:", s)
 	}
 }

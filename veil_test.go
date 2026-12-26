@@ -192,7 +192,7 @@ func TestNoSecretIsWrittenDown(t *testing.T) {
 	if n := strings.Count(fmt.Sprint(st.state().Said), "the prices"); n != 1 {
 		t.Error("the same words are taken for", n)
 	}
-	st.call("stop", Call{Text: "It prints.", Running: []Job{{"till --password tulip7 --watch", ""}}})
+	st.call("stop", Call{Text: "It prints.", Running: []Job{{What: "till --password tulip7 --watch"}}})
 	b, _ := os.ReadFile(statePath("claude", "s1"))
 	for _, secret := range []string{"rose47", "tulip7"} {
 		if strings.Contains(string(b), secret) {

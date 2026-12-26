@@ -346,7 +346,7 @@ func ccCall(b ccBlock, at time.Time) []Event {
 		e.Kind, e.Text, e.Note = "run", unpacked(str("command")), str("description")
 	case b.Name == "Read":
 		e.Kind, e.Text = "read", str("file_path")
-	case slices.Contains(ccSends, b.Name), b.Name == "SendMessage", b.Name == "mcp__ccd_session_mgmt__send_message": // work or words for another agent or session
+	case slices.Contains(ccSends, b.Name), slices.Contains(ccWrites, b.Name): // work or words for another agent or session
 		e.Kind, e.Text, e.Note = "dispatch", str("prompt", "message", "content", "remaining_plan"), str("description", "title", "summary")
 	case b.Name == "AskUserQuestion":
 		in, _ := json.Marshal(b.Input)

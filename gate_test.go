@@ -524,13 +524,15 @@ func TestHangs(t *testing.T) {
 		close(done)
 	}()
 	began := time.Now()
-	a := st.call("stop", Call{Text: "Waiting for the offers.", Running: []Job{{"a build", ""}, {"three offers", file}}})
+	a := st.call("stop", Call{Text: "Waiting for the offers.", Running: []Job{{What: "a build"}, {What: "three offers", File: file}}})
 	<-done
 	if !strings.Contains(a.Wake, "three offers") || time.Since(began) < 1500*time.Millisecond {
 		t.Errorf("after %v: %+v", time.Since(began), a)
 	}
 	got := make(chan Answer)
-	go func() { got <- st.call("stop", Call{Text: "Waiting.", Running: []Job{{"three offers", file}}}) }()
+	go func() {
+		got <- st.call("stop", Call{Text: "Waiting.", Running: []Job{{What: "three offers", File: file}}})
+	}()
 	time.Sleep(150 * time.Millisecond)
 	if !st.state().works() || st.calls.Load() != 0 {
 		t.Error("a session that waits for its helper counts as idle, or as done")

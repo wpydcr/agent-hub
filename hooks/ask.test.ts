@@ -3,13 +3,14 @@ import { expect, mock, test } from 'claude-code/testing'
 // A session with its hub. The files go by their names, and the model takes twenty seconds.
 async function open($, on, reply, env: Record<string, string> = { AGENT_HUB_HOME: '/hub' }) {
   const files: Record<string, string> = { '8-1.ask': question('another session'), '711-1.ask': question('one that begins alike') }
-  const asked = [], logged: string[] = [], paths = new Set(), now = { id: '71', broken: false, stuck: '' }, name = path => path.split(/[\\/]/).pop()
+  const asked = [], logged: string[] = [], told: unknown[] = [], paths = new Set(), now = { id: '71', broken: false, stuck: '' }, name = path => path.split(/[\\/]/).pop()
   const clock = mock.clock(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: now.id }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
   on('env.get', (_, e) => ({ value: env[e.name] ?? null }))
   on('ui.log', (_, e) => (e.to === 'debug' || logged.push(e.text), { value: undefined }))
+  on('ui.notify', (_, e) => (told.push(e), { value: { isSent: true, channel: 'client' } }))
   on('fs.list', () => {
     if (now.broken) throw new Error('no such folder')
     return { value: Object.keys(files).map(name => ({ name, kind: 'file', size: files[name].length, mtimeMs: 0, isLink: false })) }
@@ -27,7 +28,7 @@ async function open($, on, reply, env: Record<string, string> = { AGENT_HUB_HOME
     return { value: next.signal.aborted ? { isAnswered: false, reason: 'aborted', usage: {} } : reply(e) }
   })
   const start = () => $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  return { files, clock, asked, logged, paths, now, start }
+  return { files, clock, asked, logged, told, paths, now, start }
 }
 
 const question = (prompt, model = '') => JSON.stringify({ model, effort: 'low', prompt })
@@ -139,13 +140,25 @@ test('what the user has to hear is written into the conversation once, in its or
   expect(logged.slice(2)).toEqual(['I book a van.'])
 })
 
+test('that a session waits for the user is raised as a notification, once, and not written into the conversation', async ($, on) => {
+  const { files, clock, logged, told, start } = await open($, on, () => says('?'), desktop)
+  await start()
+  files['71-100-1.notify'] = 'May I book the van?'
+  files['8-100-1.notify'] = 'From another session.'
+  files['71-200-1.line'] = 'The caterer is still missing.'
+  await clock.advance(5000)
+  expect(told).toEqual([expect.objectContaining({ text: 'May I book the van?', untilBack: true })])
+  expect(logged).toEqual(['The caterer is still missing.'])
+})
+
 for (const by of ['cli', 'claude-vscode', 'sdk-cli', null]) {
   test(`only the desktop app hides what a hook shows, so nothing is said twice elsewhere (${by})`, async ($, on) => {
-    const { files, clock, logged, start } = await open($, on, () => says('?'), { AGENT_HUB_HOME: '/hub', ...(by && { CLAUDE_CODE_ENTRYPOINT: by }) })
+    const { files, clock, logged, told, start } = await open($, on, () => says('?'), { AGENT_HUB_HOME: '/hub', ...(by && { CLAUDE_CODE_ENTRYPOINT: by }) })
     await start()
     files['71-100-1.line'] = 'The van is booked.'
+    files['71-100-2.notify'] = 'May I pay for the van?' // there it would ring at once, whoever sits in front of it
     await clock.advance(3000)
-    expect(logged).toEqual([])
+    expect([logged, told]).toEqual([[], []])
   })
 }
 

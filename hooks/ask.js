@@ -44,10 +44,11 @@ function watch($) {
         answer($, dir + name, stop.signal).catch(err => $.ui.log(`agent-hub: ${err.message}`, { to: 'debug' }))
       }
       if ((await $.env.get('CLAUDE_CODE_ENTRYPOINT')) !== 'claude-desktop') return // a terminal shows it by itself
-      for (const { name } of files.filter(f => f.size && f.name.startsWith(`${id}-`) && f.name.endsWith('.line')).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      for (const { name } of files.filter(f => f.size && f.name.startsWith(`${id}-`) && /\.(line|notify)$/.test(f.name)).sort((a, b) => (a.name < b.name ? -1 : 1))) {
         const line = await $.fs.read(dir + name)
         await $.fs.write(dir + name, '') // taken. Before it is shown, or one that cannot be written would come again each second
-        show($, line)
+        if (name.endsWith('.line')) show($, line)
+        else await $.ui.notify(line, { key: 'waits', delayMs: 5000, untilBack: true }) // not to somebody who is just coming back
       }
     } catch (err) {
       $.ui.log(`agent-hub: ${err.message}`, { to: 'debug' })

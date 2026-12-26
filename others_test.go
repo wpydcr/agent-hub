@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,8 +47,8 @@ func TestOthersCanDoIt(t *testing.T) {
 			t.Errorf("%q has no place in it: %q", no, a.Deny)
 		}
 	}
-	if !strings.Contains(a.Show, "to others") {
-		t.Error("the user hears nothing of it:", a)
+	if a.Show != "" {
+		t.Error("the user reads that work was given to others, and the session has only been told so:", a.Show)
 	}
 	st.call("batch", Call{})
 	if a := st.call("before", draft); a.Deny != "" {
@@ -82,6 +83,36 @@ func TestOthersCanDoIt(t *testing.T) {
 	a = st.call("before", Call{Tool: "Agent", Input: cxObject{"description": "Letters", "prompt": "Write to the lenders"}})
 	if a.Deny == "" || a.Allow {
 		t.Error("it goes out before anybody has looked at what they said:", a)
+	}
+}
+
+// Looked at once, a long line of work is always nearly over. That it has been so for hours shows in what was in hand at the looks before,
+// and only the question who should do it gets to see that: whether it is still the job is judged afresh each time.
+func TestInHandBefore(t *testing.T) {
+	const before = "What it had in hand when somebody looked before"
+	for _, hand := range [][2]string{{"Trying the glaze on one tile after another", "Writing down what the last tile showed"}, {"Checking the lease, clause by clause", "Asking about the clause on pets"}} {
+		st, asked := onStage(t), []string{}
+		st.opening("", `{"do":[]}`)
+		for i := range 2 {
+			st.says(map[string]string{"course": strings.Replace(onItsWay, "Reading the lease", hand[i], 1)})
+			ask := st.h.ask
+			st.h.ask = func(ctx context.Context, s State, model, effort, in string) (string, error) {
+				if strings.HasPrefix(in, othersPrompt[:60]) {
+					asked = append(asked, in)
+				} else if strings.Contains(in, before) {
+					t.Error("whether it is the job is judged by what was found before")
+				}
+				return ask(ctx, s, model, effort, in)
+			}
+			st.tenMinutes(Call{Tool: "Write", Input: cxObject{"file_path": "a.md"}})
+			st.call("batch", Call{})
+		}
+		if len(asked) != 2 {
+			t.Fatal("asked", len(asked), "times")
+		}
+		if strings.Contains(asked[0], before) || !strings.Contains(section(asked[1], before), hand[0]) || strings.Contains(section(asked[1], before), hand[1]) {
+			t.Error("it cannot see how long the session has been at it:", section(asked[1], before))
+		}
 	}
 }
 
@@ -122,7 +153,7 @@ func TestApartFromTheStart(t *testing.T) {
 		}
 		return b
 	}
-	const schools, movers, plan, dog = `{"result":"Schools with places","can_start":true,"who":"helper"}`, `{"result":"What the three movers cost","can_start":true,"who":"helper"}`, `{"result":"The page with all dates","can_start":false,"who":"you"}`, `{"result":"Weigh the two flats","can_start":true,"who":"you"}`
+	const long, schools, movers, plan, dog = `{"result":"Schools with places, asked one after the other","can_start":true,"who":"own session"}`, `{"result":"Schools with places","can_start":true,"who":"helper"}`, `{"result":"What the three movers cost","can_start":true,"who":"helper"}`, `{"result":"The page with all dates","can_start":false,"who":"you"}`, `{"result":"Weigh the two flats","can_start":true,"who":"you"}`
 	for _, c := range []struct {
 		name, size, moment, do string
 		heard                  bool
@@ -133,6 +164,9 @@ func TestApartFromTheStart(t *testing.T) {
 		{"over in a few steps", "small", atNews, schools + "," + movers, false},
 		{"one piece", "work", atNews, schools, false},
 		{"one after the other", "work", atNews, schools + "," + plan, false},
+		{"one long line of work", "work", atNews, long, true},
+		{"one long line of work, the rest after it", "work", atNews, long + "," + plan, true},
+		{"one piece, over in a few steps", "small", atNews, schools, false},
 		{"nothing for others", "work", atNews, dog + "," + dog, false},
 		{"it is at work", "work", atLate, schools + "," + movers, false},
 	} {
@@ -147,7 +181,7 @@ func TestApartFromTheStart(t *testing.T) {
 		for _, goal := range []*Goal{nil, {Job: "Porto"}} {
 			in := Material{Goal: goal, Events: []Event{{Kind: "user", Text: "We move to Porto"}, {Kind: kind, Text: "And the dog"}}}.text(atNews)
 			if strings.Contains(in, itsParts) != (goal == nil) {
-				t.Error("asked for what can go out side by side:", goal != nil, kind)
+				t.Error("asked for what is for others:", goal != nil, kind)
 			}
 		}
 	}

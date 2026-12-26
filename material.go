@@ -542,9 +542,9 @@ const noGoal = " No goal stands yet: a brief has to hold `goal`."
 
 const itsOwnWay = "It knows the way better than you do: leave out "
 
-// itsParts: what can go on side by side is worth the most when the work begins. Later on, asked for that too, the outsider passed over
+// itsParts: what others do is worth the most when the work begins. Later on, asked for that too, the outsider passed over
 // what they had just told it to stop; then the look every ten minutes finds what could go out.
-const itsParts = " Into do goes only what can go on side by side from the start, some of it with others."
+const itsParts = " Into do goes only what is for others from the start."
 
 const gaveOut = "What it gave others to do since they last spoke, in its own words (the latest three)"
 

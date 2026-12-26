@@ -37,8 +37,14 @@ func TestClaudeCall(t *testing.T) {
 	if c, err := claudeCall([]byte(`{"hook_event_name":"UserPromptSubmit","prompt":"<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\nagent-hub read what"}`)); err != nil || c.Event != "" {
 		t.Error("waking a session is no news", c, err)
 	}
-	if c.Event != "stop" || len(c.Running) != 1 || c.Running[0].What != "check hotel lifts" {
+	if c.Event != "stop" || len(c.Running) != 1 || c.Running[0].What != "check hotel lifts" || c.Running[0].Watch || c.Timer {
 		t.Errorf("%+v", c)
+	}
+	if c := ccIn(t, "Stop", cxObject{"session_crons": []any{cxObject{"id": "c1", "schedule": "0 9 * * *", "prompt": "Look at the fares"}}}); !c.Timer {
+		t.Error("it has set itself a timer, and nobody knows")
+	}
+	if c := ccIn(t, "Stop", cxObject{"background_tasks": []any{cxObject{"type": "monitor", "description": "comments on the page"}}}); !c.Running[0].Watch {
+		t.Error("it only looks out for something, and counts as work")
 	}
 }
 

@@ -125,8 +125,9 @@ type State struct {
 	Done   bool      // it let the session go when that had stopped, and it has not gone on since with what was open
 	Lacks  []Demand  // what was not there when it did: they had told it to stop, or it cannot get on without them
 
-	News []News // arrived and not thought about yet
-	Seq  int    // number of the last one
+	Mail []Letter // what other sessions have written to it while it was at work, until the host brings that too
+	News []News   // arrived and not thought about yet
+	Seq  int      // number of the last one
 
 	Brief  Brief                // in force
 	N      int                  // its number; every new brief gets the next one
@@ -140,13 +141,14 @@ type State struct {
 	Woken  int                  // times it was sent back since anybody gave it work, or it was found to be fine
 	Woke   time.Time            // the last time
 	Waited time.Time            // when it was last sent back to wait for its helpers
-	Hung   map[string]time.Time // when it was told what nobody else tells it: that a helper or a session it launched is silent, by the file; "timer", "report": that it has to see to one
+	Hung   map[string]time.Time // when it was told what nobody else tells it: that a helper or a session it launched is silent, by the file; "timer", "report": that it has to see to one; "idle": that it stands still, since somebody last gave it work; "call": when the user was told that it waits for them, since they last spoke
 	Rang   time.Time            // when the timer last got it going that is there for those it launched
 	Asked  time.Time            // when a question to the user was last held back
 	Kept   int                  // how often that was, since they last spoke
 	Busy   time.Duration        // how long it has been at work since somebody last looked at what it does
 	List   list                 // its own task list
 	Past   []string             // what came of the last looks, one line each: the outsider has no memory of its own
+	Hands  []string             // what it had in hand at the last looks that found all of it to be part of the job
 
 	Nodes []string  // tree nodes it works on, the latest last
 	Maps  []string  // the projects whose map it was given since its memory was last cut down
@@ -275,9 +277,26 @@ func (s *State) recall(evs []Event) {
 	s.Said = s.Said[max(0, len(s.Said)-saidKeep):]
 }
 
+// brought notes that the host itself has now brought these letters. had are those that it has read here before, all says that there was
+// nothing else among them.
+func (s *State) brought(list []string) (had []Letter, all bool) {
+	for _, l := range list {
+		i := slices.IndexFunc(s.Mail, func(m Letter) bool { return squeeze(m.Text) == l })
+		if i < 0 {
+			continue
+		}
+		if s.Mail[i].Read {
+			had = append(had, s.Mail[i])
+		}
+		s.Mail = slices.Delete(s.Mail, i, i+1)
+	}
+	return had, len(had) == len(list)
+}
+
 // speaks notes what the user has said.
 func (s *State) speaks(text, said string) {
 	s.Began, s.Kept = time.Now(), 0
+	delete(s.Hung, "call")
 	s.news("user", text)
 	s.Said = append(s.Said, Words{s.Began, said})
 	s.Said = s.Said[max(0, len(s.Said)-saidKeep):]
@@ -300,6 +319,7 @@ func (s *State) turn(order bool) {
 	}
 	if s.Ended, s.Waits = (time.Time{}), false; order {
 		s.Cut = false
+		delete(s.Hung, "idle")
 	}
 }
 
