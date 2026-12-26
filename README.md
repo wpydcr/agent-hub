@@ -51,7 +51,7 @@ We looked for other causes in our own session logs. A thinking budget twenty tim
 | When | What happens |
 |---|---|
 | Something arrives | It is thought through in the background, which mostly takes 10 to 20 seconds. Meanwhile only the built-in tools for looking go on; all else waits, commands too, 50 seconds at most, 25 on Codex. |
-| It has been at it for ten minutes | The outsider asks one thing: is what the session does now still the job you gave it? If it has become another one, goes round in circles or does what you ruled out, the next action is held once, and the session reads what the job was and what it is doing instead. |
+| It has been at it for ten minutes | The outsider takes the things the session has in hand one by one and asks of each: is this still the job you gave it? When one of them has become another job, goes round in circles or does what you ruled out, the next action is held once, and the session reads which one to come off and what of the job nobody is at. |
 | Its memory was cut down | What you want and the limits you set are put in front of it again |
 | A helper starts | It gets your words as you typed them, not as somebody passed them on, and what you say while it is at work |
 | A helper has been silent for ten minutes | The session that waits for it is woken (Claude Code) |

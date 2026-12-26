@@ -145,8 +145,8 @@ func newsDoesNotPutTheLookOff(t *testing.T, who string) {
 }
 
 // Whoever is in the middle of it does not notice that it no longer leads to what they want. That is all the outsider is asked
-// when a session has been at it for a while. The session reads the answer before it goes on, once, and it does not pass for
-// their word.
+// when a session has been at it for a while, of each thing it is at: that one of them is right does not cover up for the next.
+// The session reads the answer before it goes on, once, and it does not pass for their word.
 func TestLosesSight(t *testing.T) {
 	st := onStage(t)
 	st.says(map[string]string{"news": moveBrief, "course": lostSight})
@@ -164,7 +164,7 @@ func TestLosesSight(t *testing.T) {
 		return st.write("sign.md")
 	}
 	a := later()
-	for _, want := range []string{"The job they gave: Move the clinic", "nobody has asked for it", "the fourteenth shade", "The whole move, on a house", "Their own words against it: lease first", "not their words", "Where is the lease?"} {
+	for _, want := range []string{"The job they gave: Move the clinic", "It ends in: Patients", "go on with that: Packing the archive", "Not part of it (lost sight): Finding the fourteenth shade", "would miss: nothing", "nobody is at it: The lease", "their own words against it: lease first", "not their words", "Where is the lease?"} {
 		if !strings.Contains(a.Deny, want) {
 			t.Errorf("the session does not hear %q in %q", want, a.Deny)
 		}

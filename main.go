@@ -13,7 +13,7 @@ import (
 
 // version is the day of the release; a second one on the same day gets a letter behind it. Each host has a copy of its
 // own, and nothing else tells which one is at work.
-const version = "2026-12-26e"
+const version = "2026-12-26f"
 
 const usage = "agent-hub " + version + ` keeps sessions of Claude Code and Codex on what you asked for.
 

@@ -18,9 +18,9 @@ var arrivedPrompt string
 //go:embed prompts/course.md
 var coursePrompt string
 
-// All arbitrary. An answer took 7 to 40 seconds in trials.
+// All arbitrary. Of 91 answers on Claude Code half took 17 seconds and the longest 39; on Codex 45 to 48 have been seen.
 const (
-	secondAfter = 30 * time.Second // nothing back by then: ask again, the first good answer counts
+	secondAfter = time.Minute // nothing back by then: ask again, the first good answer counts. Sooner pays twice and helps nobody: who waits is let go before
 	answerMax   = 90 * time.Second
 	routineMax  = 25 * time.Second
 	pastMax     = 12
@@ -177,7 +177,7 @@ func thinkOnce(ctx context.Context, h host, s State) {
 		next = " | they would say: " + b.Next
 	}
 	if b.Off != nil {
-		became = b.Off.Course + ": " + b.Off.At
+		became = names(b.Off.Hand, func(h Hand) string { return h.Course + ": " + h.What })
 	}
 	given := task(evs)
 	ordered := spoke || given != nil && slices.ContainsFunc(evs, func(e Event) bool { return e.Kind == "peer" && e.From == given.From && e.At.After(s.Looked) })

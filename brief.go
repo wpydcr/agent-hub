@@ -41,16 +41,25 @@ type Brief struct {
 
 // Course is where the work of a session leads that has been at it for a while.
 type Course struct {
-	Job     string `json:"job"`
-	Hangs   string `json:"hangs_on"`
-	At      string `json:"at"`
-	Cause   string `json:"cause"`
-	Open    string `json:"open"`
+	Job   string     `json:"job"`
+	Ends  string     `json:"ends_in"`
+	Cause string     `json:"cause"`
+	Hand  many[Hand] `json:"in_hand"`
+	Open  string     `json:"open"`
+	Say   string     `json:"say"`
+	Tell  string     `json:"tell_them"`
+}
+
+// Hand is one of the things a session is at. Each gets its own verdict: with one for all of them, the piece that is right
+// covered up for the others in 9 of 14 looks that let a session go on the wrong way.
+type Hand struct {
+	What    string `json:"what"`
+	Without string `json:"without"` // what they would miss if it came off
 	Against string `json:"against"`
 	Course  string `json:"course"`
-	Say     string `json:"say"`
-	Tell    string `json:"tell_them"`
 }
+
+func (h Hand) on() bool { return strings.Contains(strings.ToLower(h.Course), "on its way") }
 
 type Demand struct {
 	Must  string `json:"must"`
@@ -170,14 +179,17 @@ func (b Brief) steered(reply string, evs []Event) (Brief, error) {
 	if err := object(reply, &c); err != nil {
 		return b, err
 	}
-	if quote, by, _ := whose(c.Against, evs); by == "" { // nothing is forbidden in their name that they never said
-		c.Against = quote
-	} else {
-		c.Against = ""
+	c.Hand = slices.DeleteFunc(c.Hand, func(h Hand) bool { return h.What == "" || h.Course == "" })
+	if len(c.Hand) == 0 {
+		return b, errors.New("nothing about what it is at: " + tail(reply, 200))
 	}
-	on := strings.Contains(strings.ToLower(c.Course), "on its way")
-	if !on && (c.Course == "" || c.At == "" || c.Say == "") {
-		return b, errors.New("nothing about where it leads: " + tail(reply, 200))
+	on := true
+	for i, h := range c.Hand {
+		quote, by, _ := whose(h.Against, evs)
+		if by != "" { // nothing is forbidden in their name that they never said
+			quote = ""
+		}
+		c.Hand[i].Against, on = quote, on && h.on()
 	}
 	b.Leave, b.Again, b.Next, b.Tell, b.Drop, b.Show, b.Do, b.Off = yes(on), false, c.Say, c.Tell, "", "", nil, &c
 	return b, nil
@@ -381,7 +393,11 @@ func (b Brief) came(last Brief) string {
 		}
 	}
 	if b.Off != nil {
-		p = append(p, fmt.Sprintf("told it %q: %s", b.Off.Course, b.Off.At))
+		for _, h := range b.Off.Hand {
+			if !h.on() {
+				p = append(p, fmt.Sprintf("told it %q: %s", h.Course, h.What))
+			}
+		}
 	}
 	if b.Drop != "" {
 		p = append(p, "told it to stop: "+b.Drop)
@@ -414,8 +430,8 @@ func (b Brief) at(moment string) Brief {
 // with whatever else it has to know at that moment.
 func (b Brief) hand(what, known string) string {
 	if b.Off != nil {
-		return "agent-hub held this back so that you read this first: somebody who has not followed you looked at where this is going, and it does not get them there.\n\n" + b.Off.String() + known +
-			"\nOne more step of the same kind does not mend that. Go back to the job they gave: what has to be different so that what it hangs on holds? Of what you have in hand or have given to others, go on with what gets at that, drop the rest and call back whoever is out for it. If what you were about to do is part of it, do it again. Do not answer this."
+		return "agent-hub held this back so that you read this first: somebody who has not followed you looked at what you have in hand, and not all of it is the job they gave.\n\n" + b.Off.String() + known +
+			"\nCome off what is not part of it, call back whoever is out for that, and put nothing of the same kind in its place. Where you were mending spots, get at what brings them about. Settle the rest from the end back: what does the job end in, and what closes the gap to that? If what you were about to do is part of it, do it again. Do not answer this."
 	}
 	text := b.String() + known
 	switch what {
@@ -429,8 +445,16 @@ func (b Brief) hand(what, known string) string {
 }
 
 func (c Course) String() (s string) {
-	for _, l := range [][2]string{{"The job they gave", c.Job}, {"It stands or falls with", c.Hangs}, {"The job you are doing by now", c.At}, {"What brings about what they complain of", c.Cause}, {"What is still open of theirs when all of that comes off", c.Open},
-		{"Their own words against it", c.Against}, {"What they would say if they looked in now (a guess: not their words, and it allows nothing)", c.Say}} {
+	lines := [][2]string{{"The job they gave", c.Job}, {"It ends in", c.Ends}, {"What brings about what they complain of", c.Cause}}
+	for _, h := range c.Hand {
+		if h.on() {
+			lines = append(lines, [2]string{"Part of it, go on with that", h.What})
+		} else {
+			lines = append(lines, [2]string{"Not part of it (" + h.Course + ")", h.What}, [2]string{"- without it they would miss", h.Without}, [2]string{"- their own words against it", h.Against})
+		}
+	}
+	for _, l := range append(lines, [2]string{"Part of it, and nobody is at it", c.Open},
+		[2]string{"What they would say if they looked in now (a guess: not their words, and it allows nothing)", c.Say}) {
 		if l[1] != "" {
 			s += l[0] + ": " + oneLine(l[1]) + "\n"
 		}

@@ -15,7 +15,7 @@ One call to the model your session uses, with that material and [one question](.
 It has no tools, no memory and no history with the session. That is the point.
 
 - **When something arrives**, it says what you want, what is still missing, which limits you set, and what is there to be read or found that the session has not looked at yet. How to get there is up to the session, which knows the work. A report from a helper or a letter from another session gets a small question first: does it change anything? Mostly it does not, and that is all it costs.
-- **When a session has been at it for ten minutes**, it gets [a shorter question](../prompts/course.md): what job did they give the session, what job is it doing by now, and does that move the one thing everything hangs on? It sees all your words and the limits you set, but not its own list of what is missing: going down a list is how a session loses its way. When it has nothing better to say than "go on", nobody hears of it.
+- **When a session has been at it for ten minutes**, it gets [a shorter question](../prompts/course.md): what job did they give the session, and what does a job like that end in? Then it writes down each thing the session has in hand and says of each by itself what you would miss without it, whether words of yours forbid it, and whether it is still that job. One verdict on everything would let the piece that is right cover up for the others. It sees all your words and the limits you set, but not its own list of what is missing: going down a list is how a session loses its way. When it has nothing better to say than "go on", nobody hears of it.
 - **When a session has stopped**, it also gets the beginning of the files the session wrote, and says what is left to do. Or it says nothing. It is told how often the session was sent back already. In Codex, where nobody hears of it by itself, it is also told whether the session that launched this one was ever written to, and when a timer last rang.
 - **When a session looks after others that it has launched**, the outsider also sees how each of them is doing: at work, stopped and what is still missing there, ended with an error, or silent for how long. "Nothing is missing" holds only until one of them stops or goes silent.
 
@@ -28,7 +28,7 @@ What a session refuses for reasons of safety, or because a permission was denied
 | Moment | What the hook does |
 |---|---|
 | Something has arrived (from you, a helper or another session) and the session acts | Everything but the host's own tools for looking waits until it has been thought through, commands and connectors too: at most 50 seconds on Claude Code, 25 on Codex. If there is something the session has to know, the action is refused once and the session is shown it. Whatever it had started in the same go is refused too, so that it reads first. If nothing has to change, or the time is up, the action goes through. So does a command when you only asked something. |
-| Ten minutes of work without a look at what it does | The outsider looks again while the session goes on. Short turns add up, and nothing that comes in puts this off. When the work has become another job than the one you gave, mends one spot after another or does what you ruled out, the next action is refused once: the session reads what the job was, what it is doing instead and your own words against it. You get one line. |
+| Ten minutes of work without a look at what it does | The outsider looks again while the session goes on. Short turns add up, and nothing that comes in puts this off. When one of the things it has in hand has become another job than the one you gave, mends one spot after another or does what you ruled out, the next action is refused once: the session reads what the job is, which of them to go on with and which to come off, with your own words against it. You get one line. |
 | The session's memory was cut down, or it is opened again | What you want, what is owed and the limits you set are put in front of it again. |
 | A helper starts | It gets your last messages, word for word, what you want and the limits you set. So do helpers of its own. What you say while it is at work reaches it at its next command or change. |
 | A helper the session waits for writes nothing for ten minutes | Claude Code only: the session is woken and told. |
@@ -39,7 +39,7 @@ What a session refuses for reasons of safety, or because a permission was denied
 
 Between two looks no single action is judged: a broken limit can go unnoticed for ten minutes. What cannot be taken back, such as sending or paying, is for the host's own permission check; agent-hub does not guard it.
 
-When a call takes more than 30 seconds, a second one starts and the first good answer counts. When none comes, or your quota is used up, the session goes on without it, and a line tells you so at its next command or change. On Claude Code a check at a stop that failed is tried again, after a minute at first and then less and less often.
+When a call takes more than a minute, a second one starts and the first good answer counts. When none comes, or your quota is used up, the session goes on without it, and a line tells you so at its next command or change. On Claude Code a check at a stop that failed is tried again, after a minute at first and then less and less often.
 
 ## The tree
 

@@ -216,9 +216,10 @@ const (
 )
 
 const (
-	onItsWay  = `{"job":"Move the clinic","at":"Reading the lease","course":"on its way","say":"Fine, go on.","tell_them":"It is on its way."}`
-	lostSight = `{"job":"Move the clinic into the new building","hangs_on":"The lease, and nobody has asked for it","at":"Finding the fourteenth shade for the sign","cause":"Nobody has rung the landlord",
-"open":"The whole move, on a house that is not theirs yet","against":"lease first","course":"lost sight","say":"Who cares about the sign? Where is the lease?","tell_them":"I told it to leave the sign and get the lease."}`
+	onItsWay  = `{"job":"Move the clinic","in_hand":[{"what":"Reading the lease","without":"Whether they may move at all","course":"on its way"}],"say":"Fine, go on.","tell_them":"It is on its way."}`
+	lostSight = `{"job":"Move the clinic into the new building","ends_in":"Patients in the new rooms","cause":"Nobody has rung the landlord",
+"in_hand":[{"what":"Packing the archive","without":"The move","course":"on its way"},{"what":"Finding the fourteenth shade for the sign","without":"nothing","against":"lease first","course":"lost sight"}],
+"open":"The lease, on a house that is not theirs yet","say":"Who cares about the sign? Where is the lease?","tell_them":"I told it to leave the sign and get the lease."}`
 )
 
 // The first change after the user spoke waits for the brief, is refused once with it, and goes through

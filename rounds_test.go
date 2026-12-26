@@ -57,7 +57,7 @@ func (st *stage) rings() {
 }
 
 // A timer gets it going once an hour, for a few minutes each time. That adds up: after ten minutes of work somebody looks at what it
-// does, and again after ten more. The hours between do not count.
+// does, and again after ten more. The hours between do not count. The map hears of it as often, and not each time it has run a check.
 func TestShortTurns(t *testing.T) {
 	for _, codex := range []bool{false, true} {
 		for each, want := range map[time.Duration]int32{3 * time.Minute: 2, time.Minute: 0} {
@@ -73,6 +73,7 @@ func TestShortTurns(t *testing.T) {
 				t.Fatal("it was not let go, so this tries nothing")
 			}
 			looks := st.timed()
+			st.grown.Store(0)
 			for range 8 {
 				st.later(time.Hour)
 				st.rings()
@@ -83,8 +84,8 @@ func TestShortTurns(t *testing.T) {
 				st.call("stop", Call{Text: "One more has said no. We go on as planned."})
 				st.busy.Wait()
 			}
-			if n := looks.Load(); n != want {
-				t.Errorf("on Codex %v, at work eight times for %v: looked at %d times, want %d", codex, each, n, want)
+			if n, maps := looks.Load(), st.grown.Load(); n != want || maps != want {
+				t.Errorf("on Codex %v, at work eight times for %v: looked at %d times and %d times on the map, want %d", codex, each, n, maps, want)
 			}
 		}
 	}
@@ -100,10 +101,7 @@ func TestDoneStaysDone(t *testing.T) {
 	st.write("todo.md")
 	st.call("stop", Call{Text: "We are in, the first patient came at nine."})
 	st.calls.Store(0)
-	st.grown.Store(0)
-	for i := range 3 { // the map was brought up to date just now, two hours ago, and by the last round
-		grew := time.Now().Add(-time.Duration(i%2) * 2 * time.Hour)
-		change("claude", "s1", func(s *State) { s.Grew = grew })
+	for range 3 {
 		st.call("news", Call{Text: "<task-notification> the movers have left"})
 		st.busy.Wait()
 		st.call("before", Call{Tool: "Bash", Input: cxObject{"command": "rm -r boxes"}})
@@ -111,9 +109,6 @@ func TestDoneStaysDone(t *testing.T) {
 	}
 	if st.calls.Load() != 3 {
 		t.Error("three small questions about three notes would do, it asked", st.calls.Load())
-	}
-	if st.grown.Load() != 1 {
-		t.Error("what it does after that gets on the map once an hour, not never and not each time:", st.grown.Load())
 	}
 	st.call("news", Call{User: true, Text: "Now the waiting room."})
 	st.busy.Wait()

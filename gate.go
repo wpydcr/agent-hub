@@ -478,9 +478,6 @@ func judged(h host, c Call, s State) (a Answer) {
 	answered := known && strings.TrimSpace(c.Text) != "" && !s.Acted.After(s.Began) && (s.Brief.idle() || len(s.Brief.open()) == 0)
 	if !quiet.After(s.Looked) && (s.Done || answered) {
 		note(s.name() + " stop: not looked at, it was done before or did nothing but answer")
-		if s.Acted.After(s.Grew) && time.Since(s.Grew) > time.Hour { // arbitrary: a timer may get it going all day
-			launch("grow", h.name, c.Session)
-		}
 		return a
 	}
 	was := len(s.Brief.open()) // the result may be the reply itself, and no tool is needed for that
