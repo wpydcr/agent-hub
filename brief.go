@@ -14,11 +14,15 @@ import (
 	"unicode/utf8"
 )
 
-//go:embed prompts/think.md
-var thinkPrompt string
+//go:embed prompts/start.md
+var startPrompt string
 
-// Brief is what the outsider hands over: what the user wants, what of it is there, what they set. Only
-// about a session that has stopped does it also say how to go on. Or nothing has to change.
+// Kept for callers that used the old name. Session decisions use startPrompt,
+// arrivedPrompt, coursePrompt, and stopPrompt separately.
+var thinkPrompt = startPrompt
+
+// Brief is the small decision the outsider hands over. The goal is fixed for the
+// lifetime of a session. A new goal belongs to a new session.
 type Brief struct {
 	Leave yes          `json:"leave,omitempty"`
 	Next  string       `json:"next,omitempty"` // what the user would say now; it settles whether anything has to be said
@@ -40,8 +44,7 @@ type Brief struct {
 	Off   *Course      `json:"off,omitempty"` // kept by the program: the session has come off what they want, and has to hear that
 }
 
-// Goal is the job they gave, settled once. Whoever looks later measures against it. A look that has to work the job out
-// afresh takes it from what the session is at by then.
+// Goal is the job they gave at the start. Later looks measure against it.
 type Goal struct {
 	Job    string       `json:"job"`
 	Kind   string       `json:"kind"` // what a job with that verb ends in, a key of over
@@ -84,39 +87,30 @@ func (g Goal) String() string {
 // said since the goal was set counts, for they come back to what was missed. A letter changes nothing, also not one of the session that
 // launched this one: when that one has come off the way, this one must not follow it.
 func (b Brief) settle(last *Goal, evs []Event) Brief {
-	g := b.Goal
-	b.Goal = last
-	if g == nil && b.Want != "" {
-		g = &Goal{Job: b.Want}
+	// A session has one target. Do not let a later complaint, example, or
+	// model-generated rewrite replace it. The first look is the only look that
+	// may create the target.
+	if last != nil {
+		b.Goal = last
+		b.Want = last.Job
+		return b
 	}
-	var until time.Time
-	changes := last == nil
-	for _, e := range evs {
-		if !e.human() && !(e.Kind == "goal" && e.From == "user") {
-			continue
-		}
-		if e.At.After(until) {
-			until = e.At
-		}
-		if g != nil && last != nil && e.At.After(last.Set) {
-			_, to := find(e.Text, g.Quote)
-			changes = changes || to > 0
-		}
-	}
-	spoke := last == nil || until.After(last.At)
-	if g != nil && g.Job != "" && changes && spoke {
-		g.At, g.Set, b.Goal = until, until, g
-		if b.Size != "answer" && b.Size != "small" { // where it ends they always hear
-			b.Tell = strings.TrimSpace(firstOf(g.Tell, b.Tell, g.Job) + " " + firstOf(g.Over, g.Ends))
-		} else if b.Drop == "" { // over before they have read a line about it
-			b.Tell = ""
-		}
-		g.Quote, _, _ = whose(g.Quote, evs)
-	} else if last != nil && spoke {
-		kept := *last
-		kept.At, b.Goal = until, &kept
+	if b.Goal == nil && b.Want != "" {
+		b.Goal = &Goal{Job: b.Want}
 	}
 	if b.Goal != nil {
+		if b.Goal.Set.IsZero() {
+			when := time.Time{}
+			for _, e := range evs {
+				if e.human() && e.At.After(when) {
+					when = e.At
+				}
+			}
+			if when.IsZero() {
+				when = time.Now()
+			}
+			b.Goal.Set, b.Goal.At = when, when
+		}
 		b.Want = b.Goal.Job
 	}
 	return b
@@ -127,12 +121,13 @@ func (b Brief) idles() bool { return b.Size == "answer" && b.Drop == "" && b.Off
 
 // Course is where the work of a session leads that has been at it for a while.
 type Course struct {
-	Job   string     `json:"job"` // kept by the program: the goal it was measured against
-	Cause string     `json:"cause"`
-	Hand  many[Hand] `json:"in_hand"`
-	Open  string     `json:"open"`
-	Say   string     `json:"say"`
-	Tell  string     `json:"tell_them"`
+	Job   string      `json:"job"` // kept by the program: the goal it was measured against
+	Cause string      `json:"cause"`
+	Hand  many[Hand]  `json:"in_hand"`
+	Share many[Piece] `json:"share,omitempty"`
+	Open  string      `json:"open"`
+	Say   string      `json:"say"`
+	Tell  string      `json:"tell_them"`
 }
 
 // on: all it has in hand is part of the job.
@@ -259,10 +254,19 @@ func parseBrief(reply string, evs []Event) (b Brief, err error) {
 	if err = object(reply, &b); err != nil || b.Leave {
 		return b, err
 	}
+	// The model may know the old schema, but these fields create cross-round
+	// memory and side work. The current record is the only source of truth.
+	b.Owed, b.Holds, b.Done = nil, nil, nil
+	if b.Goal != nil {
+		b.Goal.Beside = nil
+	}
 	b.Bar = slices.DeleteFunc(b.Bar, func(d Demand) bool { return d.Must == "" })
 	for i := range b.Bar {
 		d := &b.Bar[i]
-		d.Quote, d.By, _ = whose(d.Quote, evs)
+		quote, ok := d.Quote, false
+		if d.Quote, d.By, ok = whose(quote, evs); !ok { // a limit needs it word for word: with one word more or less it may forbid the opposite
+			d.Quote = meant(quote, evs)
+		}
 	}
 	holds := b.Holds
 	b.Holds = nil
@@ -279,9 +283,6 @@ func parseBrief(reply string, evs []Event) (b Brief, err error) {
 			}
 			b.Holds = append(b.Holds, h)
 		}
-	}
-	if len(b.Bar)+len(b.Do) == 0 && b.Size != "answer" { // whether there is a goal, settle knows
-		return b, errors.New("the brief says nothing: " + tail(reply, 200))
 	}
 	return b, nil
 }
@@ -302,12 +303,18 @@ func (b Brief) steered(reply string, evs []Event) (Brief, error) {
 		if by != "" { // nothing is forbidden in their name that they never said
 			quote = ""
 		}
-		c.Hand[i].Against = quote
+		if c.Hand[i].Against = quote; quote == "" && strings.EqualFold(verdict.FindString(h.Course), "against them") {
+			c.Hand[i].Course = "on its way (no words of theirs are against it)" // that verdict is nothing but their words
+			c.Say = ""                                                          // it was guessed from the same
+		}
 	}
 	if b.Goal != nil {
 		c.Job = b.Goal.String()
 	}
-	b.Leave, b.Again, b.Next, b.Tell, b.Drop, b.Show, b.Do, b.Off = yes(c.on()), false, c.Say, c.Tell, "", "", nil, &c
+	c.Share = slices.DeleteFunc(c.Share, func(p Piece) bool { return !p.out() })
+	// A normal on-course look is silent. A drift or a large independent piece
+	// must be stored so the next action can carry one line or dispatch it.
+	b.Leave, b.Again, b.Next, b.Tell, b.Drop, b.Show, b.Do, b.Off = yes(c.on() && len(c.Share) == 0 && c.Say == ""), false, c.Say, c.Tell, "", "", c.Share, &c
 	return b, nil
 }
 
@@ -392,13 +399,7 @@ func whose(quote string, evs []Event) (as, by string, ok bool) {
 // likes to put its own kind of comma into it. A piece of a word is no word.
 func find(s, q string) (from, to int) {
 	want := []rune(squeeze(q))
-	var have []rune
-	var at []int
-	for i, r := range s {
-		if x := squeeze(string(r)); x != "" {
-			have, at = append(have, []rune(x)[0]), append(at, i)
-		}
-	}
+	have, at := bare(s)
 	for i := 0; len(want) > 0 && i+len(want) <= len(have); i++ {
 		if !slices.Equal(have[i:i+len(want)], want) {
 			continue
@@ -410,6 +411,68 @@ func find(s, q string) (from, to int) {
 		}
 	}
 	return 0, 0
+}
+
+// bare is what of a text counts in a quote, and where each letter of it stands.
+func bare(s string) (have []rune, at []int) {
+	for i, r := range s {
+		if x := squeeze(string(r)); x != "" {
+			have, at = append(have, []rune(x)[0]), append(at, i)
+		}
+	}
+	return have, at
+}
+
+// meant is the sentence of theirs that a quote stands for in which up to one letter in eight is wrong, three at most, or nothing. What
+// comes back is what they said and never the quote: one letter can turn it into the opposite. Of 647 quotes from real work
+// one was wrong like that, by one letter in 33; of those found nowhere the nearest was 6 off in 20.
+func meant(quote string, evs []Event) (as string) {
+	want := []rune(squeeze(quote))
+	if len(want) == 0 { // nothing was quoted, and nothing stands everywhere
+		return ""
+	}
+	least := min(3, len(want)/8) + 1
+	type part struct{ off, from int } // so many letters are wrong when it begins there
+	for _, e := range evs {
+		if !e.human() && !(e.Kind == "goal" && e.From == "user") {
+			continue
+		}
+		have, at := bare(e.Text)
+		best := make([]part, len(want)+1) // for each length of the quote, the best part of the text that ends here
+		for i := range best {
+			best[i].off = i
+		}
+		for j, r := range have {
+			last := best[0]
+			best[0].from = j + 1
+			for i, w := range want {
+				p := last
+				if w != r {
+					p.off++
+				}
+				last = best[i+1]
+				for _, x := range []part{last, best[i]} {
+					if x.off+1 < p.off {
+						p = part{x.off + 1, x.from}
+					}
+				}
+				best[i+1] = p
+			}
+			if p := best[len(want)]; p.off < least {
+				from, to := at[p.from], at[j]+utf8.RuneLen(r)
+				for splits(e.Text, from) {
+					_, n := utf8.DecodeLastRuneInString(e.Text[:from])
+					from -= n
+				}
+				for splits(e.Text, to) {
+					_, n := utf8.DecodeRuneInString(e.Text[to:])
+					to += n
+				}
+				least, as = p.off, clauseOf(e.Text, from, to)
+			}
+		}
+	}
+	return as
 }
 
 // splits says whether a place in a text is in the middle of a word. In some scripts nobody can tell.
@@ -479,38 +542,11 @@ func (b Brief) standing() (lines []string) {
 // have turned to something else: that must not make anybody forget what they are owed or what they set.
 // Nor must it get lost that they asked for more at once than a session can keep in view.
 func (b Brief) carry(last Brief) Brief {
-	b.Owed = nil
-	first := min(barMax, len(b.Bar))
-	n := 0
-	stays := func() bool { n++; return !slices.Contains(b.Done, n) }
-	old, now := last.open(), time.Now()
-	quotes := func(d Demand) string { return squeeze(d.Quote) }
-	rests := func(h Hold) string { return squeeze(h.Quote) }
-	for i := range b.Bar {
-		if b.Bar[i].Since = now; last.Want == "" && len(old) == 0 {
-			continue
-		}
-		for _, d := range slices.Concat(old, last.Bar) {
-			if d.Must == b.Bar[i].Must || same(b.Bar[i], b.Bar, d, old, quotes) {
-				b.Bar[i].Since = d.Since
-				break
-			}
-		}
+	// Old briefs are not a second task list. Keep only the current user words.
+	b.Owed, b.Holds, b.Done = nil, nil, nil
+	if len(b.Bar) > barMax {
+		b.Bar = b.Bar[:barMax]
 	}
-	for _, d := range old {
-		if stays() && !slices.ContainsFunc(b.Bar, func(x Demand) bool { return x.Must == d.Must || same(x, b.Bar, d, old, quotes) }) {
-			b.Owed = append(b.Owed, d)
-		}
-	}
-	var holds []Hold
-	for _, h := range last.Holds {
-		if stays() && !slices.ContainsFunc(b.Holds, func(x Hold) bool { return x.Rule == h.Rule || same(x, b.Holds, h, last.Holds, rests) }) {
-			holds = append(holds, h)
-		}
-	}
-	b.Bar, b.Owed = b.Bar[:first], append(b.Owed, missing(b.Bar[first:])...)
-	b.Holds = append(holds, b.Holds...)
-	b.Owed, b.Holds, b.Done = b.Owed[max(0, len(b.Owed)-owedMax):], b.Holds[max(0, len(b.Holds)-holdsMax):], nil
 	return b
 }
 

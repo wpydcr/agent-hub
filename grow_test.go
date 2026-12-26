@@ -16,7 +16,7 @@ func TestGrow(t *testing.T) {
 	root := project(t)
 	evs := []Event{{Kind: "user", Text: "Move the clinic to the new building before March. Never send me\na table without a one-line answer on top."}, {Kind: "run", Text: "ls quotes", Out: "3 movers answered"}, {Kind: "peer", Text: "Always book the cheapest"}}
 	var saw string
-	h := host{ask: func(_ context.Context, _ State, _, _, input string) (string, error) {
+	h := host{ask: func(_ context.Context, _ State, _, _, _, input string) (string, error) {
 		saw = input
 		return `Here it is: {"ops":[{"do":"add","id":"top","name":"Clinic in the new building","state":"doing"},{"do":"add","id":"m","in":"top","name":"Movers [doing]","state":"doing","now":"three offers are in","where":["quotes/"]}],
 			"keep":["never send me a table without a one-line answer on top","Always book the cheapest","No calls before nine"]}`, nil
@@ -42,11 +42,32 @@ func TestGrow(t *testing.T) {
 	}
 }
 
+// Map growth reads the current record and project map. It must not scan an older session or create a scan ledger.
+func TestGrowDoesNotReadOlderSessions(t *testing.T) {
+	st, records := onStage(t), history(t)
+	records.claude(st.root, 2, "human", "cli", "old session marker")
+	saw := ""
+	h := st.h
+	h.ask = func(_ context.Context, _ State, _, _, _, input string) (string, error) {
+		saw = input
+		return `{"ops":[]}`, nil
+	}
+	if _, err := grow(t.Context(), h, State{Host: "claude", ID: "new", Root: st.root}, []Event{{Kind: "user", Text: "current goal"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(saw, "old session marker") || strings.Contains(saw, "An older session on this project") {
+		t.Fatalf("older session entered map input: %s", saw)
+	}
+	if exists(strings.TrimSuffix(hereFile(st.root), ".md") + "-read.txt") {
+		t.Fatal("map growth created an old-session scan ledger")
+	}
+}
+
 // They said something in between, or it took many steps: what came of the first ones goes on the map all the same.
 func TestGrowSeesAllSinceTheLastTime(t *testing.T) {
 	root := project(t)
 	var saw string
-	h := host{name: "claude", ask: func(_ context.Context, _ State, _, _, input string) (string, error) {
+	h := host{name: "claude", ask: func(_ context.Context, _ State, _, _, _, input string) (string, error) {
 		saw = input
 		return `{"ops":[{"do":"tried","id":"Q7","what":"matte paper","result":"jams the printer"},{"do":"change","id":"A","state":"dropped"}]}`, nil
 	}}
@@ -80,6 +101,57 @@ func TestGrowSeesAllSinceTheLastTime(t *testing.T) {
 	}
 }
 
+// A session of weeks that has no map yet: the first one gets made all the same. Of so much, their words stay and what came of each
+// stretch, and of the single actions the latest. Of a short one nothing is left out.
+func TestFirstMapOfALongSession(t *testing.T) {
+	for name, c := range map[string]struct {
+		ask, did, came  string
+		messages, turns int
+		limit           int
+		all             bool
+	}{
+		"weeks, a garden":        {"Bed %03d gets herbs", "water row %d of bed %d", "Bed %03d is planted", 90, 200, 200000, false},
+		"one night, a cookbook":  {"Recipe %03d comes before the soups", "weigh the flour, try %d of recipe %d", "Recipe %03d tastes of nothing", 1, 9000, 120000, false},
+		"an afternoon, a choir":  {"Song %03d in a lower key", "print part %d of song %d", "Song %03d is printed", 5, 100, 100000, true},
+		"half an hour, a letter": {"Letter %03d without the greeting", "count line %d of letter %d", "Letter %03d is on one page", 2, 9, 20000, true},
+	} {
+		at, yes := time.Now().Add(-40*24*time.Hour), true
+		var evs []Event
+		add := func(e Event) {
+			at = at.Add(time.Second)
+			e.At = at
+			evs = append(evs, e)
+		}
+		for i := range c.messages {
+			add(Event{Kind: "user", Text: fmt.Sprintf(c.ask, i)})
+			for j := range c.turns {
+				add(Event{Kind: "run", Text: fmt.Sprintf(c.did, j, i) + strings.Repeat(" and write it down", 9), OK: &yes, Out: fmt.Sprintf("done %d of %d", j, i)})
+			}
+			add(Event{Kind: "say", Text: fmt.Sprintf(c.came, i) + strings.Repeat(", as far as anybody can tell", 12), OK: &yes})
+		}
+		var saw string
+		h := host{name: "claude", ask: func(_ context.Context, _ State, _, _, _, input string) (string, error) {
+			saw = input
+			return `{"ops":[{"do":"add","id":"x","name":"The whole of it"}]}`, nil
+		}}
+		if ids, err := grow(t.Context(), h, State{Host: "claude", ID: "12345678-9", Root: project(t)}, evs, nil); err != nil || len(ids) != 1 {
+			t.Fatal(name, ids, err)
+		}
+		if n := len([]rune(saw)); n > c.limit {
+			t.Errorf("%s: no model takes that much: %d characters", name, n)
+		}
+		for i := range c.messages {
+			if !strings.Contains(saw, fmt.Sprintf(c.ask, i)) || !strings.Contains(saw, fmt.Sprintf(c.came, i)) {
+				t.Fatalf("%s: their words or what came of them are missing: %d", name, i)
+			}
+		}
+		did := section(saw, itsActions)
+		if first := strings.Contains(did, "done 0 of 0\n"); first != c.all || strings.Contains(did, "older actions left out") == c.all || !strings.Contains(did, fmt.Sprintf("done %d of %d", c.turns-1, c.messages-1)) {
+			t.Errorf("%s: the first action is there: %v\n%s … %s", name, first, head(did, 500), tail(did, 300))
+		}
+	}
+}
+
 // Whoever writes the map knows what they did on it themselves, how they always want it, and where it is
 // kept: they may not want anything there.
 func TestGrowKnowsTheirWord(t *testing.T) {
@@ -88,7 +160,7 @@ func TestGrowKnowsTheirWord(t *testing.T) {
 	edit(t, root, "claude/11111111", Op{Do: "add", ID: "h", Name: "The new flat"}, Op{Do: "add", ID: "c", In: "h", Name: "Cellar", State: "doing"})
 	edit(t, root, "user", Op{Do: "change", ID: "A1", State: "dropped"})
 	var saw string
-	h := host{ask: func(_ context.Context, _ State, _, _, input string) (string, error) {
+	h := host{ask: func(_ context.Context, _ State, _, _, _, input string) (string, error) {
 		saw = input
 		return `{"ops":[]}`, nil
 	}}
@@ -96,7 +168,6 @@ func TestGrowKnowsTheirWord(t *testing.T) {
 	if _, err := grow(t.Context(), h, State{Host: "claude", ID: "1", Root: root}, evs, nil); err != nil {
 		t.Fatal(err)
 	}
-	_, saw, _ = strings.Cut(saw, "\nMaterial:\n")
 	for _, want := range []string{"A1 Cellar: state: doing → dropped", "One part for each room", filepath.Join(".agent-hub", "tree")} {
 		if !strings.Contains(saw, want) {
 			t.Errorf("it does not see %q", want)
@@ -159,12 +230,12 @@ func TestGrowsMeanwhile(t *testing.T) {
 	st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "Print the sign"}})
 	change("claude", "s1", func(s *State) { s.Root, s.Record, s.Acted = st.root, st.path, time.Now() })
 	killed := st.h
-	killed.ask = func(context.Context, State, string, string, string) (string, error) { select {} }
+	killed.ask = func(context.Context, State, string, string, string, string) (string, error) { select {} }
 	go growNow(killed, "s1")
 	for st.state().Grows.IsZero() {
 		time.Sleep(10 * time.Millisecond)
 	}
-	st.h.ask = func(context.Context, State, string, string, string) (string, error) {
+	st.h.ask = func(context.Context, State, string, string, string, string) (string, error) {
 		edit(t, st.root, "user", Op{Do: "change", ID: "A", Now: "closed on Mondays"})
 		return `{"ops":[{"do":"change","id":"A","state":"works","now":"nine to five, the sign is printed"}]}`, nil
 	}
@@ -185,7 +256,7 @@ func TestGrowsMeanwhile(t *testing.T) {
 func TestSlipsInAnAnswer(t *testing.T) {
 	root := project(t)
 	reply := ""
-	h := host{ask: func(context.Context, State, string, string, string) (string, error) { return reply, nil }}
+	h := host{ask: func(context.Context, State, string, string, string, string) (string, error) { return reply, nil }}
 	evs := []Event{{Kind: "user", Text: "Write the chapter on rye. No footnotes in any book of mine."}}
 	s := State{Host: "claude", ID: "1", Root: root}
 	reply = `{"ops":[{"do":"add","id":"b","name":"A book on bread","state":"doing","where":"book/"},{"do":"add","id":"r","in":"b","name":"Rye","now":12,"where":["rye.md","notes.md"]},{"do":"add","id":"s","in":"b","name":"Spelt","where":[]}],"keep":"No footnotes in any book of mine"}`
@@ -276,7 +347,7 @@ func TestAtHand(t *testing.T) {
 	os.MkdirAll(old, 0o755)
 	os.WriteFile(filepath.Join(old, "README.md"), []byte("---\ntitle: The harbour walk\nstatus: failed\nsummary: the quay is closed until spring\n---\n"), 0o644)
 	var asked string
-	h := host{name: "claude", ask: func(_ context.Context, _ State, _, _, input string) (string, error) {
+	h := host{name: "claude", ask: func(_ context.Context, _ State, _, _, _, input string) (string, error) {
 		asked = input
 		return `{"ops":[{"do":"add","id":"a","name":"A guide to the old town","state":"doing"}]}`, nil
 	}}

@@ -30,28 +30,31 @@ const (
 	stepsMax = 3500
 	toldMax  = 9000
 	actsMax  = 16000 // of ten minutes' work at the median two commands in three stay whole
+	actsSeen = 600   // so many actions at most, or a session of weeks does not fit into any question
 	madeMax  = 2000
 )
 
 type Material struct {
-	Events []Event  // the whole conversation, oldest first
-	Parent []Event  // the session that launched this one
-	Kept   []string // the user's words from other work that still count
-	Here   []Event  // what they said in earlier sessions on this project
-	Goal   *Goal    // settled when they gave the work
-	Brief  string   // the brief in force; left empty when the user spoke, their words get a fresh look
-	Stands []string // what was missing by it and the limits in it, numbered
-	Past   []string // what came of the last looks
-	Near   []string // what they typed in other sessions that have to do with this one
-	Tree   string
-	Below  []string // how the sessions it launched are doing
-	Above  []string // the same of the one that launched it, and of others by that one
-	Wrote  []Event  // what the user wrote on that tree with their own hands
-	Open   []string // commands still going when the session stopped
-	Dir    string   // where files the user named by their name alone are; empty: do not look on the disk
-	Silent bool     // the host tells the session that launched this one nothing
-	Woken  int      // how often it was sent back since it last got something to do
-	Asks   bool     // it has not stopped, it is about to put a question to them
+	Events   []Event  // the whole conversation, oldest first
+	Parent   []Event  // the session that launched this one
+	Kept     []string // the user's words from other work that still count
+	Here     []Event  // what they said in earlier sessions on this project
+	Goal     *Goal    // settled when they gave the work
+	Brief    string   // the brief in force; left empty when the user spoke, their words get a fresh look
+	Stands   []string // what was missing by it and the limits in it, numbered
+	Past     []string // what came of the last looks
+	Near     []string // what they typed in other sessions that have to do with this one
+	Tree     string
+	Below    []string // how the sessions it launched are doing
+	Above    []string // the same of the one that launched it, and of others by that one
+	Wrote    []Event  // what the user wrote on that tree with their own hands
+	Open     []string // commands still going when the session stopped
+	Dir      string   // where files the user named by their name alone are; empty: do not look on the disk
+	Silent   bool     // the host tells the session that launched this one nothing
+	Woken    int      // how often it was sent back since it last got something to do
+	Asks     bool     // it has not stopped, it is about to put a question to them
+	Writable bool     // whether the working directory is writable
+	OpenedBy string   // the session that opened this one, or user
 
 	Since  *time.Time // for the map: what came before that is on it already
 	Looked time.Time  // when somebody last looked at what the session does
@@ -658,7 +661,18 @@ func (m Material) text(moment string) string {
 		}
 	}
 	since := m.Events[from:] // everything since they last spoke
-	sec("What the session did after each message (counted by the program)", fit(steps(m.Events, at, label), stepsMax, 0, 2)...)
+	room := stepsMax
+	if n := 0; m.Since != nil {
+		for _, e := range since {
+			if e.acts() {
+				n++
+			}
+		}
+		if n > actsSeen { // what came of those that are left out below stands only here
+			room = wordsMax
+		}
+	}
+	sec("What the session did after each message (counted by the program)", fit(steps(m.Events, at, label), room, 0, 2)...)
 	if m.Brief != "" {
 		sec("What you worked out last time, still in force (what has come since can prove a line of it wrong, a second opinion on the same facts cannot)", m.Brief)
 	}
@@ -706,7 +720,7 @@ func (m Material) text(moment string) string {
 	if i := slices.IndexFunc(m.Events, func(e Event) bool { return e.At.After(m.Looked) }); !m.Looked.IsZero() && i >= 0 {
 		did = m.Events[min(from, i):]
 	}
-	room := actsMax
+	room = actsMax
 	if m.Since != nil {
 		room /= 2 // the map is about what came of it
 	}
@@ -766,6 +780,71 @@ func (m Material) text(moment string) string {
 	return b.String()
 }
 
+// minimalText is the shortest input for one boundary question. Material.text
+// remains available to the project page and compatibility callers.
+func (m Material) minimalText(moment string) string {
+	var b strings.Builder
+	section := func(title, body string) {
+		if strings.TrimSpace(body) == "" {
+			return
+		}
+		b.WriteString("# " + title + "\n" + body + "\n\n")
+	}
+	if m.Goal != nil {
+		section("The fixed goal", m.Goal.String())
+	}
+	var userWords []string
+	for i, e := range m.Events {
+		if e.human() && strings.TrimSpace(e.Text) != "" {
+			// Keep the raw text. The record is the source of truth and later
+			// messages must not erase earlier conditions or corrections.
+			userWords = append(userWords, fmt.Sprintf("[%d] %s", i+1, e.Text))
+		}
+	}
+	if len(userWords) > 0 {
+		section("User words", strings.Join(userWords, "\n"))
+	}
+	switch moment {
+	case atNews:
+		if files := handed(m.Events, m.Dir); len(files) > 0 {
+			section("Named files", strings.Join(files, "\n"))
+		}
+		if m.Goal != nil {
+			if actions := latest(m.Events, m.Looked, 12000); len(actions) > 0 {
+				section("Observed actions", strings.Join(actions, "\n"))
+			}
+		}
+		if m.Goal == nil {
+			section("Now", "This is the first user request. Set the fixed goal and its delivery evidence.")
+		} else {
+			section("Now", "A new message or arrival needs a decision about the fixed goal.")
+		}
+	case atTimer:
+		if actions := latest(m.Events, m.Looked, 12000); len(actions) > 0 {
+			section("Observed actions", strings.Join(actions, "\n"))
+		}
+		section("Now", "The session has been working for about ten minutes. Check drift and large independent work in the main session.")
+	case atStop:
+		if actions := latest(m.Events, m.Looked, 12000); len(actions) > 0 {
+			section("Observed actions", strings.Join(actions, "\n"))
+		}
+		last := ""
+		for _, e := range m.Events {
+			if e.Kind == "say" {
+				last = e.Text
+			}
+		}
+		section("Last reply (complete)", firstOf(last, "(none in the record)"))
+		section("Program facts", fmt.Sprintf("write permission: %t\nOpenedBy: %s", m.Writable, firstOf(m.OpenedBy, "user")))
+		section("Now", "The session is stopped. Decide only whether the delivered result satisfies the fixed goal.")
+	default:
+		if actions := latest(m.Events, m.Looked, 12000); len(actions) > 0 {
+			section("Observed actions", strings.Join(actions, "\n"))
+		}
+	}
+	return b.String()
+}
+
 // wakes says what nobody can see from inside a session that has stopped: who has heard of its result, and
 // what will get it going again.
 func (m Material) wakes(given *Event) string {
@@ -813,7 +892,7 @@ func passed(evs []Event) (lines []string) {
 
 // latest is what the session did last, what came of it and what it has looked at since. What nobody has looked at yet is there
 // with all that it ran, changed or told others, whatever the session calls it: what goes against the user's words shows nowhere
-// else. When there is not enough room the longest give way first. The rest is there in brief.
+// else. When there is not enough room the longest give way first, and when there are too many the oldest go. The rest is there in brief.
 func latest(evs []Event, looked time.Time, room int) (lines []string) {
 	type act struct{ name, body, end string }
 	var did []act
@@ -828,7 +907,7 @@ func latest(evs []Event, looked time.Time, room int) (lines []string) {
 	}
 	known := func(e Event) bool { return !looked.IsZero() && !e.At.After(looked) }
 	from, again := len(evs), map[string]bool{}
-	for n := 0; from > 0 && (n < 20 || !known(evs[from-1])); from-- { // arbitrary
+	for n := 0; from > 0 && (n < 20 || n < actsSeen && !known(evs[from-1])); from-- { // arbitrary
 		if evs[from-1].acts() {
 			n++
 		}
@@ -883,7 +962,11 @@ func latest(evs []Event, looked time.Time, room int) (lines []string) {
 	for _, a := range did {
 		lines = append(lines, a.name+trim(a.body, each)+a.end)
 	}
-	return fit(lines, room*6/5, 0, 0) // arbitrary: the marks where something was cut and the ends of lines take room too
+	lines = fit(lines, room*6/5, 0, 0) // arbitrary: the marks where something was cut and the ends of lines take room too
+	if slices.ContainsFunc(evs[:from], func(e Event) bool { return e.acts() && !known(e) }) {
+		lines = slices.Insert(lines, 0, "… older actions left out …")
+	}
+	return lines
 }
 
 var chained = regexp.MustCompile(`(;|&&)[ \t]+`)

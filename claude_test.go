@@ -116,7 +116,7 @@ func TestClaudeLive(t *testing.T) {
 	ctx, stop := context.WithTimeout(t.Context(), 50*time.Second)
 	defer stop()
 	start := time.Now()
-	s, err := askClaude(ctx, State{Exe: claude.exe()}, "haiku", "low", "Reply with the single word: outsider")
+	s, err := askClaude(ctx, State{Exe: claude.exe()}, "haiku", "low", "Reply with the last word of the material and nothing else.", "Whoever looks in from outside is an outsider")
 	t.Log(claude.exe(), time.Since(start).Round(100*time.Millisecond), s, err)
 	if err != nil || !strings.Contains(strings.ToLower(s), "outsider") {
 		t.Fail()

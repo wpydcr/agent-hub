@@ -108,7 +108,7 @@ One program, nothing else to install, for Windows (x64), macOS (Apple Silicon) a
 
 **Before you install**, three things it does without asking:
 
-- It calls Claude or Codex in the background with your own account and the sign-in you have there already, with a large model 10 to 20 cents for a whole look and 2 to 3 for the small question about a report. While a session works for long, the look every ten minutes asks a second question, about what others could do, for 10 to 17 cents more. Going by the records of two weeks of our own work, that is 2 to 6% on top, nearly all of it long sessions. The smaller the job, the larger the share: 10 to 35% when it is a matter of a few messages.
+- It calls Claude or Codex, whichever the session runs in, in the background with your own account and the sign-in you have there already, with a large model 10 to 20 cents for a whole look and 2 to 3 for the small question about a report. While a session works for long, the look every ten minutes asks a second question, about what others could do, for 10 to 17 cents more. Going by the records of two weeks of our own work, that is 2 to 6% on top, nearly all of it long sessions. The smaller the job, the larger the share: 10 to 35% when it is a matter of a few messages.
 - It lets sessions start helpers. What a helper then does still goes by your permission settings.
 - It sets, once in each tool, that sessions compact themselves at about 400,000 tokens. In Codex that takes a larger window than some models have by default, and there a request above 272,000 tokens uses up more of your plan. [Change it](docs/install.md#what-it-does-on-your-computer) as you like.
 
@@ -128,7 +128,7 @@ We tried it on moments from real sessions that it had not been built on. The rig
 - What another program types into the input box counts as typed by you. A task given to Codex on its command line does not.
 - It goes by the record and does not look things up. A wrong figure in an answer gets past it, unless something in the record shows the right one.
 - It cannot wake a Codex session that has stopped. For sessions that this one has opened, it has it set a timer in the app, and delete it when none is at work any more. For any other long line of work, have the session set one: each time it rings, the checks at the stop begin afresh.
-- On Codex it only writes down for now what it finds at a stop or while the work goes on, and does not interrupt: the model there has begun to call sessions off work that was theirs to do. It still says at the start what you want.
+- On Codex it only writes down for now what it finds at a stop or while the work goes on, and does not interrupt: the model there has begun to call sessions off work that was theirs to do. It still says at the start what you want. For sessions that you name it can ask Claude instead, and then it does interrupt: [how, and what goes there](docs/install.md#claude-for-a-codex-session).
 - When your quota is used up, the session goes on without it. A line tells you so at its next change.
 
 ## When to skip it

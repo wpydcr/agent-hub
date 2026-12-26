@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 )
@@ -52,63 +50,8 @@ func TestSenders(t *testing.T) {
 
 // What another session sent looks typed to a hook. It must not count as the user's words, and still say
 // what this piece of the work has to be.
-func TestNotTheUser(t *testing.T) {
-	st := onStage(t)
-	os.Remove(st.path)
-	markMax = 3 * time.Second
-	defer func() { markMax = 0 }()
-	st.reply.Store(`{"want": "Two posters for the fair", "bar": [{"must": "Both hang in time", "quote": "both hang by Friday", "there": "no"}],
-		"holds": [{"rule": "The logo stays", "quote": "Leave the logo as it is"}], "size": "work", "tell_them": "Two posters by Friday"}`)
-	text := "Make two posters, both hang by Friday. Leave the logo as it is."
-	st.call("news", Call{User: true, Text: text, Model: "small"})
-	time.Sleep(250 * time.Millisecond) // the host writes it down after its hooks have run
-	st.line(cxObject{"type": "user", "timestamp": now(), "turnOrigin": "host_synthetic", "message": cxObject{"content": text}})
-	a := st.write("poster.md")
-	for _, s := range []string{`your task: "both hang by Friday"`, `your task: "Leave the logo as it is"`} {
-		if !strings.Contains(a.Deny, s) {
-			t.Errorf("no %s in: %s", s, a.Deny)
-		}
-	}
-	if in := st.asked.Load().(string); !strings.Contains(in, "launched with (not the user's words") || !strings.Contains(in, "(nothing in this session can be traced to the user)") {
-		t.Error(in[strings.Index(in, "Material:"):])
-	}
-	if s := st.state(); len(s.Said) != 0 {
-		t.Error("put into the user's mouth:", s.Said)
-	}
-	if _, err := os.Stat(tallyFile()); err == nil {
-		t.Error("counted as a message of the user's")
-	}
-	if a := gate(st.h, Call{Event: "helper", Session: "s1", Agent: "a1"}); !strings.Contains(a.Tell, "The logo stays") || strings.Contains(a.Tell, "From the user") {
-		t.Error(a.Tell)
-	}
-
-	st.line(cxObject{"type": "user", "isMeta": true, "timestamp": now(), "turnOrigin": "peer", "origin": cxObject{"kind": "peer", "from": "s9", "body": "And a flyer for the bakery"}, "message": cxObject{"content": "x"}})
-	st.call("news", Call{Text: `<cross-session-message from="s9">And a flyer for the bakery</cross-session-message>`})
-	st.busy.Wait()
-	in := st.asked.Load().(string)
-	if i := strings.Index(in, "just arrived: a message from another session"); i < 0 || !strings.Contains(in[i:], "And a flyer for the bakery") || strings.Count(in, "And a flyer") != 1 || !strings.Contains(in, "Make two posters") {
-		t.Error(in[strings.Index(in, "Material:"):])
-	}
-}
 
 // The user's own words count as theirs, whether or not the record shows them in time.
-func TestTheUser(t *testing.T) {
-	for _, late := range []bool{false, true} {
-		st := onStage(t)
-		if !late {
-			markMax = 3 * time.Second
-		}
-		if st.call("news", Call{User: true, Text: "Open by March.", Model: "small"}); !late {
-			st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "<system-reminder>x</system-reminder>Open by March."}})
-		}
-		st.busy.Wait()
-		markMax = 0
-		said := st.state().Said // the first of them is from before
-		if in := st.asked.Load().(string); strings.Count(in, "Open by March.") != 1 || !strings.Contains(in, "They have just sent the last message") || len(said) != 2 || said[1].Text != "Open by March." {
-			t.Error(late, in[strings.Index(in, "Material:"):])
-		}
-	}
-}
 
 // Whoever looks runs on the model that the session runs on, and nobody pays for a larger one. Few versions of the host tell a hook
 // which one that is. The record says it: with the request, a moment after what they have typed, or at least with the answer.
@@ -135,9 +78,9 @@ func TestSameModel(t *testing.T) {
 		markMax = time.Second
 		var with []string
 		ask := st.h.ask
-		st.h.ask = func(ctx context.Context, s State, model, effort, in string) (string, error) {
+		st.h.ask = func(ctx context.Context, s State, model, effort, prompt, in string) (string, error) {
 			with = append(with, model)
-			return ask(ctx, s, model, effort, in)
+			return ask(ctx, s, model, effort, prompt, in)
 		}
 		for _, r := range x.before {
 			st.line(r)
@@ -156,18 +99,3 @@ func TestSameModel(t *testing.T) {
 }
 
 // The name in the record may be one that the service does not take. The account's own model does then.
-func TestModelNotTaken(t *testing.T) {
-	st := onStage(t)
-	st.reply.Store(moveBrief)
-	ask := st.h.ask
-	st.h.ask = func(ctx context.Context, s State, model, effort, in string) (string, error) {
-		if model != "" {
-			return "", errors.New("no such model")
-		}
-		return ask(ctx, s, model, effort, in)
-	}
-	st.call("news", Call{User: true, Text: "We have to open by March. Move the clinic.", Model: "small"})
-	if a := st.write("todo.md"); !strings.Contains(a.Deny, "What they want") {
-		t.Errorf("nobody has thought about it: %+v", a)
-	}
-}

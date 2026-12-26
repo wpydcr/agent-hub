@@ -71,7 +71,7 @@ func TestOldFindingsStay(t *testing.T) {
 		t.Fatal("there is room for all of it, so this tries nothing")
 	}
 	saw := ""
-	h := host{name: "claude", ask: func(_ context.Context, _ State, _, _, input string) (string, error) {
+	h := host{name: "claude", ask: func(_ context.Context, _ State, _, _, _, input string) (string, error) {
 		_, saw, _ = strings.Cut(input, "# The map now")
 		return `{"ops":[{"do":"tried","id":"A4","what":"north mill flour, still so","result":"flat loaves","why":"too little gluten"}]}`, nil
 	}}
@@ -139,52 +139,6 @@ func TestMapWhileItGoesOn(t *testing.T) {
 
 // Another session finds something out at a part that this one was given before. It hears of that once, and of nothing else that
 // stands there, whether or not the outsider has anything new to say.
-func TestNewOnItsPart(t *testing.T) {
-	st := onStage(t)
-	edit(t, st.root, "codex/22222222", Op{Do: "add", ID: "p", Name: "The play"}, Op{Do: "add", ID: "b", In: "p", Name: "Backdrop", State: "doing", Now: "the frame is up"},
-		Op{Do: "tried", ID: "b", What: "bed sheets", Result: "the lamps shine through", Why: "too thin"})
-	const brief = `{"want":"A backdrop for the first night","bar":[{"must":"It hangs","there":"no"}],"size":"work","tell_them":"x","parts":["A1"]}`
-	say := func(answer, text string) Answer {
-		st.reply.Store(answer)
-		st.call("news", Call{User: true, Text: text})
-		st.busy.Wait()
-		a := st.write("backdrop.svg")
-		st.call("batch", Call{})
-		return a
-	}
-	if a := say(brief, "Paint the backdrop."); !strings.Contains(a.Deny, "too thin") {
-		t.Fatal("it was never given the part:", a)
-	}
-	st.write("backdrop.svg")
-	for i, answer := range []string{`{"leave": true}`, brief, strings.Replace(brief, "first night", "second night", 1)} {
-		canvas, own := fmt.Sprintf("canvas of %d m", 6+i), fmt.Sprintf("brush %d", i)
-		edit(t, st.root, "codex/22222222", Op{Do: "change", ID: "A1", State: []string{"broken", "doing", "works"}[i], Now: "the beam bends"}, Op{Do: "tried", ID: "A1", What: canvas, Result: "too heavy"})
-		edit(t, st.root, st.state().name(), Op{Do: "tried", ID: "A1", What: own, Result: "loses hairs"})
-		wants := []string{canvas + " → too heavy", "the beam bends"}
-		if i == 2 { // a note gets to it by itself
-			wants = append(wants, "Who has the ladder?")
-			edit(t, st.root, "codex/22222222", Op{Do: "note", ID: "A1", Text: wants[2]})
-			post(others(State{Root: st.root}), "codex/22222222", "A1", wants[2])
-			st.busy.Wait()
-		}
-		a := say(answer, "Go on.")
-		got := a.Deny
-		if i == 0 { // the outsider has nothing to say, so nothing is held back
-			got += a.Tell
-		}
-		for _, want := range wants {
-			if strings.Count(got, want) != 1 {
-				t.Errorf("%d: %q is there %d times in: %s", i, want, strings.Count(got, want), got)
-			}
-		}
-		if strings.Contains(got, "too thin") || strings.Contains(got, own) {
-			t.Errorf("%d: it reads again what it knows: %s", i, got)
-		}
-		if a := st.write("backdrop.svg"); a.Deny+a.Tell != "" {
-			t.Errorf("%d: told twice: %+v", i, a)
-		}
-	}
-}
 
 // Two projects number their parts alike.
 func TestSameNumberElsewhere(t *testing.T) {

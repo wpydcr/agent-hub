@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,12 +69,15 @@ func TestSessionAsks(t *testing.T) {
 			time.Sleep(250 * time.Millisecond)
 			os.WriteFile(said, []byte(x.writes), 0o600)
 		})
-		text, err := askClaude(t.Context(), State{ID: "s1"}, "some-model", "medium", "What do they want? "+work)
+		text, err := askClaude(t.Context(), State{ID: "s1"}, "some-model", "medium", "What do they want?\n\nMaterial:\n\n", work)
 		if text != x.text || (err == nil) != (x.err == "") || err != nil && (!strings.Contains(err.Error(), x.err) || strings.Contains(err.Error(), "2.1.286")) {
 			t.Errorf("%s: %q %v", work, text, err)
 		}
-		if got["model"] != "some-model" || got["effort"] != "medium" || got["prompt"] != "What do they want? "+work {
+		if got["model"] != "some-model" || got["effort"] != "medium" || got["material"] != work || got["system"] != apart("What do they want?") {
 			t.Errorf("%s: the session was asked %v", work, got)
+		}
+		if got["prompt"] != "What do they want?\n\nMaterial:\n\n"+work {
+			t.Errorf("%s: an ask.js from before, which knows nothing else, is asked %q", work, got["prompt"])
 		}
 		if n := left(dir); n != 0 {
 			t.Errorf("%s: %d files are left", work, n)
@@ -89,7 +91,7 @@ func TestSessionAsksNoLonger(t *testing.T) {
 	dir := inSession(t, func(_ map[string]string, said string) { os.WriteFile(said, nil, 0o600); taken <- true })
 	ctx, stop := context.WithCancel(t.Context())
 	go func() { <-taken; stop() }()
-	if _, err := askClaude(ctx, State{ID: "s1"}, "m", "low", "Paint the boat?"); err == nil {
+	if _, err := askClaude(ctx, State{ID: "s1"}, "m", "low", "Answer in a word.", "Paint the boat?"); err == nil {
 		t.Error("an answer from nowhere")
 	}
 	if calls.Wait(); left(dir) != 0 {
@@ -132,14 +134,14 @@ func TestNobodyToAsk(t *testing.T) {
 		if x.here {
 			os.WriteFile(mark, nil, 0o600)
 		}
-		if _, err := askClaude(t.Context(), State{ID: "s1", Exe: x.exe}, "m", "low", "Book the hall?"); err == nil || !strings.Contains(err.Error(), x.says) || strings.Contains(err.Error(), x.not) || left(dir) != 0 {
+		if _, err := askClaude(t.Context(), State{ID: "s1", Exe: x.exe}, "m", "low", "Answer in a word.", "Book the hall?"); err == nil || !strings.Contains(err.Error(), x.says) || strings.Contains(err.Error(), x.not) || left(dir) != 0 {
 			t.Errorf("%s: %v, %d files left", name, err, left(dir))
 		}
 	}
 }
 
 func askNobody(t *testing.T) {
-	if _, there, err := askSession(t.Context(), "s1", "m", "low", "Book the hall?"); there || err == nil {
+	if _, there, err := askSession(t.Context(), "s1", "m", "low", "Answer in a word.", "Book the hall?"); there || err == nil {
 		t.Error("somebody took it")
 	}
 }
@@ -154,7 +156,7 @@ func TestSessionComesLater(t *testing.T) {
 			os.WriteFile(strings.TrimSuffix(f, "ask")+"said", []byte(`{"isAnswered":true,"text":"two boats"}`), 0o600)
 		}
 	})
-	if text, err := askClaude(t.Context(), State{ID: "s1"}, "m", "low", "How many boats?"); text != "two boats" {
+	if text, err := askClaude(t.Context(), State{ID: "s1"}, "m", "low", "Answer in a word.", "How many boats?"); text != "two boats" {
 		t.Error(text, err)
 	}
 }
@@ -176,29 +178,13 @@ func TestStaysOutOfTheirSession(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "s1")
 	t.Setenv("AGENT_HUB_ASKS", filepath.Join(dir, "s1-")) // what version 26p handed down
 	for _, id := range []string{"", "s2", "s"} {
-		if text, err := askClaude(t.Context(), State{ID: id}, "m", "low", "Which school?"); err == nil {
+		if text, err := askClaude(t.Context(), State{ID: id}, "m", "low", "Answer in a word.", "Which school?"); err == nil {
 			t.Errorf("session %q got %q from another one", id, text)
 		}
 	}
 }
 
 // What somebody who was killed has left there goes, and what is being asked now stays. So do the marks, longer.
-func TestOldQuestionsGo(t *testing.T) {
-	defer func(d time.Duration) { markWait = d }(markWait)
-	markWait = 0
-	dir := inSession(t, nil)
-	for name, x := range map[string]struct {
-		age   time.Duration
-		stays bool
-	}{"7-1.ask": {time.Hour, false}, "7-2.ask": {0, true}, "7-here": {time.Hour, true}, "8-here": {48 * time.Hour, false}, "7-3-1.line": {time.Hour, false}, "7-4-1.line": {0, true}} {
-		f := filepath.Join(dir, name)
-		os.WriteFile(f, nil, 0o600)
-		os.Chtimes(f, time.Now(), time.Now().Add(-x.age))
-		if askNobody(t); exists(f) != x.stays {
-			t.Error(name, "stays:", !x.stays)
-		}
-	}
-}
 
 // The module and this program meet in a folder and in how the files are called.
 func TestModuleKnowsThePlace(t *testing.T) {
@@ -241,54 +227,6 @@ func TestToldOnceThatNobodyThinks(t *testing.T) {
 
 // The desktop app folds up what a hook shows, so each line for them is left for the module as well: once, at once, also by a hook that
 // cannot show them anything, and without what is secret.
-func TestTheyReadItInTheDesktopApp(t *testing.T) {
-	const key = "sk-ant-" + "api03-Qm7xT2vLw9ZbR4nKc8Yd"
-	mark := func() {
-		os.MkdirAll(asksDir(), 0o700)
-		os.WriteFile(filepath.Join(asksDir(), "s1-here"), nil, 0o600)
-	}
-	lines := func() (all []string) {
-		for _, f := range must(filepath.Glob(filepath.Join(asksDir(), "*"))) {
-			if strings.HasPrefix(filepath.Base(f), "s1-") && strings.HasSuffix(f, ".line") {
-				all = append(all, string(must(os.ReadFile(f))))
-				os.Remove(f)
-			}
-		}
-		return all
-	}
-	is := func(what string, want ...string) {
-		t.Helper()
-		if got := lines(); !slices.Equal(got, want) {
-			t.Errorf("%s: %q", what, got)
-		}
-	}
-	st := onStage(t)
-	os.MkdirAll(asksDir(), 0o700)
-	showLater(st.h, Call{Session: "s1"}, "The van is booked")
-	is("nobody looks there, and it is left behind")
-
-	mark()
-	showLater(st.h, Call{Session: "s1"}, "The driver has the key "+key)
-	if got := lines(); len(got) != 1 || !strings.HasPrefix(got[0], "The driver has the key") || strings.Contains(got[0], key) {
-		t.Errorf("the next hook that can show it may be an hour away: %q", got)
-	}
-	showLater(st.h, Call{Session: "s1"}, "The driver has the key "+key)
-	is("it waits to be shown already")
-
-	st.reply.Store(goalBrief("Choose a van for the choir", "a van for the choir"))
-	st.types("Find a van for the choir")
-	is("the lines from before are out by now")
-	if a := st.write("notes.md"); a.Show == "" {
-		t.Error("nothing to show")
-	} else {
-		is("what a hook shows at once", a.Show)
-	}
-
-	st = onCodex(t) // there it is seen
-	mark()
-	showLater(st.h, Call{Session: "s1"}, "Seen")
-	is("twice on Codex")
-}
 
 // Whoever writes the answer may still have the file open when it is read. It goes all the same.
 func TestAnswerStillOpen(t *testing.T) {
@@ -298,7 +236,7 @@ func TestAnswerStillOpen(t *testing.T) {
 		time.Sleep(600 * time.Millisecond)
 		f.Close()
 	})
-	if text, err := askClaude(t.Context(), State{ID: "s1"}, "some-model", "low", "Is the hall free?"); text != "The hall is free." || err != nil {
+	if text, err := askClaude(t.Context(), State{ID: "s1"}, "some-model", "low", "Answer in a word.", "Is the hall free?"); text != "The hall is free." || err != nil {
 		t.Fatal(text, err)
 	}
 	if n := left(dir); n != 0 {

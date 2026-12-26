@@ -13,7 +13,7 @@ import (
 
 // version is the day of the release; a second one on the same day gets a letter behind it. Each host has a copy of its
 // own, and nothing else tells which one is at work.
-const version = "2026-12-26z3"
+const version = "2026-12-26z5"
 
 const usage = "agent-hub " + version + ` keeps sessions of Claude Code and Codex on what you asked for.
 
@@ -52,7 +52,7 @@ func run(dir, cmd string, a []string) error {
 	}
 	switch {
 	case cmd == "hook" && need(1):
-		hook(a[0])
+		hook(a[0], a[1:]...)
 	case cmd == "think" && need(2):
 		thinker(hosts[a[0]], a[1])
 	case cmd == "grow" && need(2):
@@ -176,7 +176,7 @@ func author() string {
 
 // hook answers one hook call. Whatever goes wrong in here, the session goes on: no output, exit code 0,
 // and a line in the log.
-func hook(name string) {
+func hook(name string, at ...string) {
 	defer func() {
 		if r := recover(); r != nil {
 			note(fmt.Sprint(name, " panic: ", r))
@@ -187,18 +187,20 @@ func hook(name string) {
 	if err != nil {
 		return
 	}
-	out, errs, code := called(name, raw)
+	out, errs, code := called(name, raw, at...)
 	os.Stdout.Write(out)
 	os.Stderr.WriteString(errs)
 	os.Exit(code)
 }
 
-func called(name string, raw []byte) (out []byte, errs string, code int) {
+// at is "stop" for the hook that the host waits for at a stop, beside the one that stays in the background.
+func called(name string, raw []byte, at ...string) (out []byte, errs string, code int) {
 	if os.Getenv("AGENT_HUB_OFF") != "" || exists(offFile()) {
 		return
 	}
-	// A session nobody watches, started by a script, costs more than it gains.
-	if os.Getenv("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli" && os.Getenv("AGENT_HUB_SCRIPTS") == "" {
+	// A session nobody watches, started by a script, costs more than it gains. Claude Code also marks unattended programmatic sessions; versions
+	// that do not say so have a name for their own command line only.
+	if (os.Getenv("CLAUDE_CODE_SESSION_ATTENDED") == "0" || os.Getenv("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli") && os.Getenv("AGENT_HUB_SCRIPTS") == "" {
 		return
 	}
 	h, known := hosts[name]
@@ -209,6 +211,8 @@ func called(name string, raw []byte) (out []byte, errs string, code int) {
 	switch {
 	case err != nil:
 		note(name + ": " + err.Error())
+	case known && len(at) > 0:
+		return h.answer(c, Answer{Halt: halts(h, c)})
 	case known:
 		return h.answer(c, gate(h, c))
 	case c.Event == "news":

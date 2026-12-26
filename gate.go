@@ -141,11 +141,21 @@ func react(h host, c Call) (a Answer) {
 			seen(h, c, func(s *State) { s.passOn(&a) })
 		}
 	case "batch":
-		change(h.name, c.Session, func(s *State) { s.Unread = false })
+		change(h.name, c.Session, func(s *State) { s.Unread, s.Used = false, time.Now() })
 		arrivals(h, c)
 		a.Tell = deliver(h, c)
 	case "stop":
-		return stopped(h, c)
+		if h.alone != nil && h.alone(c.Session) {
+			h.idle = 0
+		}
+		left := func() bool { return false }
+		if h.leaves != nil {
+			left = h.leaves(c.Session)
+		}
+		c.over = func() bool { return left() || exists(offFile()) }
+		if a = stopped(h, c); c.over() {
+			return Answer{}
+		}
 	case "interrupt":
 		seen(h, c, func(s *State) { s.Cut, s.Ended = true, time.Now() })
 	}
@@ -271,17 +281,7 @@ func before(h host, c Call) (a Answer) {
 	if a, ok := handOver(h, c, what); ok || what == "read" {
 		return a
 	}
-	first := []string{"user", "late"} // what has to be thought through before it acts
-	if s.Brief.Goal == nil {          // later on a letter refuses nothing, and nothing waits for it
-		first = append(first, "other")
-	}
-	if s.waiting(first...) {
-		n := s.Seq // what comes after this action does not hold it up
-		s = await(h, s, h.hold, func(s State) bool { return !s.waitingUpTo(n, first...) })
-		if a, ok := handOver(h, c, what); ok {
-			return a
-		}
-	}
+	// Thinking is advisory. The action continues while the outsider works.
 	if what == "question" {
 		return question(h, c, target, end)
 	}
@@ -397,43 +397,30 @@ func held(s State, c Call) string {
 	return ""
 }
 
-// handOver gives the session a brief it has not had yet. It refuses the action, whatever it is: that is
-// the one moment at which a session reads what it is told.
+// handOver attaches one short line and lets the action continue. The outsider
+// never turns an advisory look into a permission gate.
 func handOver(h host, c Call, what string) (a Answer, ok bool) {
-	give, late, known, going := false, false, "", false
-	_, target := h.kind(c)
 	s, err := change(h.name, c.Session, func(s *State) {
-		give = s.N > s.Given && !(s.Quiet && c.Event == "before" && what != "ask") && (what != "read" && what != "run" || !s.Brief.idles()) // to answer it may look something up
-		if going = give && what == "send" && s.Brief.Off != nil && s.Brief.Off.on() && !s.waiting("user"); going {
-			// It does by now what it was to hear, and they have not said anything since that could be against it.
-			s.passOn(&a)
-			s.acts()
-		} else if give {
-			s.Given, known = s.N, s.known(roomMax)
-			if len(s.Maps) > 0 {
-				known += s.turnsTo(s.Root) + s.turnsTo(projectOf(what, target))
-			}
-			known += h.commands(s.left())
-			a.Deny = s.tells(what == "stop" || what == "ask", wholeMax, func(brief string) string { return s.Brief.hand(brief, what, known) })
-			if c.Event == "before" {
-				s.handed()
-			}
-		} else {
-			late = (what == "send" || what == "change" || what == "run") && s.unread(h)
+		if s.N <= s.Given {
+			return
+		}
+		s.Given = s.N
+		line := strings.TrimSpace(s.Brief.Tell)
+		if line == "" && s.Brief.Goal != nil {
+			line = strings.TrimSpace(firstOf(s.Brief.Goal.Tell, s.Brief.Goal.Job))
+		}
+		if line != "" {
+			a.Tell = line
+		}
+		if c.Event == "before" {
+			s.handed()
 		}
 	})
-	switch {
-	case err != nil: // see gate
+	if err != nil || s.N == 0 {
 		return Answer{}, false
-	case going:
-		a.Allow = true
-		return a, true
-	case give:
-		return Answer{Deny: a.Deny + held(s, c), Show: s.Brief.Tell}, true
-	case late:
-		return Answer{Deny: "agent-hub held this back together with the action beside it. Read what came with that one first." + held(s, c)}, true
 	}
-	return a, false
+	a.Allow = true
+	return a, true
 }
 
 // forHelper is what every helper has to know, whoever sends it out and however deep: the user's own
@@ -475,12 +462,10 @@ func question(h host, c Call, text string, end time.Time) (a Answer) {
 	}
 	s := seen(h, c, func(s *State) { s.news("ask", veil(text)) })
 	think(s)
-	s = await(h, s, time.Until(end), func(s State) bool { return !s.waiting("ask") })
-	a, held := handOver(h, c, "ask")
-	if held {
-		seen(h, c, func(s *State) { s.Asked, s.Kept = time.Now(), s.Kept+1 })
-		a.Show = strings.TrimSpace("agent-hub held back a question to you: " + short(veil(text), 200, 0) + "\n" + a.Show)
-	}
+	// A question is another action boundary. Attach the current line and let the
+	// host proceed without waiting for a second thought.
+	a, _ = handOver(h, c, "ask")
+	seen(h, c, func(s *State) { s.Asked, s.Kept = time.Now(), s.Kept+1 })
 	return a
 }
 
@@ -493,13 +478,12 @@ func stopped(h host, c Call) (a Answer) {
 	out := away(h, c)
 	helpers := out != "" || slices.ContainsFunc(c.Running, func(j Job) bool { return j.File != "" })
 	s := seen(h, c, func(s *State) {
-		was := s.Open
+		if s.over(c.Running) {
+			s.Done = false // what it was let go to wait for is over, and now it says what came of that
+		}
 		s.Ended, s.Waits, s.Open = time.Now(), helpers, nil
 		for _, j := range c.Running { // a server may never end, so this is no reason not to look
-			s.Open = append(s.Open, short(veil(j.What), 100, 0))
-		}
-		if slices.ContainsFunc(was, func(j string) bool { return !slices.Contains(s.Open, j) }) {
-			s.Done = false // what it was let go to wait for is over, and now it says what came of that
+			s.Open = append(s.Open, j.name())
 		}
 	})
 	if c.lost != nil && *c.lost != nil { // nothing is known about it
@@ -554,6 +538,7 @@ func once(h host, c Call, what string, since time.Time) (first bool) {
 }
 
 // owesReport is when the one that launched it last wrote to it, if it has not written back since and nobody else tells that one.
+// Of a turn that the user began its timer does, see unheard: at the stop nobody can know yet whether they go on talking here.
 func owesReport(h host, c Call) (at time.Time) {
 	s := readState(statePath(h.name, c.Session))
 	if h.reports == "" || s.Cut || s.fresh() || h.opens(s.Record) == "" {
@@ -596,12 +581,51 @@ func away(h host, c Call) string {
 	return strings.Join(names, ", ")
 }
 
+// rests says of a session that stops whether that is all right as far as anybody knows: it was let go, or did nothing but answer. known is
+// whether the brief is about what they want by now.
+func (s State) rests(reply string) (known, rests bool) {
+	_, quiet := s.below() // "nothing missing" held for how the sessions it launched were doing then
+	if _, others := s.above(); others.After(quiet) {
+		quiet = others
+	}
+	known = s.Fails == 0 && !s.waiting("user", "other")
+	answered := known && strings.TrimSpace(reply) != "" && !s.Acted.After(s.Began) && (s.Brief.idle() || len(s.Brief.open()) == 0)
+	return known, !quiet.After(s.Looked) && (s.Done || answered)
+}
+
+// halts says whether a session has to stay stopped. What else runs at a stop only knows that something is missing: /goal sends it back for
+// that again and again, also when it can do nothing before they answer. So whoever was sent back, has used no tool since the last stop and
+// rests by the judgement above is left alone. The host waits for this, so nobody is asked, and in doubt the session goes on.
+func halts(h host, c Call) bool {
+	if c.Session == "" || c.Agent != "" {
+		return false
+	}
+	arrivals(h, c)
+	idle := false
+	s, err := change(h.name, c.Session, func(s *State) { idle, s.Stood = s.Used.Equal(s.Stood), s.Used })
+	if err != nil || !c.Again || !idle || s.Looked.IsZero() || s.waiting("user", "other") || s.over(c.Running) {
+		return false
+	}
+	_, rests := s.rests(c.Text)
+	if rests {
+		note(s.name() + " stays stopped: something sent it back, and it has nothing to do")
+	}
+	return rests
+}
+
+// over says whether something that ran at its last stop is over by now. Then it says what came of that.
+func (s State) over(running []Job) bool {
+	return slices.ContainsFunc(s.Open, func(was string) bool {
+		return !slices.ContainsFunc(running, func(j Job) bool { return j.name() == was })
+	})
+}
+
 func judged(h host, c Call, s State) (a Answer) {
 	if s.Woken > 0 && s.Began.Equal(s.Woke) { // nothing has reached it since, so what it did came of that
 		note(s.name() + " was sent back " + ago(s.Woke) + " and has done " + map[bool]string{true: "something", false: "nothing"}[s.Acted.After(s.Woke)])
 	}
 	mine, until, n := s.Ended, time.Now().Add(h.stop), s.Seq
-	moved := func(s State) bool { return !s.Ended.Equal(mine) } // the user or a helper has spoken meanwhile
+	moved := func(s State) bool { return !s.Ended.Equal(mine) || c.over() } // the user or a helper has spoken meanwhile
 	if !s.Cut {
 		think(s)
 		s = await(h, s, h.stop, func(s State) bool { return moved(s) || !s.waitingUpTo(n, "user", "other") })
@@ -624,13 +648,8 @@ func judged(h host, c Call, s State) (a Answer) {
 	if s.Cut || s.Woken >= roundsMax { // what has just arrived may have been new work
 		return missing(" and did not look at its last reply any more. Missing when it last looked: ")
 	}
-	_, quiet := s.below() // "nothing missing" held for how the sessions it launched were doing then
-	if _, others := s.above(); others.After(quiet) {
-		quiet = others
-	}
-	known := s.Fails == 0 && !s.waiting("user", "other") // or the brief is about what they had wanted before
-	answered := known && strings.TrimSpace(c.Text) != "" && !s.Acted.After(s.Began) && (s.Brief.idle() || len(s.Brief.open()) == 0)
-	if !quiet.After(s.Looked) && (s.Done || answered) {
+	known, rests := s.rests(c.Text)
+	if rests {
 		note(s.name() + " stop: not looked at, it was done before or did nothing but answer")
 		return a
 	}
@@ -670,14 +689,13 @@ func judged(h host, c Call, s State) (a Answer) {
 }
 
 func sendBack(h host, c Call) (a Answer) {
-	brief, ok := handOver(h, c, "stop")
-	if !ok {
+	s := readState(statePath(h.name, c.Session))
+	if s.Brief.Leave {
 		return a
 	}
-	if s := seen(h, c, func(s *State) { s.woken() }); s.Woken >= roundsMax {
-		brief.Deny += "\nThis is the last time you are sent back for it. What you cannot get there now, tell them by name, with what stands in the way."
-	}
-	return Answer{Wake: brief.Deny, Show: brief.Show}
+	line := strings.TrimSpace(firstOf(s.Brief.Tell, "The delivered result is still missing one condition. Continue with the next step."))
+	seen(h, c, func(s *State) { s.woken() })
+	return Answer{Wake: line}
 }
 
 // Arbitrary: a helper that writes nothing for so long will hardly come back.
@@ -699,8 +717,8 @@ const backMax = 45 * time.Minute // measured, see stillOut: one that is out for 
 func waits(h host, c Call, s State, looked bool, kids []State) (a Answer) {
 	mine, last := s.Ended, time.Now().Round(0) // the clock on the wall: the other one stands still during sleep on some systems
 	awake := last
-	for end := time.Now().Add(h.stop); time.Now().Before(end); time.Sleep(hangs / 30) {
-		if s = readState(statePath(h.name, c.Session)); s.Cut || !s.Ended.Equal(mine) && (h.idle == 0 || !s.Ended.IsZero()) {
+	for end := time.Now().Add(h.stop); time.Now().Before(end); time.Sleep(min(hangs/30, time.Second)) { // each stop has one that stands by, so the one before has to go at once
+		if s = readState(statePath(h.name, c.Session)); c.over() || s.Cut || !s.Ended.Equal(mine) && (h.idle == 0 || !s.Ended.IsZero()) {
 			return a
 		}
 		goesOn := s.Ended.IsZero()

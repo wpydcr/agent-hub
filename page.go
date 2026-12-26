@@ -32,13 +32,18 @@ const pageIdle = 3 * time.Minute // arbitrary; browsers let a page in the backgr
 func projectsFile() string { return filepath.Join(filepath.Dir(liveDir()), "projects.txt") }
 
 func projects() (roots []string) {
-	b, _ := slurp(projectsFile())
-	for _, r := range strings.Split(string(b), "\n") {
-		if r = strings.TrimSpace(r); r != "" && exists(treeDir(r)) {
-			roots = append(roots, r)
+	return slices.DeleteFunc(listed(projectsFile()), func(r string) bool { return !exists(treeDir(r)) })
+}
+
+// listed are the lines of such a file, without what an editor or "copy as path" puts around them.
+func listed(file string) (list []string) {
+	b, _ := slurp(file)
+	for _, l := range strings.Split(string(b), "\n") {
+		if l = strings.Trim(l, "\ufeff\" \t\r"); l != "" {
+			list = append(list, l)
 		}
 	}
-	return roots
+	return list
 }
 
 func addProject(root string) {

@@ -15,24 +15,23 @@ import (
 //go:embed prompts/arrived.md
 var arrivedPrompt string
 
-//go:embed prompts/others.md
-var othersPrompt string
-
 //go:embed prompts/course.md
 var coursePrompt string
 
+//go:embed prompts/stop.md
+var stopPrompt string
+
 // All arbitrary. Of 91 answers on Claude Code half took 17 seconds and the longest 39; on Codex 45 to 48 have been seen.
 const (
-	secondAfter = time.Minute // nothing back by then: ask again, the first good answer counts. Sooner pays twice and helps nobody: who waits is let go before
-	answerMax   = 90 * time.Second
-	routineMax  = 25 * time.Second
+	secondAfter = time.Minute // retained for compatibility with old state files
+	answerMax   = 60 * time.Second
 	pastMax     = 12
 	handsMax    = 8
 	looksMax    = 20 // of each session
 	looksAge    = 72 * time.Hour
 )
 
-var againAfter = time.Minute // a thought that failed is tried again; the next time after twice as long
+var againAfter = time.Minute // retained for compatibility with old state files
 
 var beatMax = 10 * time.Second // arbitrary: no sign of life for longer, and the thinker is gone
 
@@ -119,13 +118,8 @@ func thinkOnce(ctx context.Context, h host, s State) {
 		})
 	}
 	evs, parent, err := s.read(h) // which also settles whose the new words are
-	if s.N > 0 && !s.waiting("user", "timer", "stop", "ask") && routine(ctx, h, s) {
-		change(h.name, s.ID, func(s *State) {
-			s.News = slices.DeleteFunc(s.News, func(n News) bool { return n.N <= last })
-		})
-		note(fmt.Sprintf("%s a short look: %s after %s, nothing to change", s.name(), plural(len(s.News), "thing"), span(time.Since(began))))
-		return
-	}
+	// Every user message is handled at the real boundary. There is no second
+	// arrival question whose only job is to decide whether to ask again.
 	evs = withNews(evs, s.News)
 	earlier, up := h.origin(s.Record, evs)
 	if s.N == 0 && s.Looked.IsZero() {
@@ -137,6 +131,10 @@ func thinkOnce(ctx context.Context, h host, s State) {
 	above, _ := s.above()
 	m := Material{Events: evs, Below: below, Above: above, Parent: parent, Kept: keptWords(), Here: saidHere(s.Root), Dir: firstOf(s.Dir, s.Root), Open: s.Open, Silent: h.silent, Woken: s.Woken, Goal: s.Brief.Goal,
 		Stands: s.Brief.standing(), Past: s.Past, Near: s.around(evs), Asks: s.waiting("ask"), Looked: s.Saw}
+	if st, e := os.Stat(firstOf(s.Dir, s.Root)); e == nil {
+		m.Writable = st.Mode().Perm()&0o200 != 0
+	}
+	m.OpenedBy = firstOf(s.Up, "user")
 	t, all := readTree(s.Root), others(s)
 	if m.Wrote = t.wrote(); len(t) > 0 {
 		m.Tree = t.overview(append(slices.Clone(all), s), overviewMax)
@@ -153,57 +151,41 @@ func thinkOnce(ctx context.Context, h host, s State) {
 		}
 		m.Brief = b.String()
 	}
-	if moment == atTimer { // by their words: the list that was made of them only ever gets longer, and whoever goes down it finds enough to do
-		m.Brief, m.Stands = "", nil
-		for _, l := range s.Brief.Holds {
-			m.Stands = append(m.Stands, l.String())
-		}
-	}
+	// The same short record is used at every boundary. The timer has its own
+	// short question for drift and large work in the main session.
 	var b Brief
 	if len(evs) == 0 && err == nil {
 		err = errors.New("there is nothing in the session's record")
 	}
 	if err == nil {
-		prompt, understand := thinkPrompt, func(reply string, evs []Event) (Brief, error) {
+		prompt, understand := arrivedPrompt, func(reply string, evs []Event) (Brief, error) {
 			b, err := parseBrief(reply, evs)
 			if err != nil || bool(b.Leave) {
 				return b, err
 			}
 			return b.settle(s.Brief.Goal, evs), nil
 		}
+		if moment == atNews && s.Brief.Goal == nil {
+			prompt = startPrompt
+		}
 		if moment == atTimer {
 			prompt, understand = coursePrompt, s.Brief.steered
+		} else if moment == atStop {
+			prompt = stopPrompt
 		}
 		read := func(reply string) (err error) {
-			b, err = understand(reply, slices.Concat(evs, parent, m.Wrote, m.Here))
+			b, err = understand(reply, slices.Concat(evs, parent, m.Wrote, m.Here, asSaid(m.Kept))) // all that it was shown as their words, copied whole
 			return err
 		}
 		old := func() bool { return overtaken(readState(statePath(s.Host, s.ID)).News) }
-		err = ask(ctx, h, s, "medium", prompt+m.text(moment), read, old)
-		if err == nil && moment == atTimer && bool(b.Leave) {
-			no := ask(ctx, h, s, "medium", othersPrompt+m.text(moment)+b.Off.found(s.Hands), func(reply string) (err error) {
-				b, err = b.shared(reply)
-				return err
-			}, old)
-			if errors.Is(no, errStale) {
-				err = no
-			} else if no != nil { // it is on its way, and that much is known
-				note(s.name() + " what others could do: " + no.Error())
-			}
-		}
+		_, err = ask(ctx, h, s, "medium", prompt, m.minimalText(moment), read, old)
+		// One outsider answer is enough. Work for other sessions is not a second
+		// target hidden inside this decision.
 	}
 	if errors.Is(err, errStale) {
 		return // start over with everything
 	}
 	b = b.at(moment, s.waiting("user"))
-	muted := ""
-	if h.mute && err == nil && !bool(b.Leave) && (moment == atStop || b.Off != nil && !b.Off.on()) {
-		muted = "the session does not hear this: "
-		if moment == atStop {
-			muted += b.Tell + " "
-		}
-		b.Leave, b.Do = true, nil
-	}
 	if moment == atNews && s.Brief.Goal != nil { // the work has begun: see itsParts
 		b.Do = nil
 	}
@@ -231,7 +213,7 @@ func thinkOnce(ctx context.Context, h host, s State) {
 	ordered := spoke || given != nil && slices.ContainsFunc(evs, func(e Event) bool { return e.Kind == "peer" && e.From == given.From && e.At.After(s.Looked) })
 	over := bool(b.Leave) && s.waiting("stop") && !s.Waits // a question that is fine to ask leaves the work where it was, and helpers may still bring something
 	defer func() {
-		note(fmt.Sprintf("%s %s: %s after %s, %s%s", s.name(), moment, plural(len(s.News), "thing"), span(time.Since(began)), muted+became, next))
+		note(fmt.Sprintf("%s %s: %s after %s, %s%s", s.name(), moment, plural(len(s.News), "thing"), span(time.Since(began)), became, next))
 	}()
 	change(h.name, s.ID, func(s *State) {
 		if stale = overtaken(s.News); stale {
@@ -369,27 +351,6 @@ func (s *State) senders(evs []Event) (all bool) {
 	return all
 }
 
-// routine asks one small question about reports and letters: do they change what has to be done? Most do
-// not, and the whole record costs several times as much to read. When nobody answers they do.
-func routine(ctx context.Context, h host, s State) bool {
-	var out struct{ Changes *yes }
-	in := arrivedPrompt + "# What the user wants, worked out from the record\n" + s.Brief.String() + "\n# Still open on the session's own list\n" + firstOf(s.List.open(), "(it keeps none)") + "\n\n# What has arrived\n"
-	for _, n := range s.News {
-		if n.Kind == "other" {
-			in += firstOf(n.From, "(the sender is in the text)") + ": " + short(n.Text, 2500, 1500) + "\n\n"
-		}
-	}
-	ctx, stop := context.WithTimeout(ctx, routineMax)
-	defer stop()
-	err := ask(ctx, h, s, "low", in, func(reply string) error {
-		if err := object(reply, &out); err != nil || out.Changes == nil {
-			return errors.Join(err, errors.New("no answer to the question"))
-		}
-		return nil
-	}, func() bool { return readState(statePath(s.Host, s.ID)).waiting("user") })
-	return err == nil && !bool(*out.Changes)
-}
-
 // withNews adds what a hook has seen and the record does not show yet.
 func withNews(evs []Event, news []News) []Event {
 	const near = 200 // arbitrary: so far back from the end it may stand there already
@@ -454,51 +415,25 @@ func keep(kind string, s State, text string) string {
 	return path
 }
 
-// ask puts one question to the outsider. When the first answer is slow or useless it asks once more.
-func ask(ctx context.Context, h host, s State, effort, input string, good func(string) error, stale func() bool) error {
+// ask puts one question to one outsider. A slow or malformed answer is a
+// failed look, not a reason to run a second model or repeat the same prompt.
+func ask(ctx context.Context, h host, s State, effort, prompt, material string, good func(string) error, stale func() bool) (by string, err error) {
 	ctx, stop := context.WithTimeout(ctx, answerMax)
 	defer stop()
-	type reply struct {
-		text string
-		err  error
+	prompt, material = veil(prompt), veil(material)
+	if stale() {
+		return "", errStale
 	}
-	got := make(chan reply, 2)
-	asked, open := 0, 0
-	start := func() {
-		if asked < 2 {
-			asked, open = asked+1, open+1
-			go func(model string) { t, err := h.ask(ctx, s, model, effort, veil(input)); got <- reply{t, err} }(s.Model)
+	text, err := h.ask(ctx, s, s.Model, effort, prompt, material)
+	if err == nil {
+		err = good(text)
+	}
+	keep("looks", s, prompt+material+"\n\n# The answer\n"+veil(text)+fmt.Sprintln("\n#", err))
+	if err != nil {
+		if ctx.Err() != nil {
+			return h.name, errors.New("no answer in time")
 		}
+		return h.name, err
 	}
-	start()
-	look := time.NewTicker(300 * time.Millisecond)
-	defer look.Stop()
-	second := time.After(secondAfter)
-	for {
-		select {
-		case r := <-got:
-			open--
-			if r.err == nil {
-				r.err = good(r.text)
-			} else {
-				s.Model = "" // the service may not take that name: the account's own model will do
-			}
-			keep("looks", s, veil(input)+"\n\n# The answer\n"+veil(r.text)+fmt.Sprintln("\n#", r.err))
-			if r.err == nil {
-				return nil
-			}
-			if start(); open == 0 {
-				return r.err
-			}
-		case <-second:
-			note(s.name() + ": no answer yet, asking a second time")
-			start()
-		case <-look.C:
-			if stale() {
-				return errStale
-			}
-		case <-ctx.Done():
-			return errors.New("no answer in time")
-		}
-	}
+	return h.name, nil
 }

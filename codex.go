@@ -21,7 +21,6 @@ var codex = host{
 		p, _ := exec.LookPath("codex")
 		return firstOf(ancestor("codex"), p)
 	},
-	mute:   true, // the model has begun to answer otherwise. To the same questions, word for word, it called sessions off work that was theirs to do in 14 looks of 16, before that in 5 of 40. Take this out when that is over.
 	silent: true, wait: "wait_agent", reports: "send_message_to_thread", alarm: cxAlarm, delivered: cxDelivered, self: func() string { exe, _ := os.Executable(); return cxRun(exe) }, shows: "news before stop",
 	room: 4500,             // arbitrary: it puts what is longer than about 2,500 tokens into a file and shows the ends
 	hold: 25 * time.Second, // in code mode the model takes control back after about 30
@@ -117,9 +116,10 @@ func cxWhole(text string) string {
 }
 
 var (
-	cxSends = regexp.MustCompile(`(^|_)(collaboration)?(spawn_agent|create_thread)$`)
-	cxGoal  = regexp.MustCompile(`(^|_)(update|set)_goal`)
-	cxAsks  = regexp.MustCompile(`request_user_input(_async)?$`) // the app has the second
+	cxSends   = regexp.MustCompile(`(^|_)(collaboration)?(spawn_agent|create_thread)$`)
+	cxGoal    = regexp.MustCompile(`(^|_)(update|set)_goal`)
+	cxTooLong = regexp.MustCompile(`Input exceeds the maximum length of \d+ characters`)
+	cxAsks    = regexp.MustCompile(`request_user_input(_async)?$`) // the app has the second
 )
 
 // cxOpens: only the desktop app can open a thread. The first row says what has opened this one.
@@ -189,11 +189,16 @@ func codexKind(c Call) (what, target string) {
 	return "change", c.Tool
 }
 
-// Keep the user's own provider: on an error the material is not sent anywhere else. The prompt goes
-// through stdin only. Run outside the project so its rules, old sessions and our own hooks stay out, and so do the rules the user
+// Keep the user's own provider: on an error the material is not sent anywhere else. It goes through stdin only, and the prompt takes the
+// place of Codex's own instructions. Run outside the project so its rules, old sessions and our own hooks stay out, and so do the rules the user
 // has for all sessions: those are for whoever does the work.
-func askCodex(ctx context.Context, s State, model, effort, prompt string) (string, error) {
-	args := []string{"exec", "--json", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--disable", "hooks", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "apps", "--disable", "goals", "--disable", "shell_tool", "-c", "project_doc_max_bytes=0", "-c", "web_search=\"disabled\"", "-c", "mcp_servers={}", "-c", "approval_policy=\"never\"", "-c", "model_reasoning_effort=\"" + effort + "\""}
+func askCodex(ctx context.Context, s State, model, effort, prompt, material string) (string, error) {
+	file, err := apartFile(prompt)
+	if err != nil {
+		return "", err
+	}
+	path, _ := json.Marshal(filepath.ToSlash(file)) // which TOML reads the same way
+	args := []string{"exec", "--json", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--disable", "hooks", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "apps", "--disable", "goals", "--disable", "shell_tool", "-c", "project_doc_max_bytes=0", "-c", "web_search=\"disabled\"", "-c", "mcp_servers={}", "-c", "approval_policy=\"never\"", "-c", "model_reasoning_effort=\"" + effort + "\"", "-c", "model_instructions_file=" + string(path)}
 	if model != "" {
 		if strings.ContainsAny(model, " \r\n\t\"'&|<>^%!") || strings.HasPrefix(model, "-") {
 			return "", errors.New("invalid model name")
@@ -219,20 +224,53 @@ func askCodex(ctx context.Context, s State, model, effort, prompt string) (strin
 		over = over || row.Type == "turn.completed" || row.Type == "turn.failed"
 		return over
 	}
-	_, _, err := putTo(ctx, "Work only from the text below. Do not use tools, contact anyone or delegate. Reply with the final answer only.\n\n"+prompt,
-		liveDir(), nil, last, firstOf(s.Exe, "codex"), append(args, "-")...)
+	_, errs, err := putTo(ctx, material, liveDir(), nil, last, firstOf(s.Exe, "codex"), append(args, "-")...)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		// Do not echo stderr: it may hold the material or local settings.
-		if e := new(exec.ExitError); errors.As(err, &e) {
-			return "", fmt.Errorf("codex exec failed (%d): check provider, model and login", e.ExitCode())
-		}
-		return "", err
+		return "", cxExecError(err, errs)
 	}
 	if said = strings.TrimSpace(said); said == "" || !over {
-		return "", errors.New("codex exec returned nothing " + why)
+		msg := "codex exec returned nothing"
+		if why != "" {
+			msg += ": " + cxErrorSummary(why)
+		}
+		if summary := cxErrorSummary(errs); summary != "" && !strings.Contains(msg, summary) {
+			msg += "; stderr: " + summary
+		}
+		return "", errors.New(msg)
 	}
 	return said, nil
+}
+
+// cxErrorSummary keeps a useful, bounded line from a failed Codex process while applying the
+// same secret covering used for all material sent to an outsider or written to logs.
+func cxErrorSummary(stderr string) string {
+	stderr = veil(oneLine(stderr))
+	return head(stderr, 240)
+}
+
+func cxExecError(err error, stderr string) error {
+	if long := cxTooLong.FindString(stderr); long != "" {
+		return errors.New("codex exec did not take the question: " + long)
+	}
+	if e := new(exec.ExitError); errors.As(err, &e) {
+		msg := fmt.Sprintf("codex exec failed (%d)", e.ExitCode())
+		if summary := cxErrorSummary(stderr); summary != "" {
+			msg += ": " + summary
+		}
+		return errors.New(msg)
+	}
+	msg := ""
+	if err != nil {
+		msg = cxErrorSummary(err.Error())
+	}
+	if summary := cxErrorSummary(stderr); summary != "" && !strings.Contains(msg, summary) {
+		msg += "; stderr: " + summary
+	}
+	if msg == "" {
+		msg = "process failed"
+	}
+	return errors.New("codex exec failed: " + msg)
 }

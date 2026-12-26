@@ -52,6 +52,18 @@ test('several questions at once are all answered, and those of another session a
   expect([files['8-1.said'], files['711-1.said']]).toEqual([undefined, undefined])
 })
 
+test('the instructions go beside the material, not into the message with it, and a question from an older version is asked as it is', async ($, on) => {
+  const { files, clock, asked, start } = await open($, on, () => says('yes'))
+  await start()
+  files['71-1.ask'] = JSON.stringify({ model: '', effort: 'low', system: 'Is it done?', material: 'the fence', prompt: 'Is it done? the fence' })
+  files['71-2.ask'] = question('Is it done? the gate')
+  await clock.advance(30000)
+  expect(asked.map(e => [e.system, e.prompt])).toEqual([
+    ['Is it done?', 'the fence'],
+    [undefined, 'Is it done? the gate'],
+  ])
+})
+
 test('a question that is taken back is stopped and gets no answer', async ($, on) => {
   const { files, clock, start } = await open($, on, () => says('too late'))
   await start()
@@ -149,6 +161,24 @@ test('that a session waits for the user is raised as a notification, once, and n
   await clock.advance(5000)
   expect(told).toEqual([expect.objectContaining({ text: 'May I book the van?', untilBack: true })])
   expect(logged).toEqual(['The caterer is still missing.'])
+})
+
+test('a notification waits five seconds, for whoever is just coming back', async ($, on) => {
+  const { files, clock, told, start } = await open($, on, () => says('?'), desktop)
+  await start()
+  files['71-100-1.notify'] = 'May I book the van?'
+  await clock.advance(2000)
+  expect(told).toEqual([expect.objectContaining({ delayMs: 5000 })])
+})
+
+test('a later notification takes the place of the one before, so there is never more than one', async ($, on) => {
+  const { files, clock, told, start } = await open($, on, () => says('?'), desktop)
+  await start()
+  files['71-100-1.notify'] = 'May I book the van?'
+  await clock.advance(2000)
+  files['71-200-1.notify'] = 'Which hall do you want?'
+  await clock.advance(2000)
+  expect(told).toEqual(['May I book the van?', 'Which hall do you want?'].map(text => expect.objectContaining({ text, key: 'waits' })))
 })
 
 for (const by of ['cli', 'claude-vscode', 'sdk-cli', null]) {

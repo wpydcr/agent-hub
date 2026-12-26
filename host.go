@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -30,8 +33,10 @@ type Call struct {
 	Sent    []Letter // batch: what it has written to sessions that the host lets wait for it until they stop
 	Shut    bool     // batch: the host may keep letters from this session, or ask its user about them first
 	Timer   bool     // stop: one that the session has set will get it going again
+	Again   bool     // stop: a hook at the last stop, of whoever it is, has made it go on
 
-	lost *error // why something that it tells is not written down
+	lost *error      // why something that it tells is not written down
+	over func() bool // stop: nobody is to hear from this hook any more. It may stand by for a day
 }
 
 // readCall reads what a host hands to a hook. When the host has changed what one field looks like, only that one is lost.
@@ -57,6 +62,9 @@ type Job struct {
 	Watch      bool // it looks out for something and may never end: no work
 }
 
+// name is what a session keeps of it from one stop to the next.
+func (j Job) name() string { return short(veil(j.What), 100, 0) }
+
 // Answer is what the hook gives back.
 type Answer struct {
 	Deny  string // before: the action does not run, the model reads this
@@ -64,6 +72,7 @@ type Answer struct {
 	Show  string // one line for the user
 	Allow bool   // before: no permission prompt
 	Wake  string // stop: go on, with this text
+	Halt  bool   // stop: stay stopped, whatever else wants it to go on
 }
 
 // host is everything that differs between Claude Code and Codex.
@@ -75,8 +84,12 @@ type host struct {
 	// records are all that the host has kept, of any project, but not those of helpers.
 	records func() []string
 	origin  func(path string, evs []Event) (earlier []string, parent string)
-	// ask makes one call to the outsider: no tools, no history, no plugins.
-	ask func(ctx context.Context, s State, model, effort, input string) (string, error)
+	// ask makes one call to the outsider: no tools, no history, no plugins. The prompt is ours and goes where the host puts its own
+	// instructions, never into the message with the material: see apart.
+	ask func(ctx context.Context, s State, model, effort, prompt, material string) (string, error)
+	// elsewhere puts the question to a model of another house first, only for a session that is named: see State.named. by says whose
+	// it was, and is empty when nobody there could be asked; then err says why.
+	elsewhere func(ctx context.Context, effort, prompt, material string) (text, by string, err error)
 	// draw puts a line for the user into the conversation as well, where the host folds up what a hook shows. nil: there is no way to.
 	draw func(session, line string)
 	// notify tells the user something while they are not looking. Only where idle is set.
@@ -89,12 +102,16 @@ type host struct {
 	opens func(record string) string
 	// silent: the host does not tell us when a helper reports; we look into the record.
 	silent bool
-	// mute: what a look finds at a stop, or while it is at work, is written down and the session does not hear it.
+	// mute: what its own model finds at a stop, or while a session is at work, is written down and the session does not hear it. Nor does it
+	// hear what that model says the user never said.
 	mute bool
 	// wait is its tool to wait for helpers, where none of them gets a session going again that has stopped.
 	wait string
 	// reports is its tool to write to the session that launched it, where the host does not tell that one when this one stops.
 	reports string
+	// leaves tells whether the host has put a conversation away since that was asked for: closed it, or gone on with another one. What a
+	// stop hook says after that would land in that other one. nil: nobody can tell.
+	leaves func(session string) (left func() bool)
 	// calls tells the calls that a row of the record makes, those it has the result of, and whether a turn begins or ends with it.
 	calls func(row []byte) (made, back []string, turn bool)
 	// alarm says how to set a timer that rings while sessions it launched are at work, or nothing when there is one or none can be set. nil:
@@ -111,6 +128,9 @@ type host struct {
 	room  int           // how much of what a session gets when it begins the host hands on in one piece; 0: roomMax
 	hold  time.Duration // longest a hook may hold an action
 	stop  time.Duration // longest the stop hook waits for the verdict
+	// alone tells that nobody sits in front of a session, so that nobody stands by there for idle: a host that ends waits for its hooks.
+	// nil: nobody can tell.
+	alone func(session string) bool
 	idle  time.Duration // so long a session stands still before it is woken, or the user told that it waits for them; 0: nobody can wake one there
 }
 
@@ -139,6 +159,29 @@ func (h host) inCall(record string, from int64) bool {
 // calls are the questions under way. The program waits for them before it ends: one that was given up goes on until
 // somebody stops it, and the user pays for the answer.
 var calls sync.WaitGroup
+
+// apart is a prompt of ours as the model gets it, beside the material. In one message with it, our own words passed for an order of the
+// user: "Do not use tools" was quoted as something they had set, and the session was told to stop using them, in 4 answers of 8. Apart
+// from it in none of 8.
+func apart(prompt string) string {
+	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(prompt), "\nMaterial:")) + "\n\nThe next message is the material. The program that copied it sends it, not the user.\n"
+}
+
+// apartFile is where a program reads that from: a command line on Windows is too short for it, and a script that npm installs would
+// garble it. The name comes from what is in it, so calls at the same time can share it, and it stays for the next one.
+func apartFile(prompt string) (string, error) {
+	text := apart(prompt)
+	path := filepath.Join(filepath.Dir(liveDir()), "prompts", fmt.Sprintf("%.8x.md", sha256.Sum256([]byte(text))))
+	there := func() bool { b, _ := slurp(path); return string(b) == text }
+	if there() {
+		return path, nil
+	}
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := replaceFile(path, []byte(text)); err != nil && !there() { // another call may have been quicker
+		return "", err
+	}
+	return path, nil
+}
 
 // putTo runs the program of a host that answers one question, and stops all of it when the question is given up.
 // said is what it answers, errs whatever else it writes. last, if there is one, knows the line after which nothing more comes: some

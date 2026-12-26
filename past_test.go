@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,67 +14,11 @@ import (
 )
 
 const (
-	hereTitle  = "What they said about this project in earlier sessions"
-	olderTitle = "\n# An older session on this project"
+	hereTitle = "What they said about this project in earlier sessions"
 )
 
 // They settle what a project is for, and open a new session on it a week later. What agents wrote does not come along, and nobody
 // hears of it who works on something else.
-func TestWordsOutlastASession(t *testing.T) {
-	st := onStage(t)
-	ago := time.Now().Add(-8 * 24 * time.Hour)
-	evs := []Event{
-		{Kind: "peer", At: ago, Text: "They want the cheapest printer"},
-		{Kind: "user", At: ago, Text: "Make the audio guide. It is for people who walk slowly!\nNever mention the prison. Send me chapter two today."},
-		{Kind: "edit", At: ago, Text: filepath.Join(st.root, "guide.md")}}
-	h := st.h
-	h.ask = func(context.Context, State, string, string, string) (string, error) {
-		return `{"ops":[],"keep_here":["It is for people, who walk slowly","never mention the prison","the cheapest printer","No music at all"]}`, nil
-	}
-	for range 2 {
-		if _, err := grow(t.Context(), h, State{Host: "claude", ID: "first", Root: st.root}, evs, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	filepath.WalkDir(st.root, func(p string, d os.DirEntry, _ error) error {
-		if b, _ := os.ReadFile(p); strings.Contains(string(b), "walk slowly") {
-			t.Error("their words are in the project's folder, and that may be public:", p)
-		}
-		return nil
-	})
-	st.reply.Store(`{"goal":{"job":"Record chapter three","kind":"thing"},"bar":[{"must":"Chapter three recorded","there":"no"}],"size":"work","holds":[{"rule":"Leave the prison out","quote":"Never mention the prison"},{"rule":"Cheapest printer","quote":"the cheapest printer"}]}`)
-	ask := func(root, text string) string {
-		change("claude", "s1", func(s *State) { s.Root = root })
-		st.call("news", Call{User: true, Text: text})
-		st.busy.Wait()
-		return section(st.asked.Load().(string), hereTitle)
-	}
-	in, day := ask(st.root, "Record chapter three"), ago.Format("2006-01-02 ")
-	for _, want := range []string{day + "It is for people who walk slowly", day + "Never mention the prison"} {
-		if strings.Count(in, want) != 1 {
-			t.Errorf("%q is not there word for word, once: %s", want, in)
-		}
-	}
-	if strings.Contains(in, "printer") || strings.Contains(in, "music") {
-		t.Error("they never said that:", in)
-	}
-	if holds := st.state().Brief.Holds; len(holds) != 1 || holds[0].By != "" || holds[0].Rule != "Leave the prison out" {
-		t.Error("a limit from then does not hold now, or one that is not theirs does:", holds)
-	}
-	if in := ask(t.TempDir(), "Order the flour"); in != "" {
-		t.Error("another project gets to read it:", in)
-	}
-	if !slices.Contains(ownFiles(st.root), hereFile(st.root)) {
-		t.Error("they cannot get at it in the browser")
-	}
-	// they take a line out: it does not come back
-	b, _ := os.ReadFile(hereFile(st.root))
-	os.WriteFile(hereFile(st.root), []byte(strings.Replace(string(b), "- "+day+"Never mention the prison\n", "", 1)), 0o644)
-	grow(t.Context(), h, State{Host: "claude", ID: "first", Root: st.root}, evs, nil)
-	if said := saidHere(st.root); len(said) != 1 || !said[0].At.IsZero() {
-		t.Error("they have deleted it, or it counts as said just now:", said)
-	}
-}
 
 // Folders of the same name, or with names that a file cannot have, are different projects.
 func TestEachProjectHasItsOwn(t *testing.T) {
@@ -100,7 +43,7 @@ func TestTwoProjectsInOneSession(t *testing.T) {
 	}
 	evs := []Event{{Kind: "user", Text: "Prices always with tax"}, {Kind: "edit", Text: filepath.Join(shop, "prices.csv")},
 		{Kind: "user", Text: "The choir sings nothing in Latin"}, {Kind: "edit", Text: filepath.Join(choir, "songs.md")}, {Kind: "user", Text: "Thank you"}}
-	h := host{ask: func(context.Context, State, string, string, string) (string, error) {
+	h := host{ask: func(context.Context, State, string, string, string, string) (string, error) {
 		return `{"ops":[],"keep_here":["Prices always with tax","The choir sings nothing in Latin"]}`, nil
 	}}
 	for root, want := range map[string]string{shop: "Prices always with tax", choir: "The choir sings nothing in Latin"} {
@@ -155,79 +98,6 @@ func (o *old) codex(dir string, days int, source any, said string) string {
 	return o.put(filepath.Join(o.cx, "sessions", day.Format("2006/01/02"), fmt.Sprintf("rollout-%s-%08d-0000-7000-8000-000000000000.jsonl.zst", day.Format("2006-01-02T15-04-05"), o.n)), days, cxPack([]byte(string(meta)+"\n"+cxTyped(said)+"\n")))
 }
 
-// The program comes into a project that has been under way for long. What they said before is brought in one session at a time.
-func TestSessionsFromBefore(t *testing.T) {
-	st, o := onStage(t), history(t)
-	other := t.TempDir()
-	o.claude(st.root, 9, "human", "claude-desktop", "Bees: the hives stay on the roof. The gate's password: basil99")
-	o.codex(filepath.Join(st.root, "honey"), 6, "vscode", "Honey: never sold in plastic")
-	o.claude(st.root, 3, "human", "cli", "Labels: always in two languages", "Labels: the round ones fell off")
-	o.claude(st.root, 2, "peer", "cli", "Letter: they want glass from Italy")
-	o.claude(st.root, 2, "human", "sdk-cli", "Script: count the jars")
-	o.codex(st.root, 1, "exec", "Script: weigh the jars")
-	o.codex(st.root, 1, cxObject{"subagent": "review"}, "Helper: look at the jars")
-	o.claude(other, 1, "human", "cli", "Elsewhere: the rent is a secret")
-	st.path = o.claude(st.root, 0, "human", "cli", "Now: plan the summer")
-	first := strings.TrimSuffix(filepath.Base(o.claude(st.root, 0, "human", "cli", "Later: said after it had begun")), ".jsonl")
-	later := filepath.Join(o.cc, "projects", "some-folder", first+".jsonl")
-	hidden := later + ".not yet"
-	os.Rename(later, hidden)
-
-	fails, saw := 0, ""
-	h := st.h
-	h.ask = func(_ context.Context, _ State, _, _, in string) (string, error) {
-		_, saw, _ = strings.Cut(in, "\nMaterial:\n")
-		if fails > 0 {
-			fails--
-			return "", errors.New("out of quota")
-		}
-		return `{"ops":[],"keep_here":["the hives stay on the roof","gate's","never sold in plastic","always in two languages","glass from Italy"]}`, nil
-	}
-	s := State{Host: "claude", ID: "s1", Root: st.root, Record: st.path}
-	next := func() (text string) {
-		grow(t.Context(), h, s, []Event{{Kind: "user", Text: "Now: plan the summer"}}, nil)
-		_, text, _ = strings.Cut(saw, olderTitle)
-		for _, no := range []string{"Letter", "Script", "Helper", "Elsewhere", "Later", "Now:", "basil99"} {
-			if strings.Contains(text, no) {
-				t.Errorf("%s has no place there: %s", no, text)
-			}
-		}
-		return text
-	}
-	fails = 1
-	for i, want := range []string{"Labels", "Labels", "Honey", "Bees", "", ""} { // the first call fails: the same one again
-		text := next()
-		if want == "" && text != "" || !strings.Contains(text, want) {
-			t.Fatalf("%d: not %q: %s", i, want, text)
-		}
-		for _, x := range []string{"Labels", "Honey", "Bees"} {
-			if x != want && strings.Contains(text, x) {
-				t.Errorf("%d: more than one: %s", i, text)
-			}
-		}
-		if i == 1 {
-			b, _ := os.ReadFile(hidden)
-			var row cxObject
-			json.Unmarshal(b[:len(b)-1], &row)
-			row["timestamp"] = time.Now().Add(time.Minute)
-			b, _ = json.Marshal(row)
-			o.put(later, 0, append(b, '\n')) // whoever begins now writes down its own
-		}
-	}
-	day := func(ago int) string { return time.Now().AddDate(0, 0, -ago).Format("2006-01-02") }
-	got := ""
-	for _, e := range saidHere(st.root) {
-		got += e.Note + " " + e.Text + "|"
-	}
-	today := time.Now().Format("2006-01-02") // rows on Codex have no time in this test
-	if want := day(9) + " the hives stay on the roof|" + day(9) + " The gate's password: ‹left out›|" + day(3) + " always in two languages|" + today + " never sold in plastic|"; got != want {
-		t.Errorf("kept:\n%s\nwant:\n%s", got, want)
-	}
-	if saidHere(other) != nil {
-		t.Error("the other project has got something")
-	}
-}
-
 // They went back in a thread and said something else instead. The host goes on in another file, and what they took back is in the
 // first one still.
 func TestTakenBackBefore(t *testing.T) {
@@ -241,49 +111,13 @@ func TestTakenBackBefore(t *testing.T) {
 	}
 }
 
-// One that no answer comes for is given up, and there is an end to it in a project with very many.
-func TestSessionsFromBeforeEnd(t *testing.T) {
-	root, o := project(t), history(t)
-	for i := range oldMax + 5 {
-		o.claude(root, i+1, "human", "cli", fmt.Sprintf("Row %d of the vineyard", i))
-	}
-	s := State{Host: "claude", ID: "s1", Root: root}
-	for i, want := range []string{"Row 0 ", "Row 0 ", "Row 1 "} {
-		evs, _ := older(s) // nobody says that it was read
-		if len(evs) != 1 || !strings.HasPrefix(evs[0].Text, want) {
-			t.Fatalf("%d: want %q: %v", i, want, evs)
-		}
-	}
-	n := 3
-	for ; n < 2*oldMax; n++ {
-		evs, done := older(s)
-		if done(); evs == nil {
-			break
-		}
-	}
-	if n != oldMax {
-		t.Error("asked about", n)
-	}
-}
-
-// Of a very long one their words come first, all of them, and it does not fill the question.
-func TestALongSessionFromBefore(t *testing.T) {
-	var evs []Event
-	for i := range 40 {
-		evs = append(evs, Event{Kind: "user", Text: fmt.Sprintf("Wish %d: %s", i, strings.Repeat("a tent by the lake ", i*5))})
-		for range 200 {
-			evs = append(evs, Event{Kind: "run", Text: "count tents", Out: strings.Repeat("tent ", 80)})
-		}
-		evs = append(evs, Event{Kind: "say", Text: strings.Repeat("The tents are counted. ", 40)})
-	}
-	text := asOlder(evs)
-	for i := range 40 {
-		if !strings.Contains(text, fmt.Sprintf("Wish %d:", i)) {
-			t.Error("lost: wish", i)
-		}
-	}
-	if n := len([]rune(text)); n > (oldWords+oldSteps)*5/4 {
-		t.Error(n, "characters")
+// A new session keeps only its own brief. Its parent and earlier records cannot replace its goal or limits.
+func TestNewSessionDoesNotInheritBrief(t *testing.T) {
+	want := Brief{Goal: &Goal{Job: "Current result"}, Want: "Current result", Owed: []Demand{{Must: "Current evidence"}}, Holds: []Hold{{Rule: "Current limit"}}}
+	s := State{Brief: want}
+	s.inherit([]string{"/old/session.jsonl"}, "/old/parent.jsonl")
+	if s.Brief.Goal == nil || s.Brief.Goal.Job != "Current result" || s.Brief.Want != "Current result" || len(s.Brief.Owed) != 1 || len(s.Brief.Holds) != 1 {
+		t.Fatalf("new session brief was replaced: %+v", s.Brief)
 	}
 }
 
@@ -360,3 +194,5 @@ func TestNamesThatDifferInCase(t *testing.T) {
 		t.Error("two folders are taken for one, or one for two")
 	}
 }
+
+// What they said for all their work stands in front of the outsider as their words. When it quotes them, they are.

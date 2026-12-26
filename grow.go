@@ -32,15 +32,11 @@ const (
 // changed; nobody has to remember to do it.
 func grow(ctx context.Context, h host, s State, evs, parent []Event) (touched []string, err error) {
 	t, all := readTree(s.Root), append(others(s), s)
-	old, done := older(s)
-	input := growPrompt + Material{Events: evs, Parent: parent, Kept: keptWords(), Here: saidHere(s.Root), Wrote: t.wrote(), Since: &s.Grew}.text(atStop) + "\n# The map now, kept in " + treeDir(s.Root) + "\n" + t.forOutsider(s, all)
+	input := Material{Events: evs, Parent: parent, Kept: keptWords(), Here: saidHere(s.Root), Wrote: t.wrote(), Since: &s.Grew}.text(atStop) + "\n# The map now, kept in " + treeDir(s.Root) + "\n" + t.forOutsider(s, all)
 	if len(t) == 0 {
 		input += "\n\n# What the project had before there was a map\n" + firstOf(atHand(s.Root), "(nothing)")
 	}
-	if old != nil {
-		input += asOlder(old)
-	}
-	reply, err := h.ask(ctx, s, s.Model, "low", veil(input))
+	reply, err := h.ask(ctx, s, s.Model, "low", veil(growPrompt), veil(input))
 	if err != nil {
 		return nil, err
 	}
@@ -52,12 +48,10 @@ func grow(ctx context.Context, h host, s State, evs, parent []Event) (touched []
 	if err := object(reply, &out); err != nil || out.Ops == nil {
 		return nil, cmp.Or(err, errors.New("no list of changes in: "+tail(reply, 200)))
 	}
-	said := slices.Concat(old, evs)
-	keepWords(out.Keep, said)
+	keepWords(out.Keep, evs)
 	if canHost(s.Root) {
-		keepIn(hereFile(s.Root), hereHead, out.Here, slices.Concat(old, only(evs, s.Root)))
+		keepIn(hereFile(s.Root), hereHead, out.Here, only(evs, s.Root))
 	}
-	done()
 	if len(out.Ops) == 0 {
 		return nil, nil
 	}

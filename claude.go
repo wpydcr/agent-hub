@@ -18,7 +18,7 @@ import (
 
 // Claude Code's side of the hooks.
 var claude = host{
-	name: "claude", call: claudeCall, answer: claudeAnswer, read: readClaude, records: ccRecords, origin: originClaude, calls: ccInOut, ask: askClaude, draw: drawClaude, notify: notifyClaude, kind: claudeKind, opens: ccOpens,
+	name: "claude", call: claudeCall, answer: claudeAnswer, read: readClaude, records: ccRecords, origin: originClaude, calls: ccInOut, ask: askClaude, draw: drawClaude, notify: notifyClaude, kind: claudeKind, opens: ccOpens, alone: ccAlone, leaves: ccLeaves,
 	exe: func() string {
 		p, _ := exec.LookPath("claude")
 		return firstOf(ancestor("claude"), os.Getenv("CLAUDE_CODE_EXECPATH"), p)
@@ -56,6 +56,7 @@ func claudeCall(raw []byte) (Call, error) {
 			Back  json.RawMessage `json:"tool_response"`
 		} `json:"tool_calls"`
 		Timers []any `json:"session_crons"`
+		Again  bool  `json:"stop_hook_active"`
 	}
 	if err := readCall(raw, &in); err != nil {
 		return Call{}, err
@@ -85,7 +86,7 @@ func claudeCall(raw []byte) (Call, error) {
 	case "SubagentStart":
 		c.Event = "helper"
 	case "Stop":
-		c.Event, c.Text, c.Timer = "stop", in.Last, len(in.Timers) > 0
+		c.Event, c.Text, c.Timer, c.Again = "stop", in.Last, len(in.Timers) > 0, in.Again
 		for _, b := range in.Background {
 			j := Job{What: firstOf(b.Description, b.Command, b.Type), Watch: b.Type == "monitor"}
 			if b.Type == "subagent" {
@@ -104,6 +105,9 @@ func claudeAnswer(c Call, a Answer) (stdout []byte, stderr string, exit int) {
 		return nil, a.Wake, 2 // the stop hook runs with asyncRewake: this starts a new turn
 	}
 	out, spec := map[string]any{}, map[string]any{}
+	if a.Halt {
+		out["continue"], out["stopReason"] = false, "agent-hub: nothing more to do until you write"
+	}
 	if a.Show != "" {
 		out["systemMessage"] = a.Show
 	}
@@ -149,6 +153,37 @@ func ccHosted(number string) (id string) {
 		id = s.SessionID
 	}
 	return id
+}
+
+// ccAlone: what a session of the desktop app starts on a command line counts as one of the app's, with somebody there. But the app has no
+// number for it.
+func ccAlone(session string) bool {
+	if os.Getenv("CLAUDE_CODE_ENTRYPOINT") != "claude-desktop" {
+		return os.Getenv("CLAUDE_CODE_SESSION_ATTENDED") == "0"
+	}
+	files, _ := filepath.Glob(filepath.Join(claudeHome(), "sessions", "*.json"))
+	return slices.ContainsFunc(files, func(f string) bool {
+		var s struct{ SessionID, HostSessionID string }
+		b, _ := os.ReadFile(f)
+		return json.Unmarshal(b, &s) == nil && s.SessionID == session && s.HostSessionID == ""
+	})
+}
+
+// ccLeaves goes by the file that each running Claude Code keeps, with the conversation it has open. After /clear or /resume there is
+// another one in it at once. When it ends, the file goes, but only after it has waited 30 seconds for the hooks that still run, and
+// nothing tells these. One that is just being written says nothing.
+func ccLeaves(session string) (left func() bool) {
+	has := func(f string) bool {
+		var s struct{ SessionID string }
+		err := patient(100*time.Millisecond, func() error { // arbitrary
+			b, err := os.ReadFile(f)
+			return cmp.Or(err, json.Unmarshal(b, &s))
+		})
+		return s.SessionID == session || err != nil && !os.IsNotExist(err)
+	}
+	files, _ := filepath.Glob(filepath.Join(claudeHome(), "sessions", "*.json"))
+	files = slices.DeleteFunc(files, func(f string) bool { return !has(f) })
+	return func() bool { return len(files) > 0 && !slices.ContainsFunc(files, has) }
 }
 
 // ccShut says whether Claude Code may keep a letter of another session from this one: where nothing asks for permission it shows it to
@@ -223,12 +258,12 @@ func claudeKind(c Call) (what, target string) {
 // askClaude has the session itself ask. Where nothing in it does that, the command line has to, and that needs a login of its own.
 // No tools, no plugins, no settings, nothing kept: it sees the material and nothing else. Prompts are never the same twice, so
 // caching only costs.
-func askClaude(ctx context.Context, s State, model, effort, input string) (string, error) {
-	text, there, err := askSession(ctx, s.ID, model, effort, input)
+func askClaude(ctx context.Context, s State, model, effort, prompt, material string) (string, error) {
+	text, there, err := askSession(ctx, s.ID, model, effort, prompt, material)
 	if there {
 		return text, err
 	}
-	text, other := askProgram(ctx, s.Exe, model, effort, input)
+	text, other := askProgram(ctx, s.Exe, model, effort, prompt, material)
 	if other == nil {
 		return text, nil
 	}
@@ -238,16 +273,20 @@ func askClaude(ctx context.Context, s State, model, effort, input string) (strin
 	return "", err // they read this, and signing in a second time is not what is wanted of them
 }
 
-func askProgram(ctx context.Context, exe, model, effort, input string) (string, error) {
+func askProgram(ctx context.Context, exe, model, effort, prompt, material string) (string, error) {
 	if exe == "" {
 		return "", errors.New("the claude program was not found")
 	}
+	file, err := apartFile(prompt)
+	if err != nil {
+		return "", err
+	}
 	began := time.Now()
-	args := []string{"-p", "--effort", effort, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json"}
+	args := []string{"-p", "--system-prompt-file", file, "--effort", effort, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json"}
 	if model != "" { // the first message can come before the host has told us; the account's own default will do
 		args = append(args, "--model", model)
 	}
-	b, errs, err := putTo(ctx, input, os.TempDir(), []string{"DISABLE_PROMPT_CACHING=1", "CLAUDECODE="}, nil, exe, args...)
+	b, errs, err := putTo(ctx, material, os.TempDir(), []string{"DISABLE_PROMPT_CACHING=1", "CLAUDECODE="}, nil, exe, args...)
 	var out struct {
 		Result  string
 		IsError bool    `json:"is_error"`
@@ -290,7 +329,7 @@ var (
 
 // askSession lets the session put the question to the model, with its own sign-in. there is false when nobody in it takes the
 // question, and err says why.
-func askSession(ctx context.Context, session, model, effort, input string) (text string, there bool, err error) {
+func askSession(ctx context.Context, session, model, effort, prompt, material string) (text string, there bool, err error) {
 	calls.Add(1)
 	defer calls.Done()
 	dir := asksDir()
@@ -309,7 +348,8 @@ func askSession(ctx context.Context, session, model, effort, input string) (text
 	began := time.Now()
 	mark := filepath.Join(dir, session+"-here")
 	name := filepath.Join(dir, fmt.Sprintf("%s-%d-%d", session, os.Getpid(), began.UnixNano()))
-	b, _ := json.Marshal(map[string]string{"model": model, "effort": effort, "prompt": input})
+	// The session may still run an ask.js from before, which knows the prompt only: that has everything in it.
+	b, _ := json.Marshal(map[string]string{"model": model, "effort": effort, "system": apart(prompt), "material": material, "prompt": prompt + material})
 	defer patient(time.Second, func() error { return os.Remove(name + ".said") }) // arbitrary: whoever wrote it may still have it open
 	defer os.Remove(name + ".ask")                                                // when this is gone, the session stops what it has begun
 	if err := os.WriteFile(name+".new", b, 0o600); err != nil {

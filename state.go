@@ -113,6 +113,8 @@ type State struct {
 	Active time.Time // last tool call
 	Began  time.Time // the user last spoke, or something else got it going again
 	Acted  time.Time // last change or dispatch by the session itself
+	Used   time.Time // last use of any tool, also of one that only looks
+	Stood  time.Time // what Used was at its last stop
 	Ended  time.Time // when it stopped; zero while it works
 	Waits  bool      // it stopped to wait for its helpers
 	Open   []string  // commands that were still going when it stopped
@@ -513,7 +515,8 @@ func others(me State) []State {
 
 // around is what they typed lately in other sessions that have to do with this one: on the same project, by the
 // same launcher, or one that wrote to it. They do not say it again in here. What they typed in the one right
-// above is not in it, all of that record is read. A conversation that they cleared is over.
+// above is not in it, all of that record is read. A conversation that they cleared is over. One without a record the app has opened by
+// itself, to suggest what they may type next, and nobody typed what stands in there: older versions wrote it down as theirs.
 func (s State) around(evs []Event) (lines []string) {
 	type words struct {
 		Words
@@ -525,7 +528,7 @@ func (s State) around(evs []Event) (lines []string) {
 		gone = cleared(ccSources(s.Record))
 	}
 	for _, c := range recent() {
-		if c.ID == s.ID || s.Up != "" && c.Record == s.Up || slices.Contains(gone, c.ID) || !(c.Root != "" && samePath(c.Root, s.Root) || s.Up != "" && c.Up == s.Up ||
+		if c.ID == s.ID || c.Record == "" || s.Up != "" && c.Record == s.Up || slices.Contains(gone, c.ID) || !(c.Root != "" && samePath(c.Root, s.Root) || s.Up != "" && c.Up == s.Up ||
 			slices.ContainsFunc(evs, func(e Event) bool { return e.Kind == "peer" && e.From == c.ID })) {
 			continue
 		}
@@ -584,10 +587,10 @@ func (s State) leads(all []State) (n int) {
 	return n
 }
 
-// sentOut are the sessions that it launched and has to hear of. One that the user is talking to, or has stopped, is in their hands.
+// sentOut are the sessions that it launched and has to hear of, whoever has spoken there last: they may say one sentence and go.
 func (s State) sentOut() []State {
 	return slices.DeleteFunc(family(), func(c State) bool {
-		return !s.launched(c) || c.Cut || c.fresh() || time.Since(c.Active) > saidAge
+		return !s.launched(c) || time.Since(c.Active) > saidAge
 	})
 }
 
@@ -597,11 +600,14 @@ func (s State) sentOut() []State {
 func (s State) unheard(kids []State, wrote map[string]time.Time, off, on time.Time) (news []string, told map[string]time.Time, busy int) {
 	told = map[string]time.Time{}
 	for _, k := range kids {
-		if k = readState(statePath(k.Host, k.ID)); k.Cut || k.fresh() {
-			continue
-		}
+		k = readState(statePath(k.Host, k.ID))
+		// At work, or the user may still be answering it. In 60 days of real records they began 122 turns in sessions launched by others that
+		// ended without a word to those. 46 were left alone for longer than this, and to 8 of them they came back within half an hour.
 		if time.Since(k.Active) < hangs {
 			busy++
+			continue
+		}
+		if k.Cut { // that is up to the user
 			continue
 		}
 		quiet, how := k.stands(3) // arbitrary
@@ -662,6 +668,34 @@ func (s State) above() (lines []string, quiet time.Time) {
 	return lines, quiet
 }
 
+// elsewhereFile is where the user says which sessions may be looked at by a model of another house: the id of a session or a folder, one on
+// each line. Nobody else writes it. While it is not there nothing goes to another house.
+func elsewhereFile() string { return filepath.Join(filepath.Dir(liveDir()), "ask-claude.txt") }
+
+// named says whether they have named this session there, or one above it: whoever is launched for a job belongs to it. An app may give
+// one and the same session another folder each day, so it is mostly the id that holds.
+func (s State) named() bool {
+	list := listed(elsewhereFile())
+	if list == nil {
+		return false
+	}
+	all := family()
+	for range len(all) + 1 { // two may name each other
+		for _, l := range list {
+			in, err := filepath.Rel(pathKey(l), pathKey(s.Dir))
+			if l == s.ID || filepath.IsAbs(l) && err == nil && filepath.IsLocal(in) {
+				return true
+			}
+		}
+		up := slices.IndexFunc(all, func(c State) bool { return c.launched(s) && c.ID != s.ID })
+		if up < 0 {
+			break
+		}
+		s = all[up]
+	}
+	return false
+}
+
 // family is every session that may have launched another or been launched, the last active first.
 func family() []State {
 	all := sessions(month)
@@ -675,33 +709,9 @@ func family() []State {
 	return all
 }
 
-// inherit takes over what stood for the sessions before this one: all of it when it goes on where another left
-// off, what they had set when another one launched it.
-func (s *State) inherit(earlier []string, up string) {
-	all := sessions(month)
-	from := func(path string) (b Brief) {
-		for _, c := range all {
-			if c.ID != s.ID && c.N > 0 && strings.Contains(filepath.Base(path), c.ID) {
-				b.Goal, b.Want, b.Owed, b.Holds = c.Brief.Goal, c.Brief.Want, c.Brief.open(), slices.DeleteFunc(c.Brief.Holds, func(h Hold) bool { return h.By != "" })
-			}
-		}
-		return b
-	}
-	before := cxForked(s.Record)
-	if len(earlier) > 0 {
-		before = earlier[len(earlier)-1]
-	}
-	b := from(before)
-	for _, h := range from(up).Holds {
-		if !slices.Contains(b.Holds, h) { // the one before it has launched it, or has them from there too
-			b.Holds = append(b.Holds, h)
-		}
-	}
-	s.Brief.Owed, s.Brief.Holds = b.Owed, b.Holds
-	if s.Brief.Goal = b.Goal; b.Goal != nil {
-		s.Brief.Want = b.Want
-	}
-}
+// inherit deliberately leaves a new session's brief alone. A new session has one goal of its own.
+// Results that belong across sessions come from the project tree and its quoted user words.
+func (s *State) inherit(_ []string, _ string) {}
 
 // stands says how a session is doing, seen from outside, with the first few of the things that are not there yet. quiet is
 // zero while it is at work.

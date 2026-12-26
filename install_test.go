@@ -33,6 +33,11 @@ func init() {
 			time.Sleep(answers)
 			os.WriteFile(done, nil, 0o600) // nobody stopped it: the user has paid for this answer
 		}
+		if saw := os.Getenv("AGENT_HUB_SAW"); saw != "" {
+			in, _ := io.ReadAll(os.Stdin)
+			b, _ := json.Marshal(sawn{os.Args[1:], string(in)})
+			os.WriteFile(saw, b, 0o600)
+		}
 		fmt.Println(`{"result": "twelve", "type": "turn.completed", "item": {"type": "agent_message", "text": "twelve"}}`) // for either host
 		os.Exit(0)
 	case "no claude": // the command line has something against it
@@ -44,8 +49,15 @@ func init() {
 			fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"twelve"}}` + "\n" + `{"type":"turn.completed"}`)
 		} else {
 			fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"half"}}`)
-			if os.Getenv("AGENT_HUB_FAILS") == "ends" {
+			switch os.Getenv("AGENT_HUB_FAILS") {
+			case "ends":
 				os.Exit(0)
+			case "long":
+				fmt.Fprintln(os.Stderr, "WARN a setting of theirs\nError: turn/start failed: Input exceeds the maximum length of 1048576 characters. (code -32602)")
+				os.Exit(1)
+			case "login":
+				fmt.Fprintln(os.Stderr, "Error: a setting of theirs is wrong")
+				os.Exit(1)
 			}
 			fmt.Println(`{"type":"turn.failed","error":{"message":"the quota is used up"}}`)
 		}
@@ -58,7 +70,7 @@ func init() {
 	case "agent-hub":
 		os.Setenv("AGENT_HUB_PLAY", "a model")
 		ctx, stop := context.WithCancel(context.Background())
-		go hosts[os.Args[2]].ask(ctx, State{Exe: os.Args[1]}, "", "low", "How many tents?")
+		go hosts[os.Args[2]].ask(ctx, State{Exe: os.Args[1]}, "", "low", "Answer in a word.", "How many tents?")
 		for !exists(begun) {
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -421,6 +433,56 @@ func npmScript(t *testing.T) string {
 	return p
 }
 
+type sawn struct {
+	Args  []string
+	Stdin string
+}
+
+// What agent-hub tells the model must not look like something the user has said: the message holds the material and nothing else, and the
+// instructions come in the file that each program takes them from. The folder has a name as people have them. What is put aside of it
+// shows both.
+func TestPromptIsNotTheirs(t *testing.T) {
+	self, _ := os.Executable()
+	for name, file := range map[string]func(args []string) string{
+		"codex": func(args []string) (path string) {
+			for _, a := range args {
+				if v, ok := strings.CutPrefix(a, "model_instructions_file="); ok {
+					json.Unmarshal([]byte(v), &path) // TOML reads such a string the same way
+				}
+			}
+			return path
+		},
+		"claude": func(args []string) string {
+			return args[slices.Index(args, "--system-prompt-file")+1]
+		},
+	} {
+		for _, exe := range []string{self, npmScript(t)} {
+			home := filepath.Join(t.TempDir(), "Zoë & Ann's files")
+			t.Setenv("AGENT_HUB_HOME", home)
+			t.Setenv("AGENT_HUB_PLAY", "a model")
+			saw := filepath.Join(t.TempDir(), "saw")
+			t.Setenv("AGENT_HUB_SAW", saw)
+			for prompt, material := range map[string]string{coursePrompt: "They said: paint the boat", arrivedPrompt: "The bakery: the oven is in"} {
+				var got sawn
+				_, err := ask(t.Context(), hosts[name], State{Exe: exe}, "low", prompt, material, func(string) error { return nil }, func() bool { return false })
+				if b, _ := os.ReadFile(saw); json.Unmarshal(b, &got) != nil || err != nil {
+					t.Fatal(name, err, string(b))
+				}
+				if got.Stdin != material {
+					t.Errorf("%s: our own words are in the message: %q", name, head(got.Stdin, 200))
+				}
+				if b, err := os.ReadFile(file(got.Args)); string(b) != apart(prompt) || !strings.HasPrefix(string(b), prompt[:200]) {
+					t.Errorf("%s: it is not told what to do: %q %v %q", name, head(string(b), 200), err, got.Args)
+				}
+				kept := must(filepath.Glob(filepath.Join(home, "looks", "*.txt")))
+				if b, _ := os.ReadFile(kept[len(kept)-1]); !strings.HasPrefix(string(b), prompt+material+"\n\n# The answer\ntwelve") {
+					t.Errorf("%s: what is put aside does not show what was asked: %q", name, string(b))
+				}
+			}
+		}
+	}
+}
+
 // A call leaves nothing behind: no folder, and nothing that goes on after it was given up, also when the program
 // ends right then.
 func TestAskLeavesNothing(t *testing.T) {
@@ -442,7 +504,7 @@ func leavesNothing(t *testing.T, name, want string) {
 		}
 	}
 	t.Setenv("AGENT_HUB_PLAY", "a model")
-	if s, err := ask(t.Context(), State{Exe: exe}, "", "low", "How many tents?"); err != nil || s != want {
+	if s, err := ask(t.Context(), State{Exe: exe}, "", "low", "Answer in a word.", "How many tents?"); err != nil || s != want {
 		t.Errorf("%q %v", s, err)
 	}
 	empty("answered")
@@ -462,7 +524,7 @@ func leavesNothing(t *testing.T, name, want string) {
 		}
 		stop()
 	}()
-	if s, err := ask(ctx, State{Exe: exe}, "", "low", "How many tents?"); err == nil {
+	if s, err := ask(ctx, State{Exe: exe}, "", "low", "Answer in a word.", "How many tents?"); err == nil {
 		t.Errorf("%q %v", s, err)
 	}
 	empty("given up")

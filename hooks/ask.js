@@ -65,8 +65,9 @@ async function answer($, file, signal) {
   await $.fs.write(said, '') // somebody is at it
   let r
   try {
-    const { model, effort, prompt } = JSON.parse(await $.fs.read(file))
-    r = await $.model.complete({ model: model || (await $.session.model()), effort, prompt, thinking: true, maxTokens: 32000 }, { signal })
+    const { model, effort, system, material, prompt } = JSON.parse(await $.fs.read(file))
+    // An older claude.go puts everything into the prompt.
+    r = await $.model.complete({ model: model || (await $.session.model()), effort, ...(system ? { system, prompt: material } : { prompt }), thinking: true, maxTokens: 32000 }, { signal })
   } catch (err) {
     r = { reason: err.message }
   }

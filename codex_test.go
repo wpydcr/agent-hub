@@ -40,6 +40,20 @@ func TestCodexProvenance(t *testing.T) {
 	}
 }
 
+// Older apps sent a timer as a message, and the record called it the user's. What kind of message it is stands in another field.
+// Whoever types the same has typed it.
+func TestCodexTimerAsMessage(t *testing.T) {
+	row := func(kind, text string) string {
+		b, _ := json.Marshal(text)
+		return `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":` + string(b) + `}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["` + kind + `"],"content_item_metadata":[{"provenance":{"type":"user"}}]}}}`
+	}
+	const bell = "<heartbeat>\r\n  <automation_id>a1</automation_id>\r\n  <instructions>\r\nSee whether the bread is out\r\n  </instructions>\r\n</heartbeat>\r\n"
+	a := cxRead(t, cxSample(t, row("user.text", "Bake forty loaves"), row("user.heartbeat", bell), row("user.text", bell)))
+	if len(a) != 3 || a[0].Kind != "user" || a[1].Kind != "timer" || a[1].Text != "See whether the bread is out" || a[2].Kind != "user" {
+		t.Fatal(a)
+	}
+}
+
 func TestCodexQuestionReply(t *testing.T) {
 	body, _ := json.Marshal("<send_user_message_question_reply>\n" + `[{"questionItemId":"q","question":"Publish the exhibition catalogue?","answer":"proofread only"}]` + "\n</send_user_message_question_reply>")
 	a := cxRead(t, cxSample(t, `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":`+string(body)+`}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}]}}}`))

@@ -39,6 +39,7 @@ type cxRow struct {
 		Meta            struct {
 			Turn  string                                       `json:"turn_id"`
 			Items []struct{ Provenance struct{ Type string } } `json:"content_item_metadata"`
+			Kinds []string                                     `json:"content_item_kinds"`
 		} `json:"internal_chat_message_metadata_passthrough"`
 		Item struct {
 			Type, ID, Status, Kind, Query, Tool, Path string
@@ -373,6 +374,15 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 			evs = append(evs, a)
 		}
 	}
+	rang := func(e Event, text string) { // a timer
+		if m := cxTimer.FindStringSubmatch(text); m != nil {
+			e.Kind, e.From, e.Text = "timer", "a timer", strings.TrimSpace(m[1]+m[2])
+			if from == 0 && !slices.ContainsFunc(evs, Event.arrived) {
+				e.Kind = "peer" // it opened the session, so this is the task
+			}
+			evs = append(evs, e)
+		}
+	}
 	idle := func(call string) bool { c := calls[call]; return len(c) > 0 && evs[c[0]].Kind == "tool" }
 	return func() []Event { return evs }, func(r cxRow) {
 		if idle(r.of) { // the result of a call that is nothing by itself
@@ -480,6 +490,10 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 					}
 					var texts []string
 					for i, c := range parts {
+						if i < len(p.Meta.Kinds) && p.Meta.Kinds[i] == "user.heartbeat" { // older apps sent a timer as a message of the user's
+							rang(e, c.Text)
+							continue
+						}
 						own := cxClean(c.Text)
 						if own == "" && strings.Contains(c.Text, cxCleared) {
 							goal("", "user")
@@ -541,12 +555,8 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 					} else if who, text, ok := cxDelegated(r.said); ok {
 						e.Kind, e.From, e.Text = "peer", who, text
 						evs = append(evs, e)
-					} else if m := cxTimer.FindStringSubmatch(r.said); m != nil {
-						e.Kind, e.From, e.Text = "timer", "a timer", strings.TrimSpace(m[1]+m[2])
-						if from == 0 && !slices.ContainsFunc(evs, Event.arrived) {
-							e.Kind = "peer" // it opened the session, so this is the task
-						}
-						evs = append(evs, e)
+					} else {
+						rang(e, r.said)
 					}
 					return
 				}

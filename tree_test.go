@@ -253,7 +253,7 @@ func TestGivenUp(t *testing.T) {
 	}
 }
 
-// A note is seen by everybody for a few days, then it stays on its node.
+// An old note remains visible in the map. The overview keeps only the latest two notes per node.
 func TestFreshNotes(t *testing.T) {
 	root := project(t)
 	edit(t, root, "codex/22222222", Op{Do: "add", ID: "f", Name: "Film"}, Op{Do: "note", ID: "f", Text: "The singer is ill until Friday"})
@@ -262,8 +262,8 @@ func TestFreshNotes(t *testing.T) {
 		t.Error(s)
 	}
 	tr["A"].Log[0].At = time.Now().Add(-100 * time.Hour)
-	if s := tr.overview(nil, 1e6); strings.Contains(s, "singer") || !strings.Contains(tr.card("A", nil, 1e6), "singer") {
-		t.Error("an old note goes from the overview and stays on the node:", s)
+	if s := tr.overview(nil, 1e6); !strings.Contains(s, "singer") || !strings.Contains(tr.card("A", nil, 1e6), "singer") {
+		t.Error("an old note remains in the overview and on its node:", s)
 	}
 	edit(t, root, "codex/22222222", Op{Do: "note", ID: "A", Text: "The hall is closed on Mondays"}, Op{Do: "note", ID: "A", Text: "The lift is out of order"})
 	tr = readTree(root)

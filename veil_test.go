@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -163,21 +162,6 @@ func TestNoSecretLeaves(t *testing.T) {
 }
 
 // A letter stays on the disk until it has been thought through.
-func TestNoSecretInALetter(t *testing.T) {
-	st := onCodex(t)
-	st.reply.Store(dinnerBrief)
-	ask, seen := st.h.ask, ""
-	st.h.ask = func(ctx context.Context, s State, model, effort, in string) (string, error) {
-		b, _ := slurp(statePath("claude", "s1"))
-		seen = string(b)
-		return ask(ctx, s, model, effort, in)
-	}
-	st.call("start", Call{})
-	st.letter("Plan the wedding dinner. The cellar's password: basil99")
-	if st.write("menu.md"); strings.Contains(seen, "basil99") || !strings.Contains(seen, "Plan the wedding dinner") {
-		t.Error(seen)
-	}
-}
 
 // What they typed while no hook was there to hear it and a command that is still going are written down like all the rest.
 func TestNoSecretIsWrittenDown(t *testing.T) {

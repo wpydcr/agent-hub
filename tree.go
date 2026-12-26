@@ -409,12 +409,15 @@ func (t Tree) overview(all []State, limit int) string {
 	return b.String()
 }
 
-const noteShown = 72 * time.Hour // arbitrary
+// Live sessions older than this are not woken by a map note. This runtime
+// delivery limit does not hide the note from the project map.
+const noteShown = 72 * time.Hour
 
-// fresh are the notes on a node that somebody can have missed.
+// fresh are notes on a node that somebody can have missed. Age does not make a
+// result irrelevant, so the overview's size limit is the only pruning point.
 func (n *Node) fresh() (list []Entry) {
 	for _, e := range n.Log {
-		if e.Kind == "note" && time.Since(e.At) < noteShown {
+		if e.Kind == "note" {
 			list = append(list, e)
 		}
 	}

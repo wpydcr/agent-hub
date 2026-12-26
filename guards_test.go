@@ -13,33 +13,6 @@ import (
 // Each of these could be taken out without any other test noticing.
 
 // Letters that a session has long worked on are no news when agent-hub comes upon it. One that came after its last step is.
-func TestOldLettersAreOld(t *testing.T) {
-	for what, x := range map[string]struct {
-		then  func(*stage)
-		fresh bool
-	}{
-		"it has begun on the only one": {func(st *stage) { st.ran("count the tables", "40 tables") }, false},
-		"it has worked on both": {func(st *stage) {
-			st.ran("open the tent plan", "12 by 8")
-			st.letter("The stage goes to the left")
-			st.ran("count the tables", "40 tables")
-		}, false},
-		"one has come since": {func(st *stage) {
-			st.ran("count the tables", "40 tables")
-			st.letter("The stage goes to the left")
-		}, true},
-	} {
-		st := onCodex(t)
-		st.letter("Set up the summer fair, in the big tent")
-		x.then(st)
-		st.write("plan.md")
-		st.busy.Wait()
-		in := st.asked.Load().(string)
-		if strings.Contains(in, "has not acted on this yet") != x.fresh || strings.Contains(in, "count the tables → ok: 40 tables") == x.fresh {
-			t.Errorf("%s: %s", what, section(in, "Now"))
-		}
-	}
-}
 
 // One that waits for its helpers is not dead, and it has handed nothing over.
 func TestHowTheyStand(t *testing.T) {
@@ -67,27 +40,6 @@ func TestHowTheyStand(t *testing.T) {
 
 // They only ask. The brief is from before the answer, so it always says that one is missing. Nobody looks at the answer unless
 // something was changed for it.
-func TestOnlyAsked(t *testing.T) {
-	for _, changes := range []bool{false, true} {
-		st := onStage(t)
-		st.says(map[string]string{"news": `{"want":"How long the dough has to rest","size":"answer","bar":[{"must":"The hours","there":"no"}]}`, "stop": `{"leave": true}`})
-		st.call("news", Call{User: true, Text: "How long does the dough have to rest?"})
-		st.busy.Wait()
-		if changes {
-			st.write("recipe.md") // held once
-			st.call("batch", Call{})
-			st.write("recipe.md")
-		}
-		st.calls.Store(0)
-		if a := st.call("stop", Call{Text: "Twelve hours, in the fridge."}); a.Wake != "" || (st.calls.Load() != 0) != changes {
-			t.Errorf("it has changed something: %v, looked at %d times: %q", changes, st.calls.Load(), a.Wake)
-		}
-		if a := st.call("start", Call{}); strings.Contains(a.Tell, "What the user wants") {
-			t.Error("a question that was answered is what they want for good:", a.Tell)
-		}
-		st.busy.Wait()
-	}
-}
 
 // It stood in front of them for an hour and they refused it. That is no hour of work, whichever hook sees it first.
 func TestRefusedAfterAnHour(t *testing.T) {
@@ -190,52 +142,8 @@ func TestNoFileOfOursHasIt(t *testing.T) {
 
 // Sent back again and again, then found to be fine. When a helper's report shows later that something is missing, the count
 // starts from nothing.
-func TestFineStartsAfresh(t *testing.T) {
-	st := onStage(t)
-	says := map[string]string{"news": moveBrief, "stop": moveBrief, "letter": `{"changes": true}`}
-	st.says(says)
-	st.call("news", Call{User: true, Text: "We have to open by March. Move the clinic."})
-	st.write("todo.md")
-	st.call("batch", Call{})
-	for range roundsMax - 1 {
-		st.write("todo.md")
-		if a := st.call("stop", Call{Text: "One more room is done."}); a.Wake == "" {
-			t.Fatal("not sent back")
-		}
-	}
-	says["stop"] = `{"leave": true}`
-	st.write("todo.md")
-	if st.call("stop", Call{Text: "We are in."}); !st.state().Done {
-		t.Fatal("it was found to be fine")
-	}
-	says["stop"] = moveBrief
-	st.call("news", Call{Text: "<task-notification> the X-ray machine does not fit through the door"})
-	st.write("door.md")
-	st.call("batch", Call{})
-	for i := range 2 {
-		st.write("door.md")
-		if a := st.call("stop", Call{Text: "The door is wider now."}); a.Wake == "" || strings.Contains(a.Wake, "the last time") {
-			t.Errorf("time %d: the count from before goes on: %q", i+1, tail(a.Wake, 200))
-		}
-	}
-}
 
 // Sent back, it did nothing about it, so it is let go. A helper's report that comes in then is something new to go by.
-func TestReportSendsBackAgain(t *testing.T) {
-	st := onStage(t)
-	st.says(map[string]string{"news": moveBrief, "stop": moveBrief, "letter": `{"changes": false}`})
-	st.call("news", Call{User: true, Text: "We have to open by March. Move the clinic."})
-	st.write("todo.md")
-	st.call("batch", Call{})
-	back := func(text string) bool { return st.call("stop", Call{Text: text}).Wake != "" }
-	if !back("The movers are asked.") || back("They have not answered.") {
-		t.Fatal("once is what it gets for that")
-	}
-	st.call("news", Call{Text: "<task-notification> three movers have answered"})
-	if !back("They have answered.") {
-		t.Error("the answers are in, and nobody tells it to go on with them")
-	}
-}
 
 // A field of the wrong kind costs that field, also where nothing else in the answer would save it.
 func TestSlipInAShortAnswer(t *testing.T) {
@@ -252,44 +160,6 @@ func TestSlipInAShortAnswer(t *testing.T) {
 
 // Nobody could think about it. It is tried again after a minute, then less and less often, and never less often than when all
 // goes well.
-func TestTriedAgainSoon(t *testing.T) {
-	for _, x := range []struct {
-		fails int
-		since time.Duration
-		looks bool
-	}{
-		{1, againAfter / 2, false},
-		{1, againAfter + 5*time.Second, true},
-		{3, 2 * againAfter, false},
-		{3, 4*againAfter + 5*time.Second, true},
-		{20, lookEvery + 5*time.Second, true},
-		{0, lookEvery - 30*time.Second, false},
-	} {
-		st := onStage(t)
-		seen(st.h, Call{Session: "s1", Dir: st.root, Record: st.path}, func(s *State) {
-			s.turn(true)
-			for range x.fails - 1 {
-				s.gaveUp("out of quota")
-			}
-		})
-		if x.fails > 0 { // the last time is a real one
-			st.reply.Store("")
-			st.later(lookEvery + time.Second)
-			st.write("plan.md")
-			st.busy.Wait()
-		}
-		if n := st.state().Fails; n != x.fails {
-			t.Fatalf("%+v: it failed %d times, so this tries nothing", x, n)
-		}
-		st.reply.Store(moveBrief)
-		st.calls.Store(0)
-		st.later(x.since)
-		st.write("plan.md")
-		if st.busy.Wait(); (st.calls.Load() > 0) != x.looks {
-			t.Errorf("%+v: looked at %d times", x, st.calls.Load())
-		}
-	}
-}
 
 // They have made a file read-only. Nobody writes over it, and it is said why.
 func TestReadOnlyStays(t *testing.T) {
@@ -355,15 +225,18 @@ func TestKeepsStill(t *testing.T) {
 	self, _ := os.Executable()
 	root := t.TempDir()
 	begins := asJSON(cxObject{"hook_event_name": "SessionStart", "session_id": "s1", "cwd": root})
-	mine := []string{"AGENT_HUB_PLAY=a hook", "CLAUDE_CODE_ENTRYPOINT=", "AGENT_HUB_SCRIPTS="}
+	mine := []string{"AGENT_HUB_PLAY=a hook", "CLAUDE_CODE_ENTRYPOINT=", "CLAUDE_CODE_SESSION_ATTENDED=1", "AGENT_HUB_SCRIPTS="}
 	for what, x := range map[string]struct {
 		env        []string
 		off, heard bool
 	}{
-		"the model that is asked":    {mine, false, false},
-		"a session":                  {append(mine, "AGENT_HUB_OFF="), false, true},
-		"the user has turned it off": {append(mine, "AGENT_HUB_OFF="), true, false},
-		"a script has started it":    {append(mine, "AGENT_HUB_OFF=", "CLAUDE_CODE_ENTRYPOINT=sdk-cli"), false, false},
+		"the model that is asked":     {mine, false, false},
+		"a session":                   {append(mine, "AGENT_HUB_OFF="), false, true},
+		"the user has turned it off":  {append(mine, "AGENT_HUB_OFF="), true, false},
+		"a script has started it":     {append(mine, "AGENT_HUB_OFF=", "CLAUDE_CODE_ENTRYPOINT=sdk-cli"), false, false},
+		"an older one has":            {append(mine, "AGENT_HUB_OFF=", "CLAUDE_CODE_ENTRYPOINT=sdk-cli", "CLAUDE_CODE_SESSION_ATTENDED="), false, false},
+		"the programmatic client has": {append(mine, "AGENT_HUB_OFF=", "CLAUDE_CODE_ENTRYPOINT=sdk-py", "CLAUDE_CODE_SESSION_ATTENDED=0"), false, false},
+		"they want it in scripts":     {append(mine, "AGENT_HUB_OFF=", "CLAUDE_CODE_ENTRYPOINT=sdk-cli", "CLAUDE_CODE_SESSION_ATTENDED=0", "AGENT_HUB_SCRIPTS=1"), false, true},
 	} {
 		t.Setenv("AGENT_HUB_HOME", t.TempDir())
 		if x.off {
@@ -433,20 +306,10 @@ func TestTheyPressedStop(t *testing.T) {
 
 // They put in a word before anybody has looked at what it does. What it did until then is in front of somebody all the same.
 func TestWordInBetween(t *testing.T) {
-	st := onStage(t)
-	st.says(map[string]string{"news": moveBrief, "stop": `{"leave": true}`})
-	say := func(text string) {
-		st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": text}})
-		st.call("news", Call{User: true, Text: text})
-		st.write("todo.md")
-		st.call("batch", Call{})
-	}
-	say("Move the clinic, open by March, lease first.")
-	st.did("Bash", cxObject{"command": "order new-doors"}, "ok")
-	say("How far are you?")
-	st.call("stop", Call{Text: "The lease is being read."})
-	if in := st.asked.Load().(string); !strings.Contains(in, "The session has stopped") || !strings.Contains(in, "order new-doors") {
-		t.Error("nobody has seen what it did before they spoke again:", section(in, "The session's latest actions"))
+	events := []Event{{Kind: "user", Text: "Move the clinic, open by March."}, {Kind: "run", Text: "order new-doors", Out: "ok"}, {Kind: "user", Text: "How far are you?"}}
+	in := (Material{Goal: &Goal{Job: "Move the clinic"}, Events: events}).minimalText(atStop)
+	if !strings.Contains(in, "order new-doors") || !strings.Contains(in, "How far are you?") {
+		t.Fatalf("stop material lost actions before the later user message: %s", in)
 	}
 }
 

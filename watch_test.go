@@ -52,8 +52,11 @@ func TestNobodySpeaks(t *testing.T) {
 		"hangs over the wedding cake": {func(s *State) {}, "no sign of it"},
 		"stops beside another":        {func(s *State) { s.Ended = time.Now() }, "stopped"},
 		"the user has stopped it":     {func(s *State) { s.Ended, s.Cut = time.Now(), true }, ""},
-		"the user talks to it":        {func(s *State) { s.Said = []Words{{time.Now(), "Three tiers"}} }, ""},
-		"waits for the oven":          {func(s *State) { s.Ended, s.Open = time.Now(), []string{"bake --slow"} }, ""},
+		"the user spoke, and it hung": {func(s *State) { s.Said = []Words{{time.Now(), "Three tiers"}} }, "no sign of it"},
+		"the user talks to it": {func(s *State) { // until the other one waits no longer
+			s.Said, s.Ended, s.Active = []Words{{time.Now(), "Three tiers"}}, time.Now(), time.Now().Add(2*time.Second)
+		}, ""},
+		"waits for the oven": {func(s *State) { s.Ended, s.Open = time.Now(), []string{"bake --slow"} }, ""},
 	} {
 		st := leads(t, false)
 		st.h.stop = 1500 * time.Millisecond
@@ -327,6 +330,39 @@ func TestTimerRings(t *testing.T) {
 	}
 }
 
+// Codex: they have spoken in one that it launched. While that one works, and as long as they may still be answering it, the timer stays and
+// nobody steps in. Once it has died or stopped and they have gone, the one that launched it hears that, once, and only then the timer goes.
+func TestTheySpokeInIt(t *testing.T) {
+	for name, c := range map[string]struct {
+		said, active, ended time.Duration // how long ago; ended 0: it has not stopped
+		cut, told, gone     bool
+	}{
+		"it bakes on by itself":           {said: 105 * time.Minute, active: time.Minute},
+		"they are talking":                {said: 5 * time.Minute, active: 3 * time.Minute, ended: 3 * time.Minute},
+		"it has died":                     {said: 105 * time.Minute, active: 50 * time.Minute, told: true, gone: true},
+		"it stopped, and they are gone":   {said: 105 * time.Minute, active: 20 * time.Minute, ended: 20 * time.Minute, told: true, gone: true},
+		"they have just pressed stop":     {said: 9 * time.Minute, active: time.Minute, ended: time.Minute, cut: true},
+		"they pressed stop, and are gone": {said: 105 * time.Minute, active: 50 * time.Minute, ended: 50 * time.Minute, cut: true, gone: true},
+	} {
+		st := leads(t, true)
+		change("claude", "s1", func(s *State) { s.Ended = time.Now().Add(-time.Hour) })
+		st.child("cake", "The wedding cake", func(s *State) {
+			s.Began = time.Now().Add(-c.said)
+			s.Said, s.Active, s.Looked, s.Cut = []Words{{s.Began, "Three tiers, and bake it now"}}, time.Now().Add(-c.active), time.Now().Add(-c.active), c.cut
+			if c.ended > 0 {
+				s.Ended = time.Now().Add(-c.ended)
+			}
+		})
+		w := st.ring()
+		if c.told != strings.Contains(w, "The wedding cake") || c.gone != strings.Contains(w, "delete the timer") || !c.told && !c.gone && w != "" {
+			t.Errorf("%s: %q", name, w)
+		}
+		if w := st.ring(); strings.Contains(w, "The wedding cake") {
+			t.Errorf("%s: told twice: %q", name, w)
+		}
+	}
+}
+
 // Codex: what a session says when it stops reaches nobody who has launched it. It writes to that one before it stops, once for each letter.
 func TestReportsBack(t *testing.T) {
 	sends := func(st *stage) {
@@ -367,5 +403,12 @@ func TestReportsBack(t *testing.T) {
 	st.typed("Cook the soup for the fair")
 	if w := stop(st); w != "" {
 		t.Error("nobody has launched it:", w)
+	}
+	st = leads(t, true)
+	st.letter("Cook the soup for the fair")
+	st.ran("look around", "all there")
+	st.h.leaves = func(string) func() bool { return func() bool { return true } }
+	if w := stop(st); w != "" {
+		t.Error("they have put it away while it stopped:", w)
 	}
 }

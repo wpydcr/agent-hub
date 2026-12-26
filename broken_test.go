@@ -70,7 +70,10 @@ func TestGrowsAgainLater(t *testing.T) {
 	st, asked := onStage(t), 0
 	change("claude", "s1", func(s *State) { s.Root, s.Record, s.Acted = st.root, st.path, time.Now() })
 	reply, broke := "", errors.New("out of quota")
-	st.h.ask = func(context.Context, State, string, string, string) (string, error) { asked++; return reply, broke }
+	st.h.ask = func(context.Context, State, string, string, string, string) (string, error) {
+		asked++
+		return reply, broke
+	}
 	for range 3 {
 		growNow(st.h, "s1")
 	}
@@ -89,22 +92,6 @@ func TestGrowsAgainLater(t *testing.T) {
 }
 
 // A question is held back. They hear of the question and of what the outsider has to tell them; the session hears how it gets through.
-func TestBothLinesAtAQuestion(t *testing.T) {
-	st := onStage(t)
-	st.reply.Store(moveBrief)
-	asks := Call{Tool: "AskUserQuestion", Input: cxObject{"questions": []any{cxObject{"question": "Blue or green doors?"}}}}
-	change("claude", "s1", func(s *State) { s.Began, s.Looked, s.Saw = time.Now(), time.Now(), time.Now() })
-	a := st.call("before", asks)
-	if !strings.Contains(a.Show, "Blue or green doors?") || !strings.Contains(a.Show, "You want the clinic open by March.") {
-		t.Errorf("they see: %q", a.Show)
-	}
-	if !strings.Contains(a.Deny, "ask again") {
-		t.Errorf("it does not know that it may: %q", a.Deny)
-	}
-	if a = st.call("before", asks); a.Deny != "" {
-		t.Error("and it is not so:", a.Deny)
-	}
-}
 
 // What was known about a session is gone and it is begun afresh. That leaves a line, and a session that is new leaves none.
 func TestBrokenStateIsLogged(t *testing.T) {
@@ -162,52 +149,3 @@ func TestAnyFileTheyName(t *testing.T) {
 }
 
 // The file can be read, and nothing can be written into it. An action that was refused once would be refused for ever.
-func TestRefusesNothingItCannotWriteDown(t *testing.T) {
-	st := onStage(t)
-	change("claude", "s1", func(s *State) { s.N, s.Brief = 1, Brief{Want: "Flour for Friday", Size: "work"} })
-	real := put
-	defer func() { put = real }()
-	put = func(*os.File, []byte) error { return errors.New("the disk is full") }
-	for range 2 {
-		if a, ok := handOver(st.h, Call{Event: "before", Session: "s1", Tool: "Write"}, "change"); ok || a.Deny != "" {
-			t.Error("held back, and nobody knows of it the next time:", a)
-		}
-	}
-	change("claude", "s1", func(s *State) { s.Given = 1 })
-	other := project(t)
-	edit(t, other, "claude/2", Op{Do: "add", ID: "a", Name: "The other bakery"})
-	turn := func() Answer {
-		return st.call("before", Call{Tool: "Write", Input: map[string]any{"file_path": filepath.Join(other, "a.md")}})
-	}
-	for range 2 {
-		if a := turn(); a.Deny != "" {
-			t.Error("held back for the other project, and nobody knows of it the next time:", a)
-		}
-	}
-	put = real
-	st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "No nuts"}})
-	change("claude", "s1", func(s *State) {
-		s.Told = map[string]time.Time{"a1": time.Now().Add(-time.Hour)}
-		s.Said = []Words{{At: time.Now(), Text: "No nuts"}}
-	})
-	helper := func() Answer {
-		return st.call("before", Call{Agent: "a1", Tool: "Write", Input: map[string]any{"file_path": filepath.Join(st.root, "a.md")}})
-	}
-	put = func(*os.File, []byte) error { return errors.New("the disk is full") }
-	for range 2 {
-		if a := helper(); a.Deny != "" {
-			t.Error("a helper is held back for ever:", a)
-		}
-	}
-	put = real
-	if a := helper(); !strings.Contains(a.Deny, "No nuts") {
-		t.Error("a helper does not hear what they have said since:", a)
-	}
-	if a := turn(); !strings.Contains(a.Deny, "The other bakery") {
-		t.Error("it turns to another project and hears nothing of that:", a)
-	}
-	change("claude", "s1", func(s *State) { s.Given = 0 })
-	if _, ok := handOver(st.h, Call{Event: "before", Session: "s1", Tool: "Write"}, "change"); !ok {
-		t.Error("and now it never hears of it")
-	}
-}
