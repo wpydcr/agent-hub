@@ -284,6 +284,8 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 	seen := map[string]bool{}
 	names := map[string]string{} // call id -> tool
 	var initiator, turn, aim string
+	var rules []Event
+	defer func() { evs = withRules(rules, evs) }()
 	var plan list
 	addCalls := func(id string, actions []Event) {
 		if id != "" && len(calls[id]) > 0 {
@@ -415,6 +417,9 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 					}
 					var texts []string
 					for i, c := range parts {
+						if p.Meta.Items[i].Provenance.Type == "agents_md" { // all the files in one
+							rules = append(rules, Event{Kind: "rules", From: "AGENTS.md", Text: c.Text})
+						}
 						own := cxClean(c.Text)
 						if own == "" && strings.Contains(c.Text, cxCleared) {
 							goal("", "user")

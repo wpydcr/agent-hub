@@ -6,7 +6,7 @@ One program, the same for Claude Code and Codex. The host calls it at certain mo
 
 Whatever the session said about itself is left out of the evidence. A program reads the raw record that the host keeps and copies from it: what you typed, word for word; what the session did and the raw result, whether it wrote a file, ran a command, sent a mail or filled in a page; what helpers handed back; what other sessions sent. Who said something is taken from the fields of the record, never guessed from the text. What another session or the app itself puts into the input box is not taken for yours. A quote that cannot be found in the record is thrown away, and so is every limit that rests on it. In a session that another one launched, a limit can also come from the message it was launched with; then it says so.
 
-A file you name in your words is read along with them, its beginning at least. Keys and passwords are blotted out in all of it, before it is sent and before anything is written down. A short file is left out when you name it as the place of a key.
+A file you name in your words is read along with them, its beginning at least. Your rule files (`CLAUDE.md`, `AGENTS.md`) are taken from the record too: those that the host has put before this very session, as they were then. What sessions have noted down for themselves is not. Keys and passwords are blotted out in all of it, before it is sent and before anything is written down. A short file is left out when you name it as the place of a key.
 
 ## The outsider
 
@@ -19,9 +19,11 @@ It has no tools, no memory and no history with the session. That is the point.
 - **When a session has stopped**, it also gets the beginning of the files the session wrote, and says what is left to do. Or it says nothing. It is told how often the session was sent back already. In Codex, where nobody hears of it by itself, it is also told whether the session that launched this one was ever written to, and when a timer last rang.
 - **When a session looks after others that it has launched**, the outsider also sees how each of them is doing: at work, stopped and what is still missing there, ended with an error, or silent for how long. "Nothing is missing" holds only until one of them stops or goes silent.
 
+After ten minutes and at a stop, the outsider also gets your rule files, set apart from what you said here. Where the two differ, what you said here wins. How the work is done stays up to the session, whatever they say about it. A rule that is quoted to the session comes with the name of its file. Of more than 20,000 characters the middle of the longest is left out. When something arrives the outsider does not get them: that look is about what has come in, not about what the session has done, and there are many more of those looks than of the others.
+
 What you asked for and did not get stays on a list, and so do the limits you set, also after you turned to something else. The program keeps that list. An entry goes only when the outsider names it as there, taken back or lifted. The session reads the limits, the five things that matter most for the work at hand and the five oldest from before; the outsider sees the whole list each time.
 
-What a session refuses for reasons of safety, or because a permission was denied, stays with you: the outsider may not send it round that. When the host has said how you get asked for a yes, the session is sent back to do just that. When a session says that a rule keeps it from going on, the outsider leaves it too: it does not see your rule files.
+What a session refuses for reasons of safety, or because a permission was denied, stays with you: the outsider may not send it round that. When the host has said how you get asked for a yes, the session is sent back to do just that. When a session says that a rule of yours keeps it from going on, the outsider can look that rule up.
 
 ## Where a session cannot get past
 

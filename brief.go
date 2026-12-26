@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -235,6 +236,11 @@ func whose(quote string, evs []Event) (as, by string, ok bool) {
 	}
 	if t := task(evs); t != nil && look("your task", []Event{*t}, peer) {
 		return
+	}
+	for _, e := range evs {
+		if e.Kind == "rules" && look(filepath.Base(strings.ReplaceAll(e.From, `\`, "/")), []Event{e}, func(Event) bool { return true }) {
+			return
+		}
 	}
 	look("another session", evs, peer)
 	return

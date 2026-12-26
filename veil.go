@@ -107,7 +107,7 @@ func cover(s string) (out string, found []string) {
 func hide(evs []Event) {
 	var known []string
 	for i := range evs {
-		if e := &evs[i]; e.human() || e.Kind == "peer" || e.Kind == "goal" {
+		if e := &evs[i]; e.human() || e.Kind == "peer" || e.Kind == "goal" || e.Kind == "rules" {
 			text, a := cover(e.Text)
 			ask, b := cover(e.Ask)
 			e.Text, e.Ask = text, ask

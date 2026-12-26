@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -199,6 +200,99 @@ func TestMadeByCommand(t *testing.T) {
 	}
 	if strings.Contains(in, "sixty names") {
 		t.Error("it only read that one:", in)
+	}
+}
+
+// Rules stand in files that the host puts before every session. The outsider reads each as it was put there last. A quote from
+// one names the file: they have not said it here. What sessions noted down themselves is no rule of anybody's.
+func TestRulesInFiles(t *testing.T) {
+	key := strings.Repeat("Ab1", 12)
+	file := func(kind, path, text string) cxObject { return cxObject{"type": kind, "path": path, "content": text} }
+	put := func(changed bool, files ...cxObject) string {
+		b, _ := json.Marshal(cxObject{"type": "attachment", "timestamp": now(), "attachment": cxObject{"type": "instructions", "changed": changed, "files": files}})
+		return string(b)
+	}
+	typed := `{"type":"user","timestamp":"` + now() + `","origin":{"kind":"human"},"message":{"content":"A dinner for sixty. No nuts in anything."}}`
+	codex, _ := json.Marshal(cxObject{"type": "response_item", "payload": cxObject{"type": "message", "role": "user", "id": "r", "content": []any{cxObject{"type": "input_text", "text": "Never ring a guest before ten.\nThe key is " + key + "\nNo nuts in anything."}},
+		"internal_chat_message_metadata_passthrough": cxObject{"content_item_metadata": []any{cxObject{"provenance": cxObject{"type": "agents_md"}}}}}})
+	for name, c := range map[string]struct {
+		read reader
+		rows []string
+		from string
+	}{"claude": {readClaude, []string{typed, put(false, file("User", "/home/mia/.claude/CLAUDE.md", "Never ring a guest before ten.\nThe key is "+key+"\nNo nuts in anything."), file("Project", "/hall/AGENTS.md", "One supplier for each dish."), file("AutoMem", "/hall/MEMORY.md", "They like the soup salty.")),
+		put(true, file("Project", "/hall/CLAUDE.md", "Two suppliers for each dish."), file("Project", "/hall/AGENTS.md", "Two suppliers for each dish."))}, "CLAUDE.md"},
+		"codex": {readCodex, []string{string(codex), cxTyped("A dinner for sixty. No nuts in anything."), string(codex)}, "AGENTS.md"}} {
+		evs, _, err := readWhole(c.read, func(string, []Event) ([]string, string) { return nil, "" }, cxSample(t, c.rows...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if evs[len(evs)-1].Kind == "rules" {
+			t.Error(name, "a file is taken for the last thing that happened")
+		}
+		all := Material{Events: evs}.text(atStop)
+		in := section(all, "The rules")
+		if !strings.Contains(in, "Never ring a guest before ten") || strings.Contains(in, key) || strings.Contains(section(all, "What they said"), "Never ring") {
+			t.Error(name, "cannot see the rules, or takes them for something they said, or gets to see a key:", all)
+		}
+		if name == "claude" && (strings.Count(in, "Two suppliers") != 1 || strings.Index(in, "Two suppliers") > strings.Index(in, "Never ring") || strings.Contains(in, "One supplier") || strings.Contains(in, "salty")) {
+			t.Error("not as the files are now, each once, the project's first:", in)
+		}
+		b, err := parseBrief(`{"want":"The dinner","bar":[{"must":"No nuts","quote":"no nuts in anything"}],"holds":[{"rule":"No calls early","quote":"never ring a guest before ten"},{"rule":"Salty soup","quote":"like the soup salty"}]}`, evs)
+		if err != nil || len(b.Holds) != 1 || b.Holds[0].By != c.from || b.Bar[0].Quote == "" || b.Bar[0].By != "" {
+			t.Error(name, "a rule is not known as one, or what they said here is taken for one:", b, err)
+		}
+	}
+	// Wherever the host writes them down, they are nothing that happened: the rest of what the outsider reads stays the same.
+	line := func(at int, kind, more string) string {
+		return `{"type":"` + kind + `","uuid":"` + strconv.Itoa(at) + `","timestamp":"2026-01-05T09:` + fmt.Sprintf("%02d", at) + `:00Z",` + more + `}`
+	}
+	files := line(5, "attachment", `"attachment":{"type":"instructions","files":[{"type":"User","path":"/a/CLAUDE.md","content":"Never ring a guest before ten."}]}`)
+	said := func(at int, text string) string {
+		return line(at, "user", `"origin":{"kind":"human"},"message":{"content":"`+text+`"}`)
+	}
+	reply := func(at int, text string) string {
+		return line(at, "assistant", `"message":{"content":[{"type":"text","text":"`+text+`"}]}`)
+	}
+	over := `{"type":"system","subtype":"turn_duration"}`
+	first := []string{files, said(1, "A dinner for sixty."), files, reply(2, "Here is the menu."), files, over, said(3, "No"), files}
+	then := []string{files, said(3, "No nuts."), files, reply(4, "Changed."), files, over, files}
+	read := func(with bool) string {
+		sift := func(rows []string) string {
+			return cxSample(t, slices.DeleteFunc(slices.Clone(rows), func(r string) bool { return r == files && !with })...)
+		}
+		before, now := sift(first), sift(then)
+		evs, _, err := readWhole(readClaude, func(p string, _ []Event) ([]string, string) { return []string{before}, "" }, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Material{Events: evs}.text(atStop)
+	}
+	with, without := read(true), read(false)
+	if in := section(with, "The rules"); !strings.Contains(in, "Never ring") || strings.Replace(with, "# The rules"+in+"\n\n", "", 1) != without {
+		t.Errorf("rules in the way of what happened:\n%s\n---- without them:\n%s", with, without)
+	}
+	// Of long ones each keeps both its ends, and what they said here comes before all of it, whole.
+	wipe := strings.Repeat("wipe the tables. ", 2000)
+	evs := []Event{{Kind: "rules", From: "/a/CLAUDE.md", Text: "First of all: " + wipe + "Lock the door last."}, {Kind: "rules", From: "/hall/AGENTS.md", Text: "Tonight: " + wipe + "Count the spoons."},
+		{Kind: "user", Text: "Sixty guests. " + strings.Repeat("And one more wish. ", 300) + "No nuts."}, {Kind: "say", Text: "Done."}}
+	all := Material{Events: evs}.text(atStop)
+	in := section(all, "The rules")
+	for _, end := range []string{"First of all", "Lock the door last", "Tonight", "Count the spoons"} {
+		if !strings.Contains(in, end) {
+			t.Error("of two long files this is gone:", end)
+		}
+	}
+	if len([]rune(in)) > rulesMax+600 || !strings.HasPrefix(all, "# What they said") || !strings.Contains(section(all, "What they said"), strings.TrimSpace(evs[2].Text)) {
+		t.Error("long rules get in the way of what they said here:", len([]rune(in)))
+	}
+	// They cost as much as all the rest: only where what the session does, or that it stops, is held against them.
+	for moment, want := range map[string]bool{atNews: false, atTimer: true, atStop: true} {
+		if strings.Contains(Material{Events: evs}.text(moment), "Lock the door") != want {
+			t.Error(moment, "gets the rules:", !want)
+		}
+	}
+	if strings.Contains(Material{Events: evs, Since: new(time.Time)}.text(atStop), "Lock the door") {
+		t.Error("whoever keeps the map pays for rules that say nothing about it")
 	}
 }
 

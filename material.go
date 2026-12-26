@@ -27,6 +27,7 @@ const (
 // the session did, a fifth of the text gave the same answers in half the time.
 const (
 	wordsMax = 30000
+	rulesMax = 20000 // two long files. With half of that, some of the rules were cut out that real sessions went on to break
 	stepsMax = 3500
 	toldMax  = 9000
 	actsMax  = 16000 // of ten minutes' work at the median two commands in three stay whole
@@ -547,6 +548,19 @@ func mail(evs []Event, kind string, long, front, end int) (lines []string) {
 	return fit(lines, long*(front+end), 1, 2)
 }
 
+// rules is what the files say that the host puts before the session, each as it was put there last (later on it brings only
+// those that have changed), and one that is a copy of another only once. When they are long, the longest gives way first.
+func rules(evs []Event) (lines []string) {
+	seen := map[string]bool{}
+	for _, e := range slices.Backward(evs) {
+		if e.Kind == "rules" && !seen[e.From] && !seen[e.Text] {
+			seen[e.From], seen[e.Text] = true, true
+			lines = append(lines, "## "+e.From+"\n"+short(e.Text, len(e.Text), 0))
+		}
+	}
+	return fit(lines, rulesMax, 0, 0)
+}
+
 func (m Material) text(moment string) string {
 	var b strings.Builder
 	sec := func(title string, lines ...string) {
@@ -554,6 +568,8 @@ func (m Material) text(moment string) string {
 			b.WriteString("# " + title + "\n" + strings.Join(lines, "\n") + "\n\n")
 		}
 	}
+	files := rules(m.Events)
+	m.Events = slices.DeleteFunc(slices.Clone(m.Events), func(e Event) bool { return e.Kind == "rules" }) // nothing that happened
 	at, said := words(m.Events, wordsMax)
 	if len(said) == 0 {
 		said = []string{"(nothing in this session can be traced to the user)"}
@@ -584,6 +600,9 @@ func (m Material) text(moment string) string {
 	}
 	sec("What they wrote on the project's map", fit(wrote, 3000, 0, 3)...) // arbitrary
 	sec("What they said in other work and never took back", m.Kept...)
+	if moment != atNews && m.Since == nil { // what the session does is held against them, and that it stops; what comes in is not
+		sec("The rules that sessions here get (from files the host puts before them, not said in this session; where they differ, the user's words win. They show what the user wants and will not have; how the work is done stays the session's own affair)", files...)
+	}
 	letters, given, newest := m.Events, task(m.Events), -1
 	for i, e := range m.Events {
 		if e.arrived() {

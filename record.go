@@ -24,11 +24,11 @@ import (
 type Event struct {
 	ID   string // the host's own id; dedup and matching results to calls rely on it
 	At   time.Time
-	Kind string // user answer reject stop peer report timer say ask edit run use dispatch read plan goal tool error compact
+	Kind string // user answer reject stop peer report timer say ask edit run use dispatch read plan goal tool error compact rules
 	Text string // user, answer, reject, peer, report, timer, say, error: exact words; ask: the question and what it offers, a line each; edit, read: file path; run: command; use: what the tool was given; dispatch: brief; plan: the open items; goal: what it is, empty once it is taken back; tool: tool name
 	Ask  string // ask, answer: the question and options the session wrote. Not the user's words
-	Note string // run and dispatch: the short label the session gave this step; use: the tool; tool: what it was given; ask: what the tool calls the question
-	From string // peer, report: the session or helper that sent it; goal: "user" when they set it in the app
+	Note string // run and dispatch: the short label the session gave this step; use: the tool; ask: what the tool calls the question
+	From string // peer, report: the session or helper that sent it; goal: "user" when they set it in the app; rules: the file they stand in
 	To   string // dispatch: the session it was sent to, when there was one already, or the helper that got the work; tool: the helper it stopped
 	OK   *bool  // nil when the host recorded no outcome; ask: nil while it is open, false when they never saw it or let it pass; say: true when it ended a turn
 	Out  string // the end of the raw result; read: its beginning
@@ -224,6 +224,7 @@ type ccLine struct {
 		Type   string
 		Prompt json.RawMessage
 		Origin ccOrigin
+		Files  []struct{ Type, Path, Content string }
 	}
 	ToolUseResult json.RawMessage
 }
@@ -335,13 +336,14 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 		}
 	}
 	var plan list
+	var rules []Event
 	next, err = eachLine(path, from, func(line []byte) {
 		// cheap filter first: most bytes in a record belong to other entry types
 		if bytes.Contains(line, []byte(`"subtype":"stop_hook_summary"`)) || bytes.Contains(line, []byte(`"subtype":"turn_duration"`)) {
 			ended(evs)
 			return
 		}
-		if !bytes.Contains(line, []byte(`"user"`)) && !bytes.Contains(line, []byte(`"assistant"`)) && !bytes.Contains(line, []byte(`"queued_command"`)) {
+		if !bytes.Contains(line, []byte(`"user"`)) && !bytes.Contains(line, []byte(`"assistant"`)) && !bytes.Contains(line, []byte(`"queued_command"`)) && !bytes.Contains(line, []byte(`"instructions"`)) {
 			return
 		}
 		var l ccLine
@@ -353,7 +355,12 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 			return &evs[len(evs)-1]
 		}
 		switch l.Type {
-		case "attachment": // words that arrived while the session was working
+		case "attachment": // words that arrived while the session was working, and the files that the host puts before it
+			for _, f := range l.Attachment.Files {
+				if f.Type != "AutoMem" { // sessions wrote that one themselves
+					rules = append(rules, Event{Kind: "rules", From: f.Path, Text: f.Content})
+				}
+			}
 			raw := ccText(l.Attachment.Prompt)
 			back(l.Attachment.Origin, raw)
 			if t := ccClean(raw); l.Attachment.Type == "queued_command" && t != "" {
@@ -449,7 +456,19 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 			}
 		}
 	})
-	return evs, next, err
+	return withRules(rules, evs), next, err
+}
+
+// withRules puts the rule files before everything else: they did not happen at any moment, and between two events they would
+// count as one.
+func withRules(rules, evs []Event) []Event {
+	if len(evs) == 0 {
+		return nil
+	}
+	for i := range rules {
+		rules[i].At = evs[0].At
+	}
+	return append(rules, evs...)
 }
 
 // sameEnds cuts off what most results end with, a wrapper's or a host's standing remark: it says nothing
