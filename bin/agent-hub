@@ -6,4 +6,14 @@ os=$(uname -s)
 case $os in MINGW* | MSYS* | CYGWIN*) exec "$dir/agent-hub.exe" "$@" ;; esac
 arch=$(uname -m)
 case $arch in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
-exec "$dir/agent-hub-$(echo "$os" | tr 'A-Z' 'a-z')-$arch" "$@"
+program=$dir/agent-hub-$(echo "$os" | tr 'A-Z' 'a-z')-$arch
+[ -x "$program" ] && exec "$program" "$@"
+
+# There is none for this system. A session must not suffer from that: it goes on, and the user reads why nothing happens.
+said="agent-hub does nothing here: it comes without a program for this computer ($os $arch). How to build one: https://github.com/wpydcr/agent-hub/blob/main/docs/build.md"
+if [ "$1" != hook ]; then
+	echo "$said" >&2
+	exit 1
+fi
+grep -q '"hook_event_name" *: *"UserPromptSubmit"' && echo "{\"systemMessage\": \"$said\"}"
+exit 0

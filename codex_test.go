@@ -243,6 +243,11 @@ func TestCodexStale(t *testing.T) {
 	if !cxStale(exe) {
 		t.Error("hooks of an older version went unnoticed")
 	}
+	t.Setenv("AGENT_HUB_HOME", t.TempDir())
+	opensNew(t, begin(codex, Call{Event: "start", Session: "p1", Dir: home}).Show)
+	_, help, _ := strings.Cut(string(pageHTML), "codex: ['Codex'") // what the page says when it has never heard from Codex
+	help, _, _ = strings.Cut(help, "\n")
+	opensNew(t, help)
 	b, err := cxPlan(exe, old)
 	if err != nil {
 		t.Fatal(err)
@@ -338,7 +343,7 @@ func TestCodexAnswer(t *testing.T) {
 		a    Answer
 		want []string
 	}{
-		{before, Answer{Deny: "count first", Show: "You want: an order"}, []string{`"permissionDecision":"deny"`, `"permissionDecisionReason":"count first"`, `"systemMessage":"You want: an order"`}},
+		{before, Answer{Deny: "count first", Show: "You want: an order"}, []string{`"permissionDecision":"deny"`, `"additionalContext":"count first"`, `"systemMessage":"You want: an order"`}},
 		{stop, Answer{Wake: "two shelves are still open"}, []string{`"decision":"block"`, `"reason":"two shelves are still open"`}},
 	} {
 		out, _, exit := codexAnswer(x.c, x.a)
@@ -362,14 +367,67 @@ func TestCodexAnswer(t *testing.T) {
 	}
 }
 
+// In code mode a refusal is an exception in the model's own script. One that catches it goes on, and the model never sees what was
+// in it. So what the model has to read goes beside it, once, and in the refusal there is just a word that sends it there.
+func TestCodexScriptSwallows(t *testing.T) {
+	brief := "agent-hub held this back so that you read this first.\n\nWhat they want: Forty chairs in the barn by Friday"
+	out, _, _ := codexAnswer(cxIn(t, "PreToolUse", nil), Answer{Deny: brief})
+	var got struct {
+		Hook struct{ AdditionalContext, PermissionDecision, PermissionDecisionReason string } `json:"hookSpecificOutput"`
+	}
+	json.Unmarshal(out, &got)
+	if got.Hook.AdditionalContext != brief || got.Hook.PermissionDecision != "deny" {
+		t.Errorf("a script that catches the refusal keeps it from the model: %s", out)
+	}
+	if r := got.Hook.PermissionDecisionReason; r == "" || strings.Contains(r, "chairs") || len(r) > 100 {
+		t.Errorf("where nothing is caught the model reads both, and the same twice: %q", r)
+	}
+}
+
+// The host shows no more than the two ends of what is longer than 10,000 bytes. What stands in the middle are the demands.
+func TestCodexWhole(t *testing.T) {
+	long := "What they want: a menu for the harvest supper\nThey say yes when:\n"
+	for i := range 30 {
+		long += fmt.Sprintf("- %d: %s\n", i, strings.Repeat("€", 60+i*20)) // three bytes each
+	}
+	long += "\nIf what you were about to do is part of that, do it again.\nIt is kept in a file."
+	short := "What they want: " + strings.Repeat("soup ", 1900) + "\nand bread"
+	for event, a := range map[string]func(string) Answer{
+		"PreToolUse":   func(s string) Answer { return Answer{Deny: s} },
+		"SessionStart": func(s string) Answer { return Answer{Tell: s} },
+		"Stop":         func(s string) Answer { return Answer{Wake: s} },
+	} {
+		sent := func(s string) string {
+			var out struct {
+				Reason string
+				Hook   struct{ AdditionalContext string } `json:"hookSpecificOutput"`
+			}
+			b, _, _ := codexAnswer(cxIn(t, event, nil), a(s))
+			json.Unmarshal(b, &out)
+			return firstOf(out.Hook.AdditionalContext, out.Reason)
+		}
+		if got := sent(short); got != short {
+			t.Errorf("%s: one that the host hands on as it is got changed: %d of %d", event, len(got), len(short))
+		}
+		got := sent(long)
+		if len(got) > 10000 || !strings.HasPrefix(got, head(long, 200)) || !strings.HasSuffix(got, "do it again.\nIt is kept in a file.") {
+			t.Errorf("%s: %d bytes, and the ends are gone: %s … %s", event, len(got), head(got, 100), tail(got, 100))
+		}
+		for i := range 30 {
+			if !strings.Contains(got, fmt.Sprintf("\n- %d: €€€€", i)) {
+				t.Errorf("%s: demand %d is not there any more", event, i)
+			}
+		}
+	}
+}
+
 func TestCodexKind(t *testing.T) {
 	for _, x := range []struct {
 		tool         string
 		input        cxObject
 		what, target string
 	}{
-		{"Bash", cxObject{"command": "rg -n flour stock.csv"}, "read", "rg -n flour stock.csv"},
-		{"Bash", cxObject{"command": "python order.py"}, "change", "python order.py"},
+		{"Bash", cxObject{"command": "rg -n flour stock.csv"}, "run", "rg -n flour stock.csv"},
 		{"apply_patch", cxObject{"command": "*** Begin Patch\n*** Update File: order.csv\n@@\n-1\n+2\n*** End Patch"}, "change", "order.csv"},
 		{"collaborationspawn_agent", cxObject{"message": "count the cellar"}, "send", "count the cellar"},
 		{"spawn_agent", cxObject{"message": "count the cellar"}, "send", "count the cellar"},
@@ -377,10 +435,22 @@ func TestCodexKind(t *testing.T) {
 		{"request_user_input", cxObject{"questions": []any{}}, "question", ""},
 		{"request_user_input_async", cxObject{"questions": []any{cxObject{"title": "Red or white?"}}}, "question", "Red or white?"},
 		{"update_goal", cxObject{"status": "blocked"}, "question", "blocked"},
-		{"update_goal", cxObject{"status": "complete"}, "change", ""},
-		{"update_plan", nil, "read", ""},
-		{"mcp__shop__list_orders", nil, "read", ""},
-		{"mcp__shop__place_order", cxObject{"item": "flour", "to": "mill@grain.example"}, "change", "to: mill@grain.example"},
+		{"update_goal", cxObject{"status": "complete", "note": "no longer blocked"}, "change", ""},
+		{"update_plan", nil, "run", ""},
+		{"wait_agent", nil, "read", ""},
+		{"collaborationwait_agent", nil, "read", ""},
+		{"multi_agent_v1wait_agent", nil, "read", ""},
+		{"collaborationlist_agents", nil, "read", ""},
+		{"clocksleep", cxObject{"duration_ms": 200}, "read", ""},
+		{"read_mcp_resource", cxObject{"server": "cellar", "uri": "rack://4"}, "read", ""},
+		{"webrun", cxObject{"search_query": []any{cxObject{"q": "corks"}}}, "read", ""},
+		{"view_image", cxObject{"path": "label.png"}, "read", ""},
+		{"collaborationinterrupt_agent", cxObject{"target": "cellar"}, "change", ""},
+		{"multi_agent_v1close_agent", cxObject{"target": "cellar"}, "change", ""},
+		{"close_agent", cxObject{"target": "cellar"}, "change", ""},
+		{"write_stdin", cxObject{"session_id": 4, "chars": "yes\n"}, "change", ""},
+		{"mcp__shop__list_orders", nil, "run", ""},
+		{"mcp__shop__wait", nil, "run", ""},
 	} {
 		if what, target := codexKind(Call{Tool: x.tool, Input: x.input}); what != x.what || !strings.Contains(target, x.target) {
 			t.Errorf("%s %v is a %s of %q, want %s of %q", x.tool, x.input, what, target, x.what, x.target)
@@ -388,8 +458,8 @@ func TestCodexKind(t *testing.T) {
 	}
 }
 
-// Tools of another server: what they were given, what came back and whether it worked. One that only reads
-// is no action, and what goes to another thread is a letter.
+// Tools of another server: what they were given, what came back and whether it worked. Which of them only read
+// nobody can tell by the name, and what goes to another thread is a letter.
 func TestCodexTools(t *testing.T) {
 	item := func(id, tool, args, status, result string) string {
 		return `{"timestamp":"2026-05-02T09:00:00Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"McpToolCall","id":"` + id + `","server":"x","tool":"` + tool + `","arguments":` + args + `,"status":"` + status + `","result":{"content":[{"type":"text","text":"` + result + `"}]}}}}`
@@ -400,7 +470,7 @@ func TestCodexTools(t *testing.T) {
 		item("3", "place_order", `{"item":"flour"}`, "failed", "the shop is closed"),
 		item("4", "send_message_to_thread", `{"threadId":"t9","prompt":"Order the flour"}`, "completed", "ok"),
 		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"x","last_agent_message":null,"error":{"message":"Selected model is at capacity.","codex_error_info":"server_overloaded"}}}`))
-	if len(a) != 5 || a[0].Kind != "use" || !strings.Contains(a[0].title(), "Fill in the order form") || a[0].Out != "40 sacks" || a[1].acts() || !a[2].acts() || a[2].OK == nil || *a[2].OK || a[2].Out != "the shop is closed" || a[3].Kind != "dispatch" || a[3].To != "t9" || a[4].Kind != "error" || a[4].Text != "Selected model is at capacity." {
+	if len(a) != 5 || a[0].Kind != "use" || !strings.Contains(a[0].title(), "Fill in the order form") || a[0].Out != "40 sacks" || a[1].Kind != "use" || !a[2].acts() || a[2].OK == nil || *a[2].OK || a[2].Out != "the shop is closed" || a[3].Kind != "dispatch" || a[3].To != "t9" || a[4].Kind != "error" || a[4].Text != "Selected model is at capacity." {
 		t.Fatalf("%+v", a)
 	}
 }

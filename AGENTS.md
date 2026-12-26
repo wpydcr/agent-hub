@@ -14,7 +14,7 @@ Whatever differs between the two hosts is in `claude.go` and `codex*.go`. Nothin
 Before you change something:
 
 1. Say which of the four parts it belongs to and what the user gets from it. If you cannot, leave it out.
-2. A session went wrong again? Change what the outsider sees or how it is asked. No new gate, no list of words to look for, no rule for one incident.
+2. A session went wrong again? Change what the outsider sees or how it is asked. No new gate, no rule for one incident, nothing set off by words, names or counts.
 3. Text alone does not hold a session. What matters is held by a hook.
 4. What sessions read only gets shorter.
 5. Prompts, messages, page and comments are in English. The one line shown to the user is in their language. Quotes stay as they were said.

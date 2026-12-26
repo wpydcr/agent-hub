@@ -18,6 +18,7 @@ import (
 // When the outsider is asked.
 const (
 	atNews  = "news"  // something arrived
+	atLate  = "late"  // the session was at work before anybody listened
 	atTimer = "timer" // the session has been at it for a while and is still going
 	atStop  = "stop"  // the session handed back to the user
 )
@@ -28,6 +29,8 @@ const (
 	wordsMax = 30000
 	stepsMax = 3500
 	toldMax  = 9000
+	actsMax  = 16000 // of ten minutes' work at the median two commands in three stay whole
+	madeMax  = 2000
 )
 
 type Material struct {
@@ -36,13 +39,20 @@ type Material struct {
 	Kept   []string // the user's words from other work that still count
 	Brief  string   // the brief in force; left empty when the user spoke, their words get a fresh look
 	Stands []string // what was missing by it and the limits in it, numbered
+	Past   []string // what came of the last looks
+	Near   []string // what they typed in other sessions that have to do with this one
 	Tree   string
 	Below  []string // how the sessions it launched are doing
+	Above  []string // the same of the one that launched it, and of others by that one
 	Wrote  []Event  // what the user wrote on that tree with their own hands
 	Open   []string // commands still going when the session stopped
 	Dir    string   // where files the user named by their name alone are; empty: do not look on the disk
 	Silent bool     // the host tells the session that launched this one nothing
 	Woken  int      // how often it was sent back since it last got something to do
+	Asks   bool     // it has not stopped, it is about to put a question to them
+
+	Since  *time.Time // for the map: what came before that is on it already
+	Looked time.Time  // when somebody last looked at what the session does
 }
 
 var (
@@ -63,7 +73,10 @@ func (e Event) title() string {
 	return t
 }
 
-// One line; when too long, keep the head and the end.
+func (e Event) file() string { return filepath.Base(strings.ReplaceAll(e.Text, `\`, "/")) }
+
+// One line; when too long, keep the head and the end. How much of a text is kept is arbitrary, here and wherever
+// short, head or tail is called.
 func short(s string, head, end int) string {
 	s = pasted.ReplaceAllStringFunc(s, func(m string) string {
 		b := []rune(strings.TrimSpace(pasted.FindStringSubmatch(m)[1]))
@@ -126,7 +139,10 @@ func most(names []string) string {
 	slices.SortStableFunc(order, func(a, b string) int { return count[b] - count[a] })
 	var l []string
 	for _, n := range order[:min(6, len(order))] {
-		l = append(l, fmt.Sprintf("%s ×%d", n, count[n]))
+		if count[n] > 1 {
+			n = fmt.Sprintf("%s ×%d", n, count[n])
+		}
+		l = append(l, n)
 	}
 	s := strings.Join(l, ", ")
 	if len(order) > 6 {
@@ -142,7 +158,7 @@ func counted(evs []Event) string {
 	for _, e := range evs {
 		switch e.Kind {
 		case "edit":
-			files = append(files, filepath.Base(strings.ReplaceAll(e.Text, `\`, "/")))
+			files = append(files, e.file())
 		case "use":
 			used = append(used, strings.TrimPrefix(e.Note, "_"))
 		case "error":
@@ -208,13 +224,34 @@ func firstOf(s ...string) string {
 	return ""
 }
 
-// When too long, keep the first lines and the recent ones, drop the oldest in between and say so.
+// fit makes the lines fit. The recent ones stay as they are, and so do the first few unless they take more
+// than a third of the room: they said what all of it is about. Of the others, the longest give way first and
+// keep both ends. When that is not enough the oldest go, after the first few, and a line says so.
 func fit(lines []string, limit, head, recent int) []string {
-	total, drop := 0, 0
-	for _, l := range lines {
-		total += len([]rune(l))
+	old, whole := max(0, len(lines)-recent), 0
+	for room := limit / 3; whole < min(head, old); whole++ {
+		if room -= len([]rune(lines[whole])); room < 0 {
+			break
+		}
 	}
-	for total > limit && len(lines)-head-drop > recent {
+	var long []int
+	for i, l := range lines {
+		if n := len([]rune(l)); i >= whole && i < old {
+			long = append(long, n)
+		} else {
+			limit -= n
+		}
+	}
+	each := max(level(long, limit), 60) // arbitrary: less of a line says nothing
+	total, drop := 0, 0
+	lines = slices.Clone(lines)
+	for i := whole; i < old; i++ {
+		if len([]rune(lines[i])) > each {
+			lines[i] = short(lines[i], each*3/4, each/4)
+		}
+		total += len([]rune(lines[i]))
+	}
+	for total > limit*11/10 && old-head-drop > 0 { // the marks where something was cut take a little room
 		total -= len([]rune(lines[head+drop]))
 		drop++
 	}
@@ -224,35 +261,55 @@ func fit(lines []string, limit, head, recent int) []string {
 	return slices.Concat(lines[:head], []string{fmt.Sprintf("… %d older lines left out …", drop)}, lines[head+drop:])
 }
 
-// Everything the user said. [n] numbers the messages.
-func words(evs []Event) (at []int, lines []string) {
+// level is how much each may take of the room there is when the longest give way first.
+func level(sizes []int, room int) (each int) {
+	slices.Sort(sizes)
+	for i, n := range sizes {
+		if each = max(0, room) / (len(sizes) - i); n > each {
+			break
+		}
+		room, each = room-n, n
+	}
+	return each
+}
+
+// Everything the user said. [n] numbers the messages. While there is room it stays whole, with what they
+// pasted into it: that may be the order itself.
+func words(evs []Event, limit int) (at []int, lines []string) {
 	for i, e := range evs {
 		if e.human() && strings.TrimSpace(e.Text) != "" {
 			at = append(at, i)
 		}
 	}
-	for j, i := range at {
-		e, limit := evs[i], 400 // the newer, the fuller
-		if j == len(at)-1 {
-			limit = 4000
-		} else if j >= len(at)-12 {
-			limit = 700
-		}
-		s := fmt.Sprintf("[%d] %s ", j+1, clock(e.At))
-		switch e.Kind {
-		case "answer":
-			opts := strings.Split(e.Ask, "\x1f")
-			how := "answered"
-			if slices.Contains(opts[1:], strings.TrimSpace(e.Text)) {
-				how = "picked an option the session wrote"
+	for _, whole := range []bool{true, false} {
+		lines = nil
+		room := limit
+		for j, i := range at {
+			e := evs[i]
+			s := fmt.Sprintf("[%d] %s ", j+1, clock(e.At))
+			switch e.Kind {
+			case "answer":
+				opts := strings.Split(e.Ask, "\x1f")
+				how := "answered"
+				if slices.Contains(opts[1:], strings.TrimSpace(e.Text)) {
+					how = "picked an option the session wrote"
+				}
+				s += fmt.Sprintf("(the session asked: %s) %s: ", short(opts[0], 160, 0), how)
+			case "reject":
+				s += "(while refusing one of the session's actions) "
 			}
-			s += fmt.Sprintf("(the session asked: %s) %s: ", short(opts[0], 160, 0), how)
-		case "reject":
-			s += "(while refusing one of the session's actions) "
+			if whole {
+				e.Text = pasted.ReplaceAllString(e.Text, "<pasted: $1>")
+			}
+			text := short(e.Text, limit/4, limit/12)
+			room -= len([]rune(text))
+			lines = append(lines, s+text)
 		}
-		lines = append(lines, s+short(e.Text, limit, 0))
+		if room >= 0 {
+			return at, lines
+		}
 	}
-	return at, lines
+	return at, fit(lines, limit, 5, 1)
 }
 
 // What the session did after each message. A long stretch is cut every 30 minutes (arbitrary),
@@ -363,12 +420,15 @@ func handed(evs []Event, dir string) (lines []string) {
 	same := func(p string) string { return strings.ToLower(strings.ReplaceAll(p, `\`, "/")) }
 	left := 4 * readMax // arbitrary; what they named last counts most
 	for i := len(evs) - 1; i >= 0; i-- {
+		if !evs[i].human() {
+			continue
+		}
 		var here []string
 		for _, at := range namedFile.FindAllStringIndex(evs[i].Text, -1) {
 			p := evs[i].Text[at[0]:at[1]]
 			// "seefacts.txt" without a space in between happens in scripts that do not use any
 			p = firstOf(strings.TrimLeftFunc(p, func(r rune) bool { return r > 0x2e80 }), p)
-			if !evs[i].human() || seen[same(p)] || left <= 0 {
+			if seen[same(p)] || left <= 0 {
 				continue
 			}
 			seen[same(p)] = true
@@ -396,33 +456,58 @@ func handed(evs []Event, dir string) (lines []string) {
 
 var clause = regexp.MustCompile(`[\n，。；！？]|[,;.!?]\s`)
 
-// made is the result itself, not what the session says about it: the files it wrote since they last
-// spoke, the latest first, as they are on the disk.
-func made(evs []Event, dir string) (lines []string) {
-	seen := map[string]bool{}
-	for i := len(evs) - 1; i >= 0 && len(lines) < 4; i-- { // arbitrary
-		p := evs[i].Text
-		if evs[i].Kind != "edit" || seen[p] {
+var margin = regexp.MustCompile(`(?:\s*\n\s*\+?)+\s*`) // with the mark of a line that has come
+
+// made is the result itself, not what the session says about it: the last files it wrote since they last
+// spoke, the latest first, as they are on the disk. A command wrote what it names and what has changed since.
+// What stands in shown is not there a second time, nor is a long file that was only changed in places: what
+// has changed says more than how it begins.
+func made(evs []Event, dir, shown string) (lines []string) {
+	flat := func(s string) string { return margin.ReplaceAllString("\n"+s, "\n") }
+	seen, n := map[string]bool{}, 0
+	for i := len(evs) - 1; i >= 0; i-- {
+		files := []string{evs[i].Text}
+		if evs[i].Kind == "run" || evs[i].Kind == "use" {
+			files = slices.DeleteFunc(namedFile.FindAllString(evs[i].Text, -1), func(p string) bool {
+				st, err := os.Stat(at(dir, p))
+				return err != nil || !st.ModTime().After(evs[0].At)
+			})
+		} else if evs[i].Kind != "edit" {
 			continue
 		}
-		seen[p] = true
-		if t := beginning(dir, p, 2000); t != "" {
-			lines = append(lines, "## "+p+"\n"+t)
+		for _, p := range files {
+			if seen[at(dir, p)] {
+				continue
+			}
+			t, d := beginning(dir, p, madeMax), len([]rune(evs[i].Diff))
+			if t == "" || d > 0 && d < madeMax && len([]rune(t)) == madeMax { // all of it may have been written before that
+				continue
+			}
+			seen[at(dir, p)] = true
+			if !strings.Contains(flat(shown), flat(t)) {
+				lines = append(lines, "## "+p+"\n"+t)
+			}
+			if n++; n == 4 { // arbitrary
+				return lines
+			}
 		}
 	}
 	return lines
 }
 
+// at is where a file is that somebody has named; empty when nobody can tell.
+func at(dir, p string) string {
+	if filepath.IsAbs(p) || dir == "" {
+		return p
+	}
+	return filepath.Join(dir, p)
+}
+
 // beginning reads the first part of a text file. A page or a picture that is not text says nothing here.
 func beginning(dir, p string, limit int) string {
-	if !filepath.IsAbs(p) {
-		if dir == "" {
-			return ""
-		}
-		p = filepath.Join(dir, p)
-	}
+	p = at(dir, p)
 	st, err := os.Stat(p)
-	if err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
+	if !filepath.IsAbs(p) || err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
 		return ""
 	}
 	b, _ := os.ReadFile(p)
@@ -434,19 +519,32 @@ func beginning(dir, p string, limit int) string {
 
 // Tried on real moments, the outsider was right about what the user wants and often wrong about how to
 // get there: it turned three of five sessions that were doing fine off their way. So it says how to go on
-// only when a session has stopped.
-const itsOwnWay = "It knows the way better than you do: leave out drop, show and do."
+// only when a session has stopped. When they themselves have just stopped or corrected it, that is passed on.
+const itsOwnWay = "It knows the way better than you do: leave out "
 
-func mail(evs []Event, kind string, keep, front, end int) (lines []string) {
-	for _, e := range evs {
-		if e.Kind == kind {
-			lines = append(lines, clock(e.At)+" "+e.From+": "+short(e.Text, front, end))
+const gaveOut = "What it gave others to do since they last spoke, in its own words (the latest three)"
+
+// mail is what others sent: room for so many long ones, or for any number of short ones. The first stays, it
+// is mostly the one that gave out the work. What somebody sends again and again stands there once.
+func mail(evs []Event, kind string, long, front, end int) (lines []string) {
+	times := map[[2]string]int{}
+	for i := len(evs) - 1; i >= 0; i-- {
+		if e := evs[i]; e.Kind == kind {
+			times[[2]string{e.From, e.Text}]++
 		}
 	}
-	if n := len(lines) - keep; n > 0 {
-		lines = append([]string{fmt.Sprintf("… %d older ones left out …", n)}, lines[n:]...)
+	left := map[[2]string]int{}
+	for _, e := range evs {
+		k := [2]string{e.From, e.Text}
+		if left[k]++; e.Kind != kind || left[k] < times[k] {
+			continue
+		}
+		if times[k] > 1 {
+			e.From += " (" + plural(times[k], "time") + ")"
+		}
+		lines = append(lines, clock(e.At)+" "+e.From+": "+short(e.Text, front, end))
 	}
-	return lines
+	return fit(lines, long*(front+end), 1, 2)
 }
 
 func (m Material) text(moment string) string {
@@ -456,20 +554,35 @@ func (m Material) text(moment string) string {
 			b.WriteString("# " + title + "\n" + strings.Join(lines, "\n") + "\n\n")
 		}
 	}
-	at, said := words(m.Events)
+	at, said := words(m.Events, wordsMax)
 	if len(said) == 0 {
 		said = []string{"(nothing in this session can be traced to the user)"}
 	}
-	sec("What they said (copied from the raw record, oldest first; what the session asked is not theirs)", fit(said, wordsMax, 5, 12)...)
+	sec("What they said (copied from the raw record, oldest first; what the session asked is not theirs)", said...)
 	sec("Files they named in those words (the beginning of each, as it is now)", handed(m.Events, m.Dir)...)
-	if _, up := words(m.Parent); len(up) > 0 {
-		sec("What they said in the main session that launched this one", fit(up, wordsMax/3, 3, 8)...)
+	if _, up := words(m.Parent, wordsMax*2/3); len(up) > 0 {
+		sec("What they said in the main session that launched this one", up...)
 	}
+	sec("What it asked them and got no answer to (its words, not theirs)", fit(asked(m.Events), 2000, 0, 4)...) // arbitrary; a dialog has four questions at most
+	var goal Event
+	for _, e := range m.Events {
+		if e.Kind == "goal" {
+			goal = e
+		}
+	}
+	switch {
+	case goal.Text == "":
+	case goal.From == "user":
+		sec("The goal they have set in the app, which keeps the session going (their words)", short(goal.Text, wordsMax/4, wordsMax/12))
+	default:
+		sec("The goal the session has set itself, which keeps it going (not the user's words, and it may be out of date)", short(goal.Text, 1500, 500))
+	}
+	sec("What they said lately in other sessions, which may bear on this one", m.Near...)
 	var wrote []string
 	for _, e := range m.Wrote {
 		wrote = append(wrote, clock(e.At)+" "+short(e.Text, 300, 0))
 	}
-	sec("What they wrote on the project's map", wrote...)
+	sec("What they wrote on the project's map", fit(wrote, 3000, 0, 3)...) // arbitrary
 	sec("What they said in other work and never took back", m.Kept...)
 	letters, given, newest := m.Events, task(m.Events), -1
 	for i, e := range m.Events {
@@ -491,6 +604,8 @@ func (m Material) text(moment string) string {
 	}
 	sec("The sessions it launched, as the program sees them right now (what is not there yet is by what somebody like you found when they last looked at that session)", m.Below...)
 
+	sec("The session that launched it, and others by that one (it has launched none of these)", m.Above...)
+
 	label, from := "[%d]", 0
 	if len(at) > 0 {
 		from = at[len(at)-1]
@@ -502,20 +617,31 @@ func (m Material) text(moment string) string {
 			}
 		}
 	}
+	if m.Since != nil {
+		if i := slices.IndexFunc(m.Events, func(e Event) bool { return e.At.After(*m.Since) }); i >= 0 {
+			from = min(from, i)
+		}
+	}
 	since := m.Events[from:] // everything since they last spoke
 	sec("What the session did after each message (counted by the program)", fit(steps(m.Events, at, label), stepsMax, 0, 2)...)
 	if m.Brief != "" {
 		sec("What you worked out last time, still in force (what has come since can prove a line of it wrong, a second opinion on the same facts cannot)", m.Brief)
 	}
 
-	sec("What they were still owed and what they had set when you last looked (each stays until you put its number into done_with)", m.Stands...)
+	sec("What you found when you looked before (oldest first; what you struck off or told it to stop stays that way until they bring it up again)", m.Past...)
+	stands := "What they were still owed and what they had set when you last looked (each stays until you put its number into done_with)"
+	if moment == atTimer {
+		stands = "The limits they had set when you last looked"
+	}
+	sec(stands, m.Stands...)
 
 	if moment == atNews {
 		if newest >= 0 && !m.Events[newest].human() {
 			sec("What has just arrived: a message from another session (not the user's words)", mail(letters[fresh:], "peer", 3, 4000, 500)...)
 			sec("What has just arrived: reports from helpers", mail(since, "report", 4, 1500, 700)...)
+			sec(gaveOut, passed(since)...)
 			sec("What the session has told them since they last spoke", told(since, toldMax/3)...)
-			sec("Now", "The session is still working and has not acted on this yet. "+itsOwnWay)
+			sec("Now", "The session is still working and has not acted on this yet. "+itsOwnWay+"drop, show and do.")
 			return b.String()
 		}
 		last := "(none, this is the first message)"
@@ -526,13 +652,23 @@ func (m Material) text(moment string) string {
 		}
 		sec("What the helpers reported before that", mail(m.Events[:from], "report", 3, 500, 200)...)
 		sec("The session's last reply before their last message", last)
-		sec("Now", "They have just sent the last message. The session has not acted on it yet. "+itsOwnWay)
+		sec("Now", "They have just sent the last message. The session has not acted on it yet. "+itsOwnWay+"show and do, and put into drop only what they have just told it to stop or to take back.")
 		return b.String()
 	}
 
 	sec("What helpers have reported since they last spoke", mail(since, "report", 6, 700, 300)...)
+	sec("What the timer that woke it says (not the user's words)", mail(since, "timer", 1, 900, 100)...)
 	sec("The same command run again and again", repeats(since)...)
-	sec("The session's latest actions (oldest first; each result is the end of the raw output)", latest(since, 20)...)
+	did := since // and whatever nobody has looked at yet
+	if i := slices.IndexFunc(m.Events, func(e Event) bool { return e.At.After(m.Looked) }); !m.Looked.IsZero() && i >= 0 {
+		did = m.Events[min(from, i):]
+	}
+	room := actsMax
+	if m.Since != nil {
+		room /= 2 // the map is about what came of it
+	}
+	acts := latest(did, m.Looked, room)
+	sec("The session's latest actions (oldest first; dispatch is what it gave others to do; - and + are the lines that went out of a file and came into it; … is where the program has cut; each result is the end of the raw output)", acts...)
 	open := ""
 	for _, e := range m.Events {
 		if e.Kind == "plan" {
@@ -542,10 +678,23 @@ func (m Material) text(moment string) string {
 	if open != "" {
 		sec("What is still open on the session's own list", open)
 	}
-	sec("What it has told them since they last spoke (oldest first)", told(since, toldMax)...)
+	if moment != atStop {
+		at := ""
+		for _, e := range stillOut(m.Events) {
+			at += "\n" + clock(e.At) + " " + short(e.title(), 100, 0)
+		}
+		sec("Helpers that have not handed back yet", firstOf(at, "(none)"))
+	}
+	for i := len(since) - 1; moment == atStop && !m.Asks && i >= 0; i-- { // the host may not have written down yet that it is over
+		if since[i].Kind == "say" {
+			ended(since[:i+1])
+			break
+		}
+	}
+	sec("What it has told them since they last spoke (oldest first; the app folds up what it says on its way, and they may not have seen that)", told(since, toldMax)...)
 	if moment == atStop {
 		sec("What the host's own checks refused to the session, not the user (in the host's words: how the user gets asked)", barred(since)...)
-		sec("What it wrote since they last spoke (the beginning of each file, as it is now)", made(since, m.Dir)...)
+		sec("What it wrote since they last spoke (the beginning of each file, as it is now, unless it stands among the actions)", made(since, m.Dir, strings.Join(acts, "\n"))...)
 		still := ""
 		if len(m.Open) > 0 {
 			still = " Still going in the background, and it goes on by itself when one of them ends: " + strings.Join(m.Open, "; ")
@@ -556,9 +705,19 @@ func (m Material) text(moment string) string {
 		if m.Silent {
 			still += m.wakes(given)
 		}
-		sec("Now", "The session has stopped. They have its last reply in front of them."+still)
+		now := "The session has stopped. They have its last reply in front of them."
+		if m.Asks {
+			now = "The session is about to ask them what stands last in what it asked them. It waits until they answer."
+		} else if len(told(since, toldMax)) == 0 {
+			now = "The session has stopped and has not said a word since they last spoke."
+		}
+		sec("Now", now+still)
 	} else {
-		sec("Now", "The session is still working. It has not handed anything to the user. It knows the way better than you do: leave out do.")
+		now := "The session is still working. It has not handed anything to the user."
+		if moment == atLate {
+			now += " " + itsOwnWay + "drop, show and do."
+		}
+		sec("Now", now)
 	}
 	return b.String()
 }
@@ -595,19 +754,137 @@ func (m Material) wakes(given *Event) string {
 	return s
 }
 
-// latest is what the session did last and what came of it.
-func latest(evs []Event, n int) (lines []string) {
+// passed is what the session told those it sent to work. They go by it, and whether the user's words are
+// in there shows nowhere else.
+func passed(evs []Event) (lines []string) {
 	for _, e := range evs {
+		if e.Kind == "dispatch" && e.Text != "" && (e.OK == nil || *e.OK) {
+			lines = append(lines, clock(e.At)+" "+firstOf(e.Note, "(no title)")+": "+short(e.Text, 900, 200))
+		}
+	}
+	return lines[max(0, len(lines)-3):] // arbitrary: in real records half of the texts are under 700 characters, and mostly one or two go out together
+}
+
+// latest is what the session did last, what came of it and what it has looked at since. What nobody has looked at yet is there
+// with all that it ran, changed or told others, whatever the session calls it: what goes against the user's words shows nowhere
+// else. When there is not enough room the longest give way first. The rest is there in brief.
+func latest(evs []Event, looked time.Time, room int) (lines []string) {
+	type act struct{ name, body, end string }
+	var did []act
+	var opened []string
+	then := func() {
+		if len(opened) > 0 && len(did) == 0 {
+			did = []act{{name: "looked at " + most(opened)}}
+		} else if len(opened) > 0 {
+			did[len(did)-1].end += "\n  then looked at " + most(opened)
+		}
+		opened = nil
+	}
+	known := func(e Event) bool { return !looked.IsZero() && !e.At.After(looked) }
+	from, again := len(evs), map[string]bool{}
+	for n := 0; from > 0 && (n < 20 || !known(evs[from-1])); from-- { // arbitrary
+		if evs[from-1].acts() {
+			n++
+		}
+	}
+	for _, e := range evs[from:] {
+		if e.Kind == "read" {
+			opened = append(opened, e.file())
+		} else if e.Kind == "tool" && e.Note != "" && (e.Out != "" || e.OK == nil) { // from the others nothing came back
+			found := e.Text + " " + short(veil(e.Note), 100, 0)
+			if e.Out != "" {
+				found += " (" + tail(short(veil(e.Out), outMax, 0), 100) + ")"
+			}
+			opened = append(opened, found)
+		}
 		if !e.acts() {
 			continue
 		}
-		l := clock(e.At) + " " + e.Kind + " " + short(e.title(), 120, 0)
-		if e.Kind != "edit" && e.Out != "" {
-			l += " → " + e.mark() + tail(short(e.Out, 400, 0), 160)
+		then()
+		name, sep, body := strings.TrimPrefix(e.Note, "_"), ": ", e.Text
+		switch {
+		case e.Kind == "edit":
+			name, sep, body = e.Text, "\n  ", e.Diff
+		case e.Kind == "dispatch" && e.OK != nil && !*e.OK:
+			name, body = e.title(), ""
+		case e.Kind == "use" || name == "":
+			sep = " "
 		}
-		lines = append(lines, l)
+		body = strings.TrimSpace(veil(body)) // before anything is cut: half a key does not look like one
+		if known(e) {
+			body = trim(setsUp.ReplaceAllString(body, ""), 100)
+		} else if len(body) > 200 && again[body] { // arbitrary
+			body = "(the same text again)"
+		}
+		again[body] = true
+		a := act{name: strings.TrimSpace(clock(e.At) + " " + e.Kind + " " + short(veil(name), 90, 40))} // the end of a path is the file
+		if body != "" {
+			a.name, a.body = a.name+sep, strings.ReplaceAll(body, "\n", "\n  ")
+		}
+		if e.Kind != "edit" && e.Out != "" || e.OK != nil && !*e.OK {
+			a.end = " → " + e.mark() + tail(short(veil(e.Out), outMax, 0), 160)
+		}
+		did = append(did, a)
 	}
-	return lines[max(0, len(lines)-n):]
+	then()
+	room = max(room, 100*len(did)) // arbitrary: so much is left of each when there are very many
+	left, sizes := room, []int(nil)
+	for _, a := range did {
+		left -= len([]rune(a.name + a.end))
+		sizes = append(sizes, len([]rune(a.body)))
+	}
+	each := level(sizes, left)
+	for _, a := range did {
+		lines = append(lines, a.name+trim(a.body, each)+a.end)
+	}
+	return fit(lines, room*6/5, 0, 0) // arbitrary: the marks where something was cut and the ends of lines take room too
+}
+
+var chained = regexp.MustCompile(`(;|&&)[ \t]+`)
+
+// trim makes what was run or changed fit. Any line of a script, and any command in a line, can be the one that matters, so
+// all of them keep their beginning and the longest give way first. When that is not enough, some go from the middle.
+func trim(s string, room int) string {
+	if len([]rune(s)) <= room {
+		return s
+	}
+	parts := spaces.Split(chained.ReplaceAllString(s, "$1\n"), -1)
+	var sizes []int
+	for _, p := range parts {
+		sizes = append(sizes, len([]rune(p)))
+	}
+	each, total := max(level(slices.Clone(sizes), room), 30), 0 // arbitrary: less does not say what a line does
+	for _, n := range sizes {
+		total += min(n, each)
+	}
+	gone, mid := 0, 0
+	for ; total > room && len(parts) > 1; gone++ {
+		mid = len(parts) / 2
+		total -= min(sizes[mid], each)
+		parts, sizes = slices.Delete(parts, mid, mid+1), slices.Delete(sizes, mid, mid+1)
+	}
+	end := each / 4
+	if each < 80 { // arbitrary: too little for both ends
+		end = 0
+	}
+	for i, p := range parts {
+		parts[i] = short(p, each-end, end)
+	}
+	if gone > 0 {
+		parts = slices.Insert(parts, mid, fmt.Sprintf("… %s left out …", plural(gone, "line")))
+	}
+	return strings.Join(parts, "\n  ")
+}
+
+// asked is what they were asked and have not answered. An answer stands among their words, with its question.
+func asked(evs []Event) (lines []string) {
+	for i, e := range evs {
+		if e.Kind != "ask" || e.OK != nil && *e.OK || slices.ContainsFunc(evs[i+1:], func(x Event) bool { return x.Kind == "ask" && strings.Contains(x.Text, e.Text) }) {
+			continue
+		}
+		lines = append(lines, clock(e.At)+map[bool]string{true: " no answer yet: ", false: " they never saw it or let it pass: "}[e.OK == nil]+short(e.Text, 1500, 300))
+	}
+	return lines
 }
 
 // barred is what the session was kept from and has not tried again. Whether the user gets asked can hang
@@ -645,7 +922,7 @@ func told(evs []Event, limit int) (lines []string) {
 		if len(lines) == 0 {
 			n = 6000
 		}
-		l := clock(evs[i].At) + " " + short(evs[i].Text, min(n, limit), 0)
+		l := clock(evs[i].At) + map[bool]string{true: " ", false: " (on its way) "}[evs[i].OK != nil] + short(evs[i].Text, min(n, limit), 0)
 		limit -= len([]rune(l))
 		lines = append(lines, l)
 	}

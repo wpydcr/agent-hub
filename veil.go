@@ -107,7 +107,7 @@ func cover(s string) (out string, found []string) {
 func hide(evs []Event) {
 	var known []string
 	for i := range evs {
-		if e := &evs[i]; e.human() || e.Kind == "peer" {
+		if e := &evs[i]; e.human() || e.Kind == "peer" || e.Kind == "goal" {
 			text, a := cover(e.Text)
 			ask, b := cover(e.Ask)
 			e.Text, e.Ask = text, ask
@@ -122,6 +122,9 @@ func hide(evs []Event) {
 	r := strings.NewReplacer(known...)
 	for i := range evs {
 		e := &evs[i]
-		e.Text, e.Ask, e.Note, e.Out = r.Replace(e.Text), r.Replace(e.Ask), r.Replace(e.Note), r.Replace(e.Out)
+		if e.Kind != "edit" && e.Kind != "read" { // where a file is, the program has to know itself; what goes out is covered once more
+			e.Text = r.Replace(e.Text)
+		}
+		e.Ask, e.Note, e.Out, e.Diff = r.Replace(e.Ask), r.Replace(e.Note), r.Replace(e.Out), r.Replace(e.Diff)
 	}
 }

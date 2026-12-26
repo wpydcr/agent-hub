@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,7 +60,7 @@ func TestNotTheUser(t *testing.T) {
 	st.reply.Store(`{"want": "Two posters for the fair", "bar": [{"must": "Both hang in time", "quote": "both hang by Friday", "there": "no"}],
 		"holds": [{"rule": "The logo stays", "quote": "Leave the logo as it is"}], "size": "work", "tell_them": "Two posters by Friday"}`)
 	text := "Make two posters, both hang by Friday. Leave the logo as it is."
-	st.call("news", Call{User: true, Text: text})
+	st.call("news", Call{User: true, Text: text, Model: "small"})
 	time.Sleep(250 * time.Millisecond) // the host writes it down after its hooks have run
 	st.line(cxObject{"type": "user", "timestamp": now(), "turnOrigin": "host_synthetic", "message": cxObject{"content": text}})
 	a := st.write("poster.md")
@@ -95,13 +98,76 @@ func TestTheUser(t *testing.T) {
 		if !late {
 			markMax = 3 * time.Second
 		}
-		if st.call("news", Call{User: true, Text: "Open by March."}); !late {
+		if st.call("news", Call{User: true, Text: "Open by March.", Model: "small"}); !late {
 			st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "<system-reminder>x</system-reminder>Open by March."}})
 		}
 		st.busy.Wait()
 		markMax = 0
-		if in := st.asked.Load().(string); strings.Count(in, "Open by March.") != 1 || !strings.Contains(in, "They have just sent the last message") || len(st.state().Said) != 1 {
+		said := st.state().Said // the first of them is from before
+		if in := st.asked.Load().(string); strings.Count(in, "Open by March.") != 1 || !strings.Contains(in, "They have just sent the last message") || len(said) != 2 || said[1].Text != "Open by March." {
 			t.Error(late, in[strings.Index(in, "Material:"):])
 		}
+	}
+}
+
+// Whoever looks runs on the model that the session runs on, and nobody pays for a larger one. Few versions of the host tell a hook
+// which one that is. The record says it: with the request, a moment after what they have typed, or at least with the answer.
+func TestSameModel(t *testing.T) {
+	request := func(model string) any { return cxObject{"type": "api-request", "params": cxObject{"model": model}} }
+	answer := func(model string, helper bool) any {
+		return cxObject{"type": "assistant", "isSidechain": helper, "timestamp": now(), "message": cxObject{"model": model, "content": []any{}}}
+	}
+	for name, x := range map[string]struct {
+		before []any // in the record when they speak
+		after  any   // a moment later
+		hook   string
+		want   string
+	}{
+		"its very first request":             {nil, request("small"), "", "small"},
+		"no request in there":                {[]any{answer("small", false)}, nil, "", "small"},
+		"a helper runs on another one":       {[]any{answer("small", false), answer("large", true)}, nil, "", "small"},
+		"the host itself says something":     {[]any{answer("small", false), answer("<synthetic>", false)}, nil, "", "small"},
+		"they have switched":                 {[]any{request("large"), answer("large", false), request("small"), answer("small", false)}, nil, "large", "small"},
+		"the service has a longer name":      {[]any{request("eu.small-v1"), answer("small", false)}, nil, "", "eu.small-v1"},
+		"a hook says it, the record nothing": {nil, nil, "small", "small"},
+	} {
+		st := onStage(t)
+		markMax = time.Second
+		var with []string
+		ask := st.h.ask
+		st.h.ask = func(ctx context.Context, exe, model, effort, in string) (string, error) {
+			with = append(with, model)
+			return ask(ctx, exe, model, effort, in)
+		}
+		for _, r := range x.before {
+			st.line(r)
+		}
+		st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "Paint the boat."}})
+		if x.after != nil {
+			time.AfterFunc(200*time.Millisecond, func() { st.line(x.after) })
+		}
+		st.call("news", Call{User: true, Text: "Paint the boat.", Model: x.hook})
+		st.busy.Wait()
+		markMax = 0
+		if !slices.Equal(with, []string{x.want}) || st.state().Model != x.want { // the one that keeps the tree goes by the state
+			t.Errorf("%s: looked at with %q, and kept for later is %q", name, with, st.state().Model)
+		}
+	}
+}
+
+// The name in the record may be one that the service does not take. The account's own model does then.
+func TestModelNotTaken(t *testing.T) {
+	st := onStage(t)
+	st.reply.Store(moveBrief)
+	ask := st.h.ask
+	st.h.ask = func(ctx context.Context, exe, model, effort, in string) (string, error) {
+		if model != "" {
+			return "", errors.New("no such model")
+		}
+		return ask(ctx, exe, model, effort, in)
+	}
+	st.call("news", Call{User: true, Text: "We have to open by March. Move the clinic.", Model: "small"})
+	if a := st.write("todo.md"); !strings.Contains(a.Deny, "What they want") {
+		t.Errorf("nobody has thought about it: %+v", a)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	_ "embed"
 	"encoding/hex"
@@ -52,82 +53,260 @@ func addProject(root string) {
 
 type pageNode struct {
 	ID, Under, Name, State, Now, Why, Where string
+	Off                                     bool // it went with a part above it that was given up
 	Log                                     []Entry
 }
 
 type pageSession struct {
-	Name, On string
+	Name, On string // as the app calls it, and what it is for
 	Missing  []string
 	Nodes    []string
-	Ago      string
-	Works    bool
+	From     string // the session that launched it, also as the app calls it
+	Ago      string // when it last did something, or how it ended
+	Works    bool   // or somebody does for it
+	Stuck    string // the error that its last two turns both ended with
 }
 
 type pageData struct {
 	Projects []string
 	Root     string
 	Nodes    []pageNode
-	Sessions []pageSession
+	Sessions []pageSession // those at work, those that others work for, and those that stopped before all was there
 	Files    []string
 	Tally    string            // the last hundred messages: 1 had to correct a session, 0 did not
 	Heard    map[string]string // when a hook last ran in each host; empty: never
+	Deaf     map[string]string // hosts where sessions do things and no hook runs; when they last did
+	Run      string            // what sets up the hooks of Codex
 }
 
 func look(root string) pageData {
-	d := pageData{Projects: projects(), Root: root, Heard: heard()}
+	exe, _ := os.Executable()
+	d := pageData{Projects: projects(), Root: root, Nodes: []pageNode{}, Sessions: []pageSession{}, Run: cxRun(exe) + " codex"} // the page walks through these two: never null
 	if !slices.ContainsFunc(d.Projects, func(r string) bool { return samePath(r, root) }) {
 		d.Root = ""
 		if len(d.Projects) > 0 {
 			d.Root = d.Projects[len(d.Projects)-1]
 		}
 	}
-	for _, n := range readTree(d.Root) {
-		d.Nodes = append(d.Nodes, pageNode{n.ID, n.Under, n.Name, firstOf(n.State, "todo"), n.Now, n.Why, n.Where, n.Log})
+	t, on := readTree(d.Root), map[string]bool{}
+	for _, r := range t.rows() {
+		on[r.ID] = true
+	}
+	for _, n := range t {
+		d.Nodes = append(d.Nodes, pageNode{n.ID, n.Under, n.Name, n.State, n.Now, n.Why, n.Where, !on[n.ID], n.Log})
 	}
 	slices.SortFunc(d.Nodes, func(a, b pageNode) int { return idLess(a.ID, b.ID) })
-	all := others(State{Root: d.Root})
-	slices.SortFunc(all, func(a, b State) int { return b.Active.Compare(a.Active) })
+	all := lastWeek(d.Root)
+	busy := func(s State) bool { return s.works() && time.Since(s.Active) < 15*time.Minute } // arbitrary
 	for _, s := range all {
-		if time.Since(s.Active) > 24*time.Hour { // arbitrary
-			continue
+		p := pageSession{On: s.Brief.Want, Nodes: s.Nodes, Ago: ago(s.Active), Works: busy(s)}
+		out, boss := 0, State{}
+		for _, c := range all {
+			if c.launched(s) {
+				boss = c
+			} else if s.launched(c) && busy(c) {
+				out++
+			}
 		}
-		p := pageSession{Name: s.name(), On: s.Brief.Want, Nodes: s.Nodes, Ago: ago(s.Active), Works: s.works() && time.Since(s.Active) < 15*time.Minute}
-		if i := slices.Index(s.List.State, "in_progress"); i >= 0 {
+		if i := slices.Index(s.List.State, "in_progress"); i >= 0 && p.Works {
 			p.On = s.List.What[i]
 		}
-		for _, x := range s.Brief.Bar {
-			if x.There != "seen" {
+		if open := s.Brief.open(); !s.Done && (p.Works || !s.Brief.idle()) {
+			for i, x := range open {
+				if i == 5 { // arbitrary
+					p.Missing = append(p.Missing, fmt.Sprintf("and %d more", len(open)-i))
+					break
+				}
 				p.Missing = append(p.Missing, x.Must)
 			}
 		}
+		if p.Works || p.Missing != nil || time.Since(s.Active) < 24*time.Hour { // arbitrary: each one costs a look into its record
+			p.Stuck = s.stuck()
+		}
+		switch {
+		case p.Works:
+		case out > 0:
+			p.Works, p.Ago = true, plural(out, "session")+" that it launched at work"
+		case p.Missing == nil && p.Stuck == "":
+			continue
+		case s.Waits:
+			p.Ago = "waits for its helpers"
+		case s.Ended.IsZero():
+			p.Ago = "no sign of it for " + span(time.Since(s.Active))
+		default:
+			p.Ago = "stopped " + ago(s.Ended)
+		}
+		if p.Name = s.called(); boss.ID != "" {
+			p.From = boss.called()
+		}
 		d.Sessions = append(d.Sessions, p)
 	}
+	d.Heard, d.Deaf = heard(d.Root, all)
 	d.Files = ownFiles(d.Root)
 	tally, _ := os.ReadFile(tallyFile())
 	d.Tally = tail(string(tally), 100)
 	return d
 }
 
+// lastWeek are the sessions of a project, the latest first. What one of them still owes is soon forgotten.
+func lastWeek(root string) (list []State) {
+	const week = 7 * 24 * time.Hour // arbitrary
+	files, _ := filepath.Glob(filepath.Join(liveDir(), "*.json"))
+	for _, f := range files {
+		if st, err := os.Stat(f); err != nil || time.Since(st.ModTime()) > week {
+			continue
+		}
+		s := readState(f)
+		if st, err := os.Stat(s.Record); err == nil && s.works() && st.ModTime().After(s.Active) { // it may think for long, or write
+			s.Active = st.ModTime()
+		}
+		if s.Root != "" && samePath(s.Root, root) && time.Since(s.Active) < week {
+			list = append(list, s)
+		}
+	}
+	slices.SortFunc(list, func(a, b State) int { return b.Active.Compare(a.Active) })
+	return list
+}
+
+// called is its name with the title in front that the app's own list has for it. The user sees nothing else of it there.
+func (s State) called() string {
+	title := ccTitle(s)
+	if s.Host == "codex" {
+		title = cxTitle(s)
+	}
+	if title != "" {
+		title = "“" + title + "” "
+	}
+	return title + s.name()
+}
+
+// nearEnd is where to begin with a record whose last lines are enough. All of one can take seconds.
+func nearEnd(record string) int64 {
+	st, err := os.Stat(record)
+	if err != nil {
+		return 1
+	}
+	return max(1, st.Size()-1<<16) // arbitrary
+}
+
+// stuck is the error that its last two turns both ended with. The next one will, too.
+func (s State) stuck() string {
+	before, last := s.errors()
+	if last != before {
+		return ""
+	}
+	return last
+}
+
+// errors are what the last turn ended with and the one before it, empty for one that did not end with an error.
+func (s State) errors() (before, last string) {
+	begins := true
+	evs, _, _ := hosts[s.Host].read(s.Record, nearEnd(s.Record))
+	for _, e := range evs {
+		if e.arrived() {
+			begins = true
+			continue
+		}
+		if begins {
+			before, begins = last, false
+		}
+		if last = ""; e.Kind == "error" {
+			last = short(e.Text, 200, 0)
+		}
+	}
+	return before, last
+}
+
 // heard: a host that runs no hook cannot say so, and nobody would notice. Hosts that are not on this
-// computer are left out.
-func heard() map[string]string {
-	m := map[string]string{}
+// computer are left out. deaf are those where a session has done something long after the last hook ran.
+func heard(root string, all []State) (last, deaf map[string]string) {
+	last, deaf = map[string]string{}, map[string]string{}
+	day := func(ago int) string { // Codex sorts its records by the day a thread began; there are too many to look at all
+		return filepath.Join(codexHome(), "sessions", time.Now().AddDate(0, 0, -ago).Format("2006/01/02"), "*.jsonl")
+	}
+	records := map[string][]string{"claude": {filepath.Join(claudeHome(), "projects", ccFolder(root), "*.jsonl")}, "codex": {day(0), day(1)}}
+	for _, s := range all {
+		records[s.Host] = append(records[s.Host], s.Record)
+	}
 	for host, home := range map[string]string{"claude": claudeHome(), "codex": codexHome()} {
 		if !exists(home) {
 			continue
 		}
-		var last time.Time
-		files, _ := filepath.Glob(filepath.Join(liveDir(), host+"-*.json"))
-		for _, f := range files {
-			if st, err := os.Stat(f); err == nil && st.ModTime().After(last) {
-				last = st.ModTime()
+		var ran time.Time
+		hooks := written(filepath.Join(liveDir(), host+"-*.json"))
+		if len(hooks) > 0 {
+			ran = hooks[0].at
+		}
+		if last[host] = ""; !ran.IsZero() {
+			last[host] = ago(ran)
+		}
+		if exists(offFile()) {
+			continue
+		}
+		for _, f := range written(records[host]...) {
+			var own time.Time // the last hook of that very session: others may be heard while it is not
+			for _, s := range hooks {
+				if strings.Contains(filepath.Base(f.path), strings.TrimSuffix(strings.TrimPrefix(filepath.Base(s.path), host+"-"), ".json")) {
+					own = s.at
+				}
+			}
+			late := func(at time.Time) bool { return at.Sub(own) > 10*time.Minute && time.Since(at) < 24*time.Hour } // arbitrary
+			if !late(f.at) {
+				continue
+			}
+			if at := did(host, f); late(at) {
+				deaf[host] = ago(at)
+				break
 			}
 		}
-		if m[host] = ""; !last.IsZero() {
-			m[host] = ago(last)
+	}
+	return last, deaf
+}
+
+type writing struct {
+	path string
+	at   time.Time
+}
+
+// written are the files that fit, the one last written to first.
+func written(patterns ...string) (list []writing) {
+	for _, p := range patterns {
+		files, _ := filepath.Glob(p)
+		for _, f := range files {
+			if st, err := os.Stat(f); err == nil {
+				list = append(list, writing{f, st.ModTime()})
+			}
 		}
 	}
-	return m
+	slices.SortFunc(list, func(a, b writing) int { return b.at.Compare(a.at) })
+	return list
+}
+
+// did is when a session last did something for which its host runs a hook that leaves a trace. A script runs
+// none, nor do the app's own commands; that of a helper on Codex is not written down.
+func did(host string, w writing) (at time.Time) {
+	none := false
+	look := func(b []byte) {
+		none = none || bytes.Contains(b, []byte(`"entrypoint":"sdk-cli"`)) || bytes.Contains(b, []byte(`"source":{"subagent"`))
+	}
+	if f, err := os.Open(w.path); err == nil { // Codex says at the start whose thread it is
+		b := make([]byte, 1<<12) // arbitrary
+		n, _ := f.Read(b)
+		look(b[:n])
+		f.Close()
+	}
+	if eachLine(w.path, nearEnd(w.path), look); none {
+		return at
+	}
+	evs, _, _ := hosts[host].read(w.path, nearEnd(w.path))
+	for _, e := range evs {
+		if e.acts() || e.Kind == "user" && !strings.HasPrefix(e.Text, "/") {
+			if at = e.At; at.IsZero() {
+				at = w.at
+			}
+		}
+	}
+	return at
 }
 
 func claudeHome() string {
@@ -193,10 +372,12 @@ func pageServer(root, key string, touched func()) http.Handler {
 		var in struct {
 			Root string
 			Op   Op
+			Was  map[string]string
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			return nil, err
 		}
+		in.Op.Was = in.Was
 		if err := known(in.Root); err != nil {
 			return nil, err
 		}

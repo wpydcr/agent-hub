@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -62,13 +63,82 @@ func TestTreeKeepsWhatPeopleWrite(t *testing.T) {
 	edit(t, root, "claude/11111111", Op{Do: "change", ID: "a", Now: "14 of 14 packed"})
 	edit(t, root, "user", Op{Do: "change", ID: "A", State: "works"})
 	b, _ = os.ReadFile(p)
-	for _, want := range []string{"keys: with the neighbour", "\nglasses go last\n", "now: 14 of 14 packed", "state: works", " edit, user: state is now works"} {
+	for _, want := range []string{"keys: with the neighbour", "\nglasses go last\n", "now: 14 of 14 packed", "state: works", " edit, user: state: doing → works"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("lost %q in\n%s", want, b)
 		}
 	}
 	if strings.Contains(string(b), "edit, claude") {
 		t.Error("the program's own changes are not worth a line")
+	}
+	// except for a state and what went with it: a wrong guess has to be undone, and nobody else knows what it was
+	edit(t, root, "claude/11111111", Op{Do: "change", ID: "A", State: "dropped", Now: "sold"})
+	if n := readTree(root)["A"]; len(n.Log) != 2 || !strings.HasSuffix(n.Log[1].String(), " edit, claude/11111111: state: works → dropped; it said: 14 of 14 packed") {
+		t.Errorf("nobody can tell what it was before: %v", n.Log)
+	}
+	// and that takes nothing away from what was tried, where there is little room
+	for i := range 8 {
+		edit(t, root, "claude/11111111", Op{Do: "change", ID: "A", State: []string{"broken", "doing"}[i%2]}, Op{Do: "tried", ID: "A", What: fmt.Sprint("box ", i), Result: strings.Repeat("too heavy ", 5)})
+	}
+	if s := readTree(root).card("A", nil, cardMax); !strings.Contains(s, "box 0 → too heavy too heavy too heavy too heavy too heavy\n") {
+		t.Error("what was tried had to make room:", s)
+	}
+}
+
+// Files that did not come from the program: the copy a synced folder makes, one from an editor that puts a
+// mark in front, one where somebody wrote the parent's name. None of them may cost a node or the program.
+func TestFilesFromElsewhere(t *testing.T) {
+	root := filepath.Join(project(t), "Autumn show [2nd]") // which means something in a search pattern
+	edit(t, root, "claude/11111111", Op{Do: "add", ID: "x", Name: "Exhibition"}, Op{Do: "add", ID: "h", In: "x", Name: "Main hall"}, Op{Do: "add", ID: "l", In: "h", Name: "Lamps"})
+	for name, text := range map[string]string{
+		"A1 (1).md": "# Main hall, as it was\nunder: A\n",
+		"A2.md":     "\ufeff# Catalogue\r\nunder: a\r\nnow: at the printer's\r\n",
+		"A3.md":     "# \nunder: A\n\ufeff# Guided tours\n", // what an older version made of such a file
+		"B.md":      "# Posters\nunder: main hall\n",
+		"C.md":      "# Opening night\nunder: The party\n",
+	} {
+		os.WriteFile(filepath.Join(treeDir(root), name), []byte(text), 0o644)
+	}
+	tr := readTree(root)
+	if tr[""] != nil || len(tr) != 7 {
+		t.Fatalf("%d nodes, one without a number: %v", len(tr), tr[""])
+	}
+	if tr["A2"].Name != "Catalogue" || tr["A2"].Under != "A" || tr["A3"].Name != "Guided tours" || tr["B"].Under != "A1" {
+		t.Errorf("%+v %+v %+v", tr["A2"], tr["A3"], tr["B"])
+	}
+	edit(t, root, "claude/11111111", Op{Do: "change", ID: "C", Now: "8 pm"})
+	if b, _ := os.ReadFile(filepath.Join(treeDir(root), "C.md")); !strings.Contains(string(b), "under: The party\nnow: 8 pm") {
+		t.Errorf("what they wrote is gone: %s", b)
+	}
+	if log, _ := os.ReadFile(filepath.Join(filepath.Dir(liveDir()), "log.txt")); !strings.Contains(string(log), "A1 (1).md") {
+		t.Errorf("nobody hears that a file was left out: %s", log)
+	}
+	os.Remove(filepath.Join(treeDir(root), "A1.md"))
+	os.Remove(filepath.Join(treeDir(root), "A3.md"))
+	if ids := edit(t, root, "claude/11111111", Op{Do: "add", ID: "s", In: "A", Name: "Shop"}); ids[0] != "A3" {
+		t.Errorf("the shop got %s; the lamps still hang under A1, and nothing under A3", ids[0])
+	}
+}
+
+// The outsider makes slips. None of them may put a part beside the whole thing or make a second one of it.
+func TestAddsFindTheirPlace(t *testing.T) {
+	root := project(t)
+	edit(t, root, "claude/11111111", Op{Do: "add", Name: "Corner shop"}, Op{Do: "add", In: "A", Name: "Till", State: "doing"}, Op{Do: "add", In: "A", Name: "Window"})
+	ids := edit(t, root, "claude/11111111",
+		Op{Do: "add", ID: "sign", In: "front", Name: "Sign over the door"},
+		Op{Do: "add", ID: "t", In: "A", Name: "till [works]", State: "works"},
+		Op{Do: "tried", ID: "t", What: "the old printer", Result: "eats paper"},
+		Op{Do: "add", ID: "w", In: "Till", Name: "Window"})
+	tr := readTree(root)
+	if got := strings.Join(ids, " "); got != "A3 A1 A1a" || len(tr) != 5 || tr["A3"].Under != "A" {
+		t.Fatalf("touched %q, there are %d: %s", got, len(tr), tr.overview(nil, 1e6))
+	}
+	if n := tr["A1"]; n.State != "works" || !strings.Contains(n.String(), "eats paper") {
+		t.Errorf("what was said about a part that is there already went somewhere else: %s", n)
+	}
+	edit(t, root, "claude/11111111", Op{Do: "add", Name: "Move to the new flat"})
+	if ids := edit(t, root, "claude/11111111", Op{Do: "add", In: "cellar", Name: "Boxes"}); ids[0] != "C" {
+		t.Errorf("nobody knows which of the two it belongs to, and it got %s", ids[0])
 	}
 }
 
@@ -103,12 +173,83 @@ func TestOverviewShrinks(t *testing.T) {
 	if !strings.Contains(full, "A1 Recipe 0 [works] tasted") || strings.Contains(half, "A1 Recipe 0 [works] tasted") || !strings.Contains(half, "A2 Recipe 1 [broken] tasted") {
 		t.Fatal(half)
 	}
-	if small := tr.overview(nil, 100); !strings.Contains(small, "A60 Recipe 59") {
+	if small := tr.overview(nil, 2000); !strings.Contains(small, "A60 Recipe 59") {
 		t.Fatal("names must stay as long as they can: " + small)
 	}
-	at := tr.overview([]State{{Host: "codex", ID: "9-33333333", Nodes: []string{"A2"}, Active: time.Now()}}, 1e6)
-	if !strings.Contains(at, "<- codex/33333333, just now") {
+	s := State{Host: "codex", ID: "9-33333333", Nodes: []string{"A2"}, Active: time.Now()}
+	if at := tr.overview([]State{s}, 1e6); !strings.Contains(at, "<- codex/33333333, just now") {
 		t.Fatal("nobody sees who is at work on it")
+	}
+	if s.Ended = time.Now(); strings.Contains(tr.overview([]State{s}, 1e6), "<-") {
+		t.Error("it has handed over and is not at work on anything")
+	}
+	if s.Waits = true; !strings.Contains(tr.overview([]State{s}, 1e6), "<-") {
+		t.Error("it waits for its helpers, so it is still at work on it")
+	}
+}
+
+// Even the names alone are too long: what somebody is at, what is broken and what somebody has just written
+// about keeps its name, however deep down it is, and with it everything it belongs to.
+func TestOverviewOfVeryMuch(t *testing.T) {
+	tr := Tree{"A": {ID: "A", Name: "Encyclopedia of bread", State: "works"}}
+	add := func(under, name, state string) *Node {
+		n := &Node{ID: tr.next(under), Under: under, Name: name, State: state, Now: "read by two bakers"}
+		tr[n.ID] = n
+		return n
+	}
+	for i := range 25 {
+		part := add("A", fmt.Sprint("Volume ", i), "works")
+		for j := range 20 {
+			add(add(part.ID, fmt.Sprint("Chapter ", i, "-", j), []string{"works", "todo", ""}[j%3]).ID, "Pictures", "works")
+		}
+	}
+	tr["A9c1"].State, tr["A17t1"].State = "broken", "doing"
+	tr["A25b1"].Log = []Entry{{time.Now(), "note", "user", "the photo is upside down"}}
+	at := []State{{Host: "codex", ID: "9-33333333", Nodes: []string{"A12k1"}, Active: time.Now()}}
+	for _, limit := range []int{600, 1500, 6000, 9000} {
+		s := tr.overview(at, limit)
+		if n := len([]rune(s)); n > limit || n < limit*8/10 {
+			t.Errorf("%d characters where there is room for %d", n, limit)
+		}
+		for _, id := range []string{"A", "A9", "A9c", "A9c1", "A17", "A17t", "A17t1", "A25", "A25b", "A25b1", "A12", "A12k", "A12k1"} {
+			if !hasNode(s, id) {
+				t.Errorf("in %d characters nobody finds %s", limit, id)
+			}
+		}
+		if !strings.Contains(s, "upside down") {
+			t.Errorf("in %d characters nobody reads what somebody left there yesterday", limit)
+		}
+		if !strings.Contains(s, "not shown") {
+			t.Error("and nobody hears that there is more")
+		}
+	}
+	for _, n := range tr {
+		n.State = "doing"
+	}
+	if s := tr.overview(nil, 1500); len([]rune(s)) > 1500 || !hasNode(s, "A25") {
+		t.Errorf("everything is open, so the upper levels come first: %s", s)
+	}
+}
+
+func hasNode(overview, id string) bool {
+	return regexp.MustCompile(`(?m)^ *` + id + ` `).MatchString(overview)
+}
+
+// A part nobody gave a state has none. What hangs under a part that was given up is given up with it.
+func TestGivenUp(t *testing.T) {
+	root := project(t)
+	edit(t, root, "claude/11111111", Op{Do: "add", ID: "g", Name: "Allotment"}, Op{Do: "add", ID: "b", In: "g", Name: "Beds", State: "works"},
+		Op{Do: "add", ID: "p", In: "g", Name: "Pond", State: "dropped", Now: "the lease forbids it"}, Op{Do: "add", ID: "f", In: "p", Name: "Fish", State: "broken"}, Op{Do: "add", ID: "k", In: "f", Name: "Koi"})
+	tr := readTree(root)
+	s := tr.forOutsider(State{Nodes: []string{"A2a1"}}, nil)
+	if !strings.Contains(s, "A Allotment\n") || !strings.Contains(s, "A1 Beds [works]\n") || !strings.Contains(s, "A2 Pond [dropped] the lease forbids it\n") {
+		t.Error("a state that nobody gave, or one that is lost:", s)
+	}
+	if strings.Contains(s, "Fish") || strings.Contains(s, "Koi") {
+		t.Error("they gave up the pond, and it still asks for fish:", s)
+	}
+	if c := tr.card("A2", nil, 1e6); !strings.Contains(c, "A2a Fish; A2a1 Koi") {
+		t.Error("nobody finds any more what was tried there:", c)
 	}
 }
 
@@ -123,6 +264,64 @@ func TestFreshNotes(t *testing.T) {
 	tr["A"].Log[0].At = time.Now().Add(-100 * time.Hour)
 	if s := tr.overview(nil, 1e6); strings.Contains(s, "singer") || !strings.Contains(tr.card("A", nil, 1e6), "singer") {
 		t.Error("an old note goes from the overview and stays on the node:", s)
+	}
+	edit(t, root, "codex/22222222", Op{Do: "note", ID: "A", Text: "The hall is closed on Mondays"}, Op{Do: "note", ID: "A", Text: "The lift is out of order"})
+	tr = readTree(root)
+	if s := tr.overview(nil, 1e6); strings.Contains(s, "singer") || !strings.Contains(s, "closed on Mondays") || !strings.Contains(s, "(1 new note not shown)") {
+		t.Error("three notes in a day, and nobody hears of the first:", s)
+	}
+}
+
+// Whoever comes next has to know what the last one at this part died of, or it dies of the same.
+func TestDiedAtIt(t *testing.T) {
+	st := onStage(t)
+	edit(t, st.root, "codex/22222222", Op{Do: "add", ID: "w", Name: "Wedding speeches"}, Op{Do: "add", In: "w", Name: "The toast", State: "doing"}, Op{Do: "add", In: "w", Name: "The poem", State: "doing"})
+	at := time.Now().Add(-2 * hangs)
+	for id, row := range map[string]string{
+		"A1": `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"x","error":{"message":"Audio input is not supported"}}}`,
+		"A2": `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Six lines so far."}]}}`,
+	} {
+		rec := cxSample(t, cxTyped("Listen to the old one first"), row)
+		change("codex", "9-4444444"+id, func(s *State) { s.Root, s.Record, s.Nodes, s.Active, s.Acted = st.root, rec, []string{id}, at, at })
+	}
+	s := st.call("start", Call{}).Tell
+	if !strings.Contains(s, "A1 The toast [doing] <- codex/444444A1, 20 min ago, its last turn ended with an error: Audio input is not supported\n") || !strings.Contains(s, "A2 The poem [doing] <- codex/444444A2, 20 min ago") || strings.Count(s, "an error") != 1 {
+		t.Error("nobody tells the next one:", s)
+	}
+}
+
+// Work that somebody left lying three months ago looks like work of today.
+func TestLeftLying(t *testing.T) {
+	root := project(t)
+	edit(t, root, "claude/11111111", Op{Do: "add", ID: "g", Name: "Garden"}, Op{Do: "add", In: "g", Name: "Pond", State: "doing"}, Op{Do: "add", In: "g", Name: "Fence", State: "doing"}, Op{Do: "add", In: "g", Name: "Shed", State: "works"})
+	long := time.Now().Add(-90 * 24 * time.Hour)
+	for _, id := range []string{"A1", "A3"} {
+		os.Chtimes(filepath.Join(treeDir(root), id+".md"), long, long)
+	}
+	s := readTree(root).overview(nil, 1e6)
+	for _, want := range []string{"A1 Pond [doing, untouched for 90 days]\n", "A2 Fence [doing]\n", "A3 Shed [works]\n"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("no %q in %s", want, s)
+		}
+	}
+	edit(t, root, "claude/11111111", Op{Do: "change", ID: "A1", Name: "Pond with fish [doing, untouched for 90 days]"})
+	if n := readTree(root)["A1"].Name; n != "Pond with fish" {
+		t.Errorf("a model has copied the state into the name: %q", n)
+	}
+}
+
+// They have taken the file away to share the map, as it says in there.
+func TestShared(t *testing.T) {
+	root := project(t)
+	edit(t, root, "claude/11111111", Op{Do: "add", Name: "Garden"})
+	mark := filepath.Join(root, ".agent-hub", ".gitignore")
+	if !exists(mark) {
+		t.Fatal("it goes into git, and nobody has decided that")
+	}
+	os.Remove(mark)
+	os.Remove(projectsFile()) // and on another computer
+	if edit(t, root, "claude/11111111", Op{Do: "note", ID: "A", Text: "Dry soil"}); exists(mark) || len(projects()) != 1 {
+		t.Error("it is out of git again, or the page does not list it:", exists(mark), projects())
 	}
 }
 

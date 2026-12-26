@@ -11,6 +11,13 @@ import (
 	"syscall"
 )
 
+func tryLock(f *os.File) error {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == syscall.EWOULDBLOCK || err == syscall.EINTR {
+		return err
+	}
+	return nil // also where a disk knows no locks: better than nothing written down
+}
+
 func quiet(*exec.Cmd) {}
 
 // startDetached starts a program that outlives this one.

@@ -19,10 +19,10 @@ What they want: Two short, ready-to-send school fair invitations, one that makes
 teachers want to come, one telling staff their families are welcome.
 They say yes when:
 - teachers.md makes teachers want to come, not merely informs them
-  — "The teachers should want to come" [not there yet]
+  — "The teachers should want to come"
 - staff.md says clearly that staff can bring their families
-  — "the staff should know they can bring their families" [not there yet]
-- Each invitation stays under 60 words — "Under 60 words each." [not there yet]
+  — "the staff should know they can bring their families"
+- Each invitation stays under 60 words — "Under 60 words each."
 - …
 ```
 
@@ -50,15 +50,16 @@ We looked for other causes in our own session logs. A thinking budget twenty tim
 
 | When | What happens |
 |---|---|
-| Something arrives | It is thought through in the background, which mostly takes 10 to 20 seconds. The session can read and look around meanwhile; its first change waits. |
-| An action goes against a limit you set, such as "no translation before I have accepted the text" | It is refused, with your own words |
-| The session works down a long list alone | It has to look at the list once as a whole and send out what does not have to wait. Starting helpers takes no click from you. |
+| Something arrives | It is thought through in the background, which mostly takes 10 to 20 seconds. Meanwhile only the built-in tools for looking go on; all else waits, commands too, 50 seconds at most, 25 on Codex. |
+| It has been at it for ten minutes | The outsider asks one thing: is what the session does now still the job you gave it? If it has become another one, goes round in circles or does what you ruled out, the next action is held once, and the session reads what the job was and what it is doing instead. |
+| Its memory was cut down | What you want and the limits you set are put in front of it again |
 | A helper starts | It gets your words as you typed them, not as somebody passed them on, and what you say while it is at work |
 | A helper has been silent for ten minutes | The session that waits for it is woken (Claude Code) |
-| It has been at it for ten minutes | The outsider looks again: is this still worth it, what could you have right now? |
 | It wants to ask you something | Only what nobody else can know gets through to you |
 | It stops | You have the answer at once (on Codex after up to 45 seconds). Behind it the result is held against what you asked for, and the session goes on by itself if something is missing. |
 | You press stop | It stays stopped |
+
+Sending, deleting and paying stay with the permission check of Claude Code or Codex.
 
 ## One tree for all your sessions
 
@@ -70,7 +71,7 @@ The flyer — tried: first run on glossy paper → the ink came off on people's 
 
 Asked for "the order to the print shop: 800 pieces, say which paper", a new session ordered uncoated paper and gave the reason.
 
-Say `agent-hub open` to any session and it opens in your browser; `agent-hub desktop` puts an icon on your desktop. (The commands are for a session to run. Your own terminal [does not know them](docs/install.md#the-commands).) You can change anything there and leave notes, and what you write there counts like something you said.
+Say `agent-hub open` to any session and it opens in your browser; `agent-hub desktop` puts an icon on your desktop. (Your own terminal [does not know these commands](docs/install.md#the-commands).) You can change anything there and leave notes, and what you write there counts like something you said.
 
 ## Install
 
@@ -81,32 +82,31 @@ claude plugin marketplace add wpydcr/agent-hub
 claude plugin install agent-hub@agent-hub
 ```
 
-**Codex**
+New sessions have it. In those already open, type `/reload-plugins`.
+
+**Codex** on Windows, in PowerShell
 
 ```
 codex plugin marketplace add wpydcr/agent-hub --sparse .agents --sparse .codex-plugin --sparse bin --sparse hooks
 codex plugin add agent-hub@agent-hub
-```
-
-Then run this once, in PowerShell on Windows:
-
-```
 & "$HOME\.codex\plugins\cache\agent-hub\agent-hub\0.1.0\bin\agent-hub.exe" codex
 ```
 
-or on macOS and Linux:
+**Codex** on macOS and Linux
 
 ```
+codex plugin marketplace add wpydcr/agent-hub --sparse .agents --sparse .codex-plugin --sparse bin --sparse hooks
+codex plugin add agent-hub@agent-hub
 ~/.codex/plugins/cache/agent-hub/agent-hub/0.1.0/bin/agent-hub codex
 ```
 
-It writes seven hooks to `~/.codex/hooks.json` and **marks them as trusted for you**. Quit the desktop app fully and open it again. In the app, open your threads as **Codex**. Those opened as **ChatGPT** run with OpenAI and not on your computer, and no plugin's hooks run there.
+The third command switches it on in Codex: it writes seven hooks to `~/.codex/hooks.json` and **marks them as trusted for you**. Sessions you open from then on have it, those already open do not. In the app, open them as **Codex**: what you open as **ChatGPT** or **Work** is run from OpenAI's servers, and no plugin's hooks run there.
 
-One program, nothing else to install, for Windows (x64), macOS (Apple Silicon) and Linux (x64). [Details, updating, removing](docs/install.md) · [Other systems](docs/build.md)
+One program, nothing else to install, for Windows (x64), macOS (Apple Silicon) and Linux (x64). [Details, slow networks, updating, removing](docs/install.md) · [Other systems](docs/build.md)
 
 **Before you install**, three things it does without asking:
 
-- It calls Claude or Codex in the background with your own account, 3 to 13 cents a time with a large model. Going by the records of two weeks of our own work, that is 2 to 6% on top, nearly all of it long sessions. The smaller the job, the larger the share: 10 to 35% when it is a matter of a few messages.
+- It calls Claude or Codex in the background with your own account, with a large model 10 to 20 cents for a whole look and 2 to 3 for the small question about a report. Going by the records of two weeks of our own work, that is 2 to 6% on top, nearly all of it long sessions. The smaller the job, the larger the share: 10 to 35% when it is a matter of a few messages.
 - It lets sessions start helpers. What a helper then does still goes by your permission settings.
 - It sets, once in each tool, that sessions compact themselves at about 400,000 tokens. In Codex that takes a larger window than some models have by default, and there a request above 272,000 tokens uses up more of your plan. [Change it](docs/install.md#what-it-does-on-your-computer) as you like.
 
@@ -116,19 +116,20 @@ Say `agent-hub off` to a session and everything stops.
 
 ## Evidence and limits
 
-We tried it on moments from real sessions that it had not been built on. What should have happened was settled beforehand by somebody else.
+We tried it on moments from real sessions that it had not been built on. The right answer was what the user really wrote next.
 
-- **When a session stops, it works.** Of 6 sessions that had stopped too early, it sent 4 back for the right thing. It left all 4 alone that were really done.
+- **When a session stops too early, it catches one in three.** At 72 stops it sent back 9 of the 25 that should have gone back, and 6 of the 47 that were fine. Helpers with the same model stood in for the outsider there. In the few cases where we asked the outsider itself, it sent back more, rightly and wrongly.
+- **When a session loses its way, one look misses it more often than not.** Ten looks were at moments when the user then broke in because the session was off its way: three saw it. Of seven looks where all was well, one raised a false alarm. A session that drifts for hours gets such a look every ten minutes.
 - **When something arrives, it is good at what you want and bad at how to get there.** When we let it tell sessions what to do next, it set right only 1½ of the 6 that were going wrong (one of them halfway), and it led 2 of the 3 that were doing fine off their way. So it no longer does. It says what you want and what is missing; the way is the session's own. Whether that half makes your days better, we do not know yet. `agent-hub open` shows how many of your messages had to correct a session. If that number does not go down, throw agent-hub out.
 - It is a model too. It can misunderstand you, and then it leads the session astray. That is why you see its line.
 - What another program types into the input box counts as typed by you.
 - It goes by the record and does not look things up. A wrong figure in an answer gets past it, unless something in the record shows the right one.
-- It cannot wake a Codex session that has stopped. If a long line of work has to go on while you are away, have the session set a timer: each time it rings, the check at the stop begins afresh.
+- It cannot wake a Codex session that has stopped. If a long line of work has to go on while you are away, have the session set a timer: each time it rings, the checks at the stop begin afresh.
 - When your quota is used up, the session goes on without it. A line tells you so at its next change.
 
 ## When to skip it
 
-For a single question it is no use: the answer does not wait for it, and the call in the background is paid for all the same. When your quota is short, switch it off.
+For a single question it is no use: the answer does not wait for it, unless it takes a command, and the call in the background is paid for all the same. When your quota is short, switch it off.
 
 It does not teach an agent how to program. [Superpowers](https://github.com/obra/superpowers) and [Ponytail](https://github.com/DietrichGebert/ponytail) do, and go well with it.
 

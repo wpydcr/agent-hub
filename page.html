@@ -12,7 +12,7 @@ button,input,textarea,select { font:inherit; color:inherit } button { cursor:poi
 header { display:flex; gap:16px; align-items:center; padding:10px 20px; border-bottom:1px solid var(--edge); background:var(--card) }
 header select { max-width:360px; padding:4px 8px; border:1px solid var(--line); border-radius:6px; background:var(--card) } header .sp { flex:1 } header button { color:var(--dim); padding:4px 10px; border-radius:6px } header button.on { background:var(--hit); color:var(--ink) }
 h1 { font-size:22px; margin:18px 20px 2px } .why { margin:0 20px 14px; color:var(--dim); max-width:900px }
-.now { display:flex; flex-wrap:wrap; gap:10px; margin:0 20px 16px } .now>* { background:var(--card); border:1px solid var(--edge); border-left:4px solid var(--c,var(--line)); border-radius:8px; padding:8px 12px; max-width:430px } .now b { display:block; font-weight:600 } .now small { color:var(--dim); display:block }
+.now { display:flex; flex-wrap:wrap; gap:10px; margin:0 20px 16px } .now>* { background:var(--card); border:1px solid var(--edge); border-left:4px solid var(--c,var(--line)); border-radius:8px; padding:8px 12px; max-width:430px } .now b { display:block; font-weight:600 } .now small { color:var(--dim); display:block } .now small,.why,.say { white-space:pre-line; overflow-wrap:anywhere }
 .tabs { display:flex; flex-wrap:wrap; gap:4px; padding:0 20px; border-bottom:1px solid var(--line) } .tabs button { padding:7px 14px; border:1px solid transparent; border-bottom:0; border-radius:8px 8px 0 0; color:var(--dim) } .tabs button.on { background:var(--card); border-color:var(--line); color:var(--ink); font-weight:600; margin-bottom:-1px } .tabs i { display:block; height:3px; border-radius:2px; margin-top:4px; background:var(--edge); overflow:hidden } .tabs i u { display:block; height:100%; background:var(--works) }
 .stage { display:flex; align-items:flex-start } .tree { flex:1; min-width:0; overflow:auto; padding:22px 20px 80px }
 .branch { display:flex; align-items:flex-start; position:relative; padding:5px 0 } .kids { position:relative; margin:-5px 0 0 32px }
@@ -33,24 +33,28 @@ aside { width:400px; flex:none; position:sticky; top:0; max-height:100vh; overfl
 const key = location.hash.slice(1), WORD = { todo:'not begun', doing:'being worked on', works:'works', broken:'does not work', dropped:'given up' }
 let D = null, seen = '', root = '', tab = '', open = '', files = false, file = null, folded = {}, dirty = false
 const $ = (t, a = {}, ...k) => { const e = document.createElement(t); for (const [n, v] of Object.entries(a)) n.startsWith('on') ? e[n] = v : n === 'style' ? e.style.cssText = v : v === true ? e.setAttribute(n, '') : v !== false && v != null && e.setAttribute(n, v); e.append(...k.flat().filter(x => x != null && x !== false && x !== '')); return e }
-const color = s => `--c:var(--${s})`, say = m => { bar.textContent = m; clearTimeout(say.t); if (m) say.t = setTimeout(() => bar.textContent = '', 6000) }
+const state = n => n.Off ? 'dropped' : n.State, word = s => WORD[s] || s
+const color = s => `--c:var(--${WORD[s] ? s : s ? 'dim' : 'line'})`, say = m => { bar.textContent = m; clearTimeout(say.t); if (m) say.t = setTimeout(() => bar.textContent = '', 6000) }
 async function call(path, body) {
   const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { 'X-Key': key }, body: body && JSON.stringify(body) })
   if (!r.ok) throw Error((await r.text()).trim())
   return r.json()
 }
 async function pull(force) {
-  try {
-    const t = await call('/look?root=' + encodeURIComponent(root)), s = JSON.stringify(t)
-    if (bar.dataset.gone) { bar.textContent = ''; delete bar.dataset.gone }
-    if (s !== seen || force) { seen = s; D = t; root = D.Root; if (!dirty || force) draw() }
-  } catch (e) { if (e instanceof TypeError) { bar.dataset.gone = 1; bar.textContent = 'agent-hub has gone to sleep. Open it again from the desktop.' } else say(e.message) }
+  let t
+  try { t = await call('/look?root=' + encodeURIComponent(root)) }
+  catch (e) { if (e instanceof TypeError) { bar.dataset.gone = 1; bar.textContent = 'agent-hub has gone to sleep. Open it again from the desktop.' } else say(e.message); return }
+  if (bar.dataset.gone) { bar.textContent = ''; delete bar.dataset.gone }
+  const s = JSON.stringify(t)
+  if (s !== seen || force) { seen = s; D = t; root = D.Root; if (!dirty || force) draw() }
 }
 const kids = id => D.Nodes.filter(n => n.Under === id || (id === '' && !D.Nodes.some(m => m.ID === n.Under)))
 const all = n => [n, ...kids(n.ID).flatMap(all)]
 const who = id => D.Sessions.filter(s => s.Works && (s.Nodes || []).includes(id))
 function top() { const r = kids(''); return r.length === 1 && kids(r[0].ID).length ? [r[0], kids(r[0].ID)] : [null, r] }
 
+// What cannot be shown must not take the rest of the page with it.
+function part(f) { try { app.append(...[f()].flat().filter(Boolean)) } catch (e) { app.append($('p', { class: 'why' }, 'This part of the page could not be shown: ' + e.message)) } }
 function draw() {
   const y = scrollY, box = document.querySelector('.tree'), x = box ? box.scrollLeft : 0
   if (!D.Root) return app.replaceChildren($('p', { class: 'say' }, 'Nothing here yet. Work with Claude Code or Codex as you always do: once a session has brought something about, its project shows up here by itself.'), $('p', { class: 'say' }, heard()))
@@ -60,29 +64,41 @@ function draw() {
     $('select', { title: D.Root, onchange: e => { root = e.target.value; tab = open = ''; file = null; pull(true) } }, D.Projects.map(r => $('option', { value: r, selected: r === D.Root }, name(r)))),
     $('span', { class: 'sp' }), $('button', { class: files ? '' : 'on', onclick: () => { files = false; draw() } }, 'Progress'), $('button', { class: files ? 'on' : '', onclick: () => { files = true; draw() } }, 'Rules and memory')))
   if (files) return drawFiles()
-  app.append($('h1', {}, head ? $('button', { title: 'What this project is for: read and change', onclick: () => pick(head.ID) }, head.Name) : name(D.Root)))
-  if (head) app.append($('p', { class: 'why' }, [head.Now, head.Why].filter(Boolean).join(' — ')))
-  const stuck = D.Nodes.filter(n => n.State === 'broken'), at = D.Sessions.filter(s => s.Works)
-  if (stuck.length || at.length) app.append($('div', { class: 'now' },
-    at.map(s => $('button', { style: color('doing'), onclick: () => s.Nodes && s.Nodes.length && pick(s.Nodes[0]) }, $('b', { class: 'live' }, s.On || 'at work'), $('small', {}, s.Missing && 'still missing: ' + s.Missing.join('; ')), $('small', {}, s.Name + ', ' + s.Ago))),
-    stuck.map(n => $('button', { style: color('broken'), onclick: () => pick(n.ID) }, $('b', {}, n.Name), $('small', {}, n.Now)))))
-  app.append($('div', { class: 'tabs' }, tabs.map(n => { const a = all(n).filter(m => !kids(m.ID).length && m.State !== 'dropped'), ok = a.filter(m => m.State === 'works').length
+  part(() => [$('h1', {}, head ? $('button', { title: 'What this project is for: read and change', onclick: () => pick(head.ID) }, head.Name) : name(D.Root)), head && $('p', { class: 'why' }, [head.Now, head.Why].filter(Boolean).join(' — '))])
+  part(() => {
+    const left = D.Sessions.filter(s => !s.Works), some = folded.left === false ? left : left.slice(0, 3) // arbitrary
+    const now = [...deaf(), ...[...D.Sessions.filter(s => s.Works), ...some].map(session),
+      some.length < left.length && $('button', { onclick: () => { folded.left = false; draw() } }, `${left.length - some.length} more stopped before all was there`),
+      ...D.Nodes.filter(n => state(n) === 'broken').map(n => $('button', { style: color('broken'), onclick: () => pick(n.ID) }, $('b', {}, n.Name), $('small', {}, n.Now)))]
+    return now.some(Boolean) && $('div', { class: 'now' }, now)
+  })
+  part(() => $('div', { class: 'tabs' }, tabs.map(n => { const a = all(n).filter(m => !kids(m.ID).length && state(m) !== 'dropped'), ok = a.filter(m => m.State === 'works').length
     return $('button', { class: n.ID === tab ? 'on' : '', title: ok + ' of ' + a.length + ' work', onclick: () => { tab = n.ID; draw() } }, n.Name, $('i', {}, $('u', { style: `width:${a.length ? 100 * ok / a.length : 0}%` }))) })))
   const at0 = tabs.find(n => n.ID === tab)
-  app.append($('div', { class: 'stage' }, $('div', { class: 'tree' }, at0 && branch(at0, 0)), open && D.Nodes.some(n => n.ID === open) && panel(D.Nodes.find(n => n.ID === open))))
-  const last = D.Tally.slice(-50), before = D.Tally.slice(0, -50), ones = s => [...s].filter(c => c === '1').length
-  if (last.length >= 20) app.append($('p', { class: 'why' }, `Of your last ${last.length} messages, ${ones(last)} had to correct a session` + (before.length >= 20 ? `; of the ${before.length} before, ${ones(before)}.` : '.')))
-  app.append($('p', { class: 'why' }, heard()))
-  document.querySelector('.tree').scrollLeft = x; scrollTo(0, y)
+  part(() => $('div', { class: 'stage' }, $('div', { class: 'tree' }, at0 && branch(at0, 0)), open && D.Nodes.some(n => n.ID === open) && panel(D.Nodes.find(n => n.ID === open))))
+  part(() => {
+    const last = D.Tally.slice(-50), before = D.Tally.slice(0, -50), ones = s => [...s].filter(c => c === '1').length
+    return last.length >= 20 && $('p', { class: 'why' }, `Of your last ${last.length} messages, ${ones(last)} had to correct a session` + (before.length >= 20 ? `; of the ${before.length} before, ${ones(before)}.` : '.'))
+  })
+  part(() => $('p', { class: 'why' }, heard()))
+  const tree = document.querySelector('.tree')
+  if (tree) tree.scrollLeft = x
+  scrollTo(0, y)
 }
-const heard = () => Object.entries({ claude: ['Claude Code', 'Open a new session: those that were open before the install go on without it.', ''], codex: ['Codex', 'Quit the app fully and open it again.', ' Threads opened as “ChatGPT” instead of “Codex” run with OpenAI, not on this computer, and are never heard.'] })
-  .filter(([h]) => h in D.Heard).map(([h, [name, how, but]]) => name + (D.Heard[h] ? ': last heard ' + D.Heard[h] + '.' : ' has never been heard. ' + how) + but).join(' ')
+const session = s => $('button', { style: color(s.Stuck ? 'broken' : s.Works ? 'doing' : 'todo'), onclick: () => s.Nodes && s.Nodes.length && pick(s.Nodes[0]) }, $('b', { class: s.Works ? 'live' : '' }, s.On || (s.Works ? 'at work' : 'a session')),
+  $('small', {}, s.Stuck && `Its last two turns ended with the same error: “${s.Stuck}”. A new session may get past it.`), $('small', {}, s.Missing && 'still missing: ' + s.Missing.join('; ')), $('small', {}, s.Name + (s.From ? ', launched by ' + s.From : '') + ', ' + s.Ago))
+const HOST = {
+  claude: ['Claude Code', () => 'Type /reload-plugins in the open session, or open a new one: those from before the install or an update may still be without agent-hub.', ''],
+  codex: ['Codex', () => `The last step of the install, agent-hub codex, sets up its hooks. Run this in a terminal, on Windows in PowerShell:\n${D.Run}\nThen open a new session.`, ' In the app, only what you open as “Codex” is heard: “ChatGPT” and “Work” are run from servers of OpenAI, where no hook on this computer runs.'] }
+const heard = () => Object.entries(HOST).filter(([h]) => h in D.Heard).map(([h, [name, how, but]]) => name + (D.Heard[h] ? ': last heard ' + D.Heard[h] + '.' : ' has never been heard. ' + how()) + but).join(' ')
+const deaf = () => Object.entries(D.Deaf).map(([h, ago]) => $('div', { style: color('broken') }, $('b', {}, HOST[h][0] + ' is at work, but agent-hub does not hear it'), $('small', {}, `A session there did something ${ago}, and no hook ran. ` + HOST[h][1]())))
+const sum = list => [...Object.keys(WORD), 'more'].map(s => [list.filter(n => (WORD[state(n)] ? state(n) : 'more') === s).length, word(s)]).filter(([k]) => k).map(p => p.join(' ')).join(', ')
 function branch(n, deep) {
-  const k = kids(n.ID), shut = folded[n.ID] ?? (deep >= 3 || k.length > 0 && deep > 0 && all(n).every(m => ['works', 'dropped'].includes(m.State))), w = who(n.ID), notes = (n.Log || []).filter(e => e.Kind === 'note').length
+  const k = kids(n.ID), gone = state(n) === 'dropped', shut = folded[n.ID] ?? (gone || deep >= 3 || deep > 0 && all(n).every(m => ['works', 'dropped'].includes(state(m)))), w = who(n.ID), notes = (n.Log || []).filter(e => e.Kind === 'note').length
   return $('div', { class: 'branch' },
-    $('button', { class: 'card' + (n.ID === open ? ' on' : '') + (n.State === 'dropped' ? ' off' : '') + (k.length && !shut ? ' up' : ''), style: color(n.State), onclick: () => pick(n.ID) }, $('b', {}, n.Name), $('span', {}, n.Now),
-      $('small', {}, $('span', { class: 'st' }, WORD[n.State]), w.length ? $('span', { class: 'live' }, w.length + ' at it') : '', notes ? notes + ' ✎' : '')),
-    k.length ? shut ? $('button', { class: 'fold', onclick: () => { folded[n.ID] = false; draw() } }, '+' + (all(n).length - 1)) : $('div', { class: 'kids' }, k.map(c => branch(c, deep + 1))) : '')
+    $('button', { class: 'card' + (n.ID === open ? ' on' : '') + (gone ? ' off' : '') + (k.length && !shut ? ' up' : ''), style: color(state(n)), onclick: () => pick(n.ID) }, $('b', {}, n.Name), $('span', {}, n.Now),
+      $('small', {}, $('span', { class: 'st' }, word(state(n))), w.length ? $('span', { class: 'live' }, w.length + ' at it') : '', notes ? notes + ' ✎' : '')),
+    k.length ? shut ? $('button', { class: 'fold', onclick: () => { folded[n.ID] = false; draw() } }, sum(all(n).slice(1))) : $('div', { class: 'kids' }, k.map(c => branch(c, deep + 1))) : '')
 }
 function pick(id) {
   if (dirty && !confirm('Leave without saving?')) return
@@ -91,16 +107,18 @@ function pick(id) {
   draw()
 }
 function panel(n) {
-  const f = {}, field = (k, label, el) => { f[k] = el; el.dataset.k = k; el.value = n[k]; el.oninput = () => { dirty = true; save.disabled = false }; return $('label', {}, label, el) }
-  const save = $('button', { class: 'go', disabled: true, onclick: () => send({ Do: 'change', ID: n.ID, Name: f.Name.value, State: f.State.value, Now: f.Now.value, Why: f.Why.value, Where: f.Where.value ? [f.Where.value] : [] }) }, 'Save')
-  const note = $('textarea', { class: 'put', placeholder: 'Whoever is at work on this gets it at once', oninput: () => { dirty = !!note.value; put.disabled = !note.value.trim() } }), put = $('button', { class: 'go', disabled: true, onclick: () => send({ Do: 'note', ID: n.ID, Text: note.value }) }, 'Leave note')
+  const f = {}, was = {}, changed = as => Object.fromEntries(Object.keys(f).filter(k => f[k].value !== was[k]).map(as))
+  const check = () => { save.disabled = !Object.keys(changed(k => [k])).length; put.disabled = !note.value.trim(); dirty = !save.disabled || !!note.value }
+  const field = (k, label, el) => { f[k] = el; el.dataset.k = k; el.value = n[k]; was[k] = el.value; el.oninput = check; return $('label', {}, label, el) }
+  const save = $('button', { class: 'go', disabled: true, onclick: () => send({ Do: 'change', ID: n.ID, ...changed(k => [k, f[k].value]) }, changed(k => [k.toLowerCase(), n[k]])) }, 'Save')
+  const note = $('textarea', { class: 'put', placeholder: 'Whoever is at work on this gets it at once', oninput: check }), put = $('button', { class: 'go', disabled: true, onclick: () => send({ Do: 'note', ID: n.ID, Text: note.value }) }, 'Leave note')
   return $('aside', { style: color(n.State) }, $('button', { class: 'x', title: 'Close', onclick: () => pick(n.ID) }, '×'), $('small', { style: 'color:var(--dim)' }, n.ID),
-    field('Name', 'What it is', $('input')), field('State', 'State', $('select', {}, Object.entries(WORD).map(([v, t]) => $('option', { value: v }, t)))),
+    field('Name', 'What it is', $('input')), field('State', 'State', $('select', {}, [...new Set(['', ...Object.keys(WORD), n.State])].map(s => $('option', { value: s }, word(s) || '—')))),
     field('Now', 'Where it stands', $('textarea')), field('Why', 'What it is for, and when it is good enough', $('textarea')), field('Where', 'Where to find it', $('textarea')), save,
     $('label', {}, 'Leave a note', note), put,
     $('ul', { class: 'log' }, (n.Log || []).slice().reverse().map(e => $('li', { class: e.Kind }, $('small', {}, [{ tried: 'tried', note: 'note', edit: 'changed' }[e.Kind], e.Kind && new Date(e.At).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }), e.By].filter(Boolean).join(', ')), e.Text))))
 }
-async function send(op) { try { await call('/edit', { Root: D.Root, Op: op }); dirty = false; await pull(true) } catch (e) { say(e.message) } }
+async function send(op, was) { try { await call('/edit', { Root: D.Root, Op: op, Was: was }); dirty = false; await pull(true) } catch (e) { say(e.message) } }
 function drawFiles() {
   const box = $('div'), nav = $('nav', {}, (D.Files || []).map(p => $('button', { class: file && file.Path === p ? 'on' : '', onclick: async () => { if (dirty && !confirm('Leave without saving?')) return; dirty = false; try { file = await call(`/file?root=${encodeURIComponent(D.Root)}&path=${encodeURIComponent(p)}`); draw() } catch (e) { say(e.message) } } }, p.split(/[\\/]/).pop(), $('small', {}, p))))
   if (file) {

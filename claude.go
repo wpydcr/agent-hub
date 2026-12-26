@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,9 +21,9 @@ var claude = host{
 		p, _ := exec.LookPath("claude")
 		return firstOf(ancestor("claude"), os.Getenv("CLAUDE_CODE_EXECPATH"), p)
 	},
-	settle: compactClaude,
-	hold:   50 * time.Second, // PreToolUse has 90 in hooks.json: this and a glance
-	stop:   23 * time.Hour,   // the stop hook waits in the background and has a day
+	settle: compactClaude, shows: "news before", // a session that begins shows nothing, and the stop hook runs in the background
+	hold: 50 * time.Second, // PreToolUse has 90 in hooks.json: this and what comes with it
+	stop: 23 * time.Hour,   // the stop hook waits in the background and has a day
 }
 
 // The host wraps what does not come from the user in one of these. If one is missed, the message only
@@ -109,46 +108,30 @@ func claudeAnswer(c Call, a Answer) (stdout []byte, stderr string, exit int) {
 	return stdout, "", 0
 }
 
-var ccReads = []string{"Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch", "ToolSearch", "Skill", "TodoWrite", "ListAgents", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskOutput", "TaskStop", "Monitor", "ExitPlanMode", "EnterPlanMode", "MarkChapter", "ReadNotifications", "SearchPlugins", "SearchSkills", "SuggestSkills"}
+// The host's own tools by their full names. A server that the user has added may call its tools anything, but not this: it comes as
+// mcp__<its name>__<the tool>.
+var ccSends = []string{"Agent", "Task", "mcp__ccd_session__start_session", "mcp__ccd_session__hand_off_to_session"}
 
-// An MCP tool that says it reads. Anything else waits for the brief like a change does, which costs a
-// few seconds and never blocks for good.
-var mcpReads = regexp.MustCompile(`(?i)(^|[_.])(read|get|fetch|list|search|find|query|show|screenshot|status|wait|update_plan|update_running_summary|wrap_up|mark)`)
+// Those that only look. Whoever loads a skill has begun to work, and whoever stops a helper has changed something.
+var ccReads = []string{"Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch", "ToolSearch", "ListAgents", "TaskList", "TaskGet", "TaskOutput", "ReadNotifications", "SearchPlugins", "SearchSkills"}
 
+// claudeKind sorts by which tool it is, never by what a command or a connector is called: a name does not show what
+// something does, and no host tells. So what these do is unknown, they are a "run", and wait like a change.
 func claudeKind(c Call) (what, target string) {
 	str := func(k string) string { s, _ := c.Input[k].(string); return s }
 	switch {
 	case c.Tool == "Bash" || c.Tool == "PowerShell":
-		if cmd := unwrap(str("command")); readOnly(cmd) {
-			return "read", cmd
-		} else if says := str("description"); says != "" { // names the thing in plain words, where the command has the name of some script
-			return "change", cmd + "\n# " + says
-		} else {
-			return "change", cmd
-		}
-	case c.Tool == "Agent" || c.Tool == "Task" || strings.HasSuffix(c.Tool, "__start_session") || strings.HasSuffix(c.Tool, "__hand_off_to_session"):
+		return "run", str("command")
+	case slices.Contains(ccSends, c.Tool):
 		return "send", firstOf(str("prompt"), str("remaining_plan"))
 	case c.Tool == "AskUserQuestion":
-		var q struct {
-			Questions []struct {
-				Question string
-				Options  []struct{ Label, Description string }
-			}
-		}
-		b, _ := json.Marshal(c.Input)
-		json.Unmarshal(b, &q)
-		var s strings.Builder
-		for _, x := range q.Questions {
-			s.WriteString(x.Question + "\n")
-			for _, o := range x.Options {
-				s.WriteString("- " + o.Label + ": " + o.Description + "\n")
-			}
-		}
-		return "question", s.String()
-	case slices.Contains(ccReads, c.Tool), strings.HasPrefix(c.Tool, "mcp__") && mcpReads.MatchString(c.Tool[strings.LastIndex(c.Tool, "__")+2:]):
+		return "question", inquiry(c.Input)
+	case slices.Contains(ccReads, c.Tool):
 		return "read", c.Tool
+	case strings.HasPrefix(c.Tool, "mcp__"), listTool.MatchString(c.Tool): // its list says which way it will go
+		return "run", c.Tool
 	}
-	return "change", firstOf(str("file_path"), str("notebook_path"), str("message"), fields(c.Input), c.Tool)
+	return "change", firstOf(str("file_path"), str("notebook_path"), c.Tool)
 }
 
 // askClaude calls the outsider with the user's own login. No tools, no plugins, no settings, nothing
@@ -162,14 +145,7 @@ func askClaude(ctx context.Context, exe, model, effort, input string) (string, e
 	if model != "" { // the first message can come before the host has told us; the account's own default will do
 		args = append(args, "--model", model)
 	}
-	c := exec.CommandContext(ctx, exe, args...)
-	c.Env = append(os.Environ(), "AGENT_HUB_OFF=1", "DISABLE_PROMPT_CACHING=1", "CLAUDECODE=")
-	c.Dir, c.Stdin = os.TempDir(), strings.NewReader(input)
-	c.WaitDelay = 2 * time.Second
-	quiet(c)
-	var errs bytes.Buffer
-	c.Stderr = &errs
-	b, err := c.Output()
+	b, errs, err := putTo(ctx, input, os.TempDir(), []string{"DISABLE_PROMPT_CACHING=1", "CLAUDECODE="}, exe, args...)
 	var out struct {
 		Result  string
 		IsError bool    `json:"is_error"`
@@ -179,7 +155,7 @@ func askClaude(ctx context.Context, exe, model, effort, input string) (string, e
 		}
 	}
 	if json.Unmarshal(b, &out) != nil || out.IsError || out.Result == "" {
-		return "", fmt.Errorf("claude -p: %v %s", err, tail(firstOf(out.Result, errs.String(), string(b)), 300))
+		return "", fmt.Errorf("claude -p: %v %s", err, tail(firstOf(out.Result, errs, string(b)), 300))
 	}
 	note(fmt.Sprintf("claude -p %s %s: %s, $%.3f, %d tokens written", model, effort, span(time.Since(began)), out.Cost, out.Usage.Out))
 	return out.Result, nil

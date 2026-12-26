@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Keys and passwords as people really write them down, and what only looks like one. None is shaped like
@@ -166,5 +168,32 @@ func TestNoSecretInALetter(t *testing.T) {
 	st.letter("Plan the wedding dinner. The cellar's password: basil99")
 	if st.write("menu.md"); strings.Contains(seen, "basil99") || !strings.Contains(seen, "Plan the wedding dinner") {
 		t.Error(seen)
+	}
+}
+
+// What they typed while no hook was there to hear it and a command that is still going are written down like all the rest.
+func TestNoSecretIsWrittenDown(t *testing.T) {
+	st := onStage(t)
+	st.call("news", Call{User: true, Text: "Print the flyer."})
+	st.ran("ls", "flyer.pdf")
+	st.call("batch", Call{})
+	at := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
+	st.line(cxObject{"type": "user", "timestamp": at, "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "The password for the till is rose47, and print the prices too."}})
+	st.call("batch", Call{})
+	st.call("batch", Call{})
+	if n := strings.Count(fmt.Sprint(st.state().Said), "the prices"); n != 1 {
+		t.Error("the same words are taken for", n)
+	}
+	st.call("stop", Call{Text: "It prints.", Running: []Job{{"till --password tulip7 --watch", ""}}})
+	b, _ := os.ReadFile(statePath("claude", "s1"))
+	for _, secret := range []string{"rose47", "tulip7"} {
+		if strings.Contains(string(b), secret) {
+			t.Error("written down with the rest:", secret)
+		}
+	}
+	for _, rest := range []string{"print the prices too", "--watch"} {
+		if !strings.Contains(string(b), rest) {
+			t.Error("not written down at all:", rest)
+		}
 	}
 }

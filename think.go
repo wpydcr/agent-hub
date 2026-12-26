@@ -12,22 +12,27 @@ import (
 	"time"
 )
 
-//go:embed prompts/glance.md
-var glancePrompt string
-
 //go:embed prompts/arrived.md
 var arrivedPrompt string
+
+//go:embed prompts/course.md
+var coursePrompt string
 
 // All arbitrary. An answer took 7 to 40 seconds in trials.
 const (
 	secondAfter = 30 * time.Second // nothing back by then: ask again, the first good answer counts
-	againAfter  = time.Minute      // a thought that failed is tried again; the next time after twice as long
 	answerMax   = 90 * time.Second
-	glanceMax   = 25 * time.Second
-	beatMax     = 10 * time.Second // no sign of life for longer: the thinker is gone
+	routineMax  = 25 * time.Second
+	pastMax     = 12
+	looksMax    = 20 // of each session
+	looksAge    = 72 * time.Hour
 )
 
-var errStale = errors.New("the user spoke again")
+var againAfter = time.Minute // a thought that failed is tried again; the next time after twice as long
+
+var beatMax = 10 * time.Second // arbitrary: no sign of life for longer, and the thinker is gone
+
+var errStale = errors.New("overtaken by something new")
 
 // launch starts this program again in the background. Replaced in tests.
 var launch = func(args ...string) error {
@@ -41,10 +46,11 @@ var launch = func(args ...string) error {
 // think makes sure somebody is thinking about what is new to a session: one process, started by the
 // hook that has the news, gone when nothing is left. It has never seen the session work; it reads the
 // record from the outside each time.
-func think(s State) {
+func think(s State) error {
 	if len(s.News) > 0 && time.Since(s.Beat) > beatMax {
-		launch("think", s.Host, s.ID)
+		return launch("think", s.Host, s.ID)
 	}
+	return nil
 }
 
 func thinker(h host, id string) {
@@ -93,13 +99,23 @@ func thinkOnce(ctx context.Context, h host, s State) {
 	last, began := s.News[len(s.News)-1].N, time.Now()
 	moment := atNews
 	if !s.waiting("user", "other") {
-		moment = atStop
-		if s.waiting("timer") {
+		switch {
+		case s.waiting("stop", "ask"):
+			moment = atStop
+		case s.N > 0:
 			moment = atTimer
+		default:
+			moment = atLate
 		}
 	}
+	// What is thought through now would not contain their last words, or what the session has just handed over.
+	overtaken := func(news []News) bool {
+		return slices.ContainsFunc(news, func(n News) bool {
+			return n.N > last && (n.Kind == "user" || (moment == atTimer || moment == atLate) && (n.Kind == "stop" || n.Kind == "ask"))
+		})
+	}
 	evs, parent, err := s.read(h) // which also settles whose the new words are
-	if s.N > 0 && s.Brief.Size != "answer" && !s.waiting("user", "timer", "stop", "ask") && routine(ctx, h, s) {
+	if s.N > 0 && !s.waiting("user", "timer", "stop", "ask") && routine(ctx, h, s) {
 		change(h.name, s.ID, func(s *State) {
 			s.News = slices.DeleteFunc(s.News, func(n News) bool { return n.N <= last })
 		})
@@ -107,77 +123,122 @@ func thinkOnce(ctx context.Context, h host, s State) {
 		return
 	}
 	evs = withNews(evs, s.News)
-	_, up := h.origin(s.Record, evs)
+	earlier, up := h.origin(s.Record, evs)
+	if s.N == 0 && s.Looked.IsZero() {
+		first, _ := change(h.name, s.ID, func(s *State) { s.inherit(earlier, up) })
+		s.Brief = first.Brief
+	}
+	s.Up, s.Root = firstOf(up, s.Up), workedOn(evs, s.Root)
 	below, _ := s.below()
-	m := Material{Events: evs, Below: below, Parent: parent, Kept: keptWords(), Dir: firstOf(s.Dir, s.Root), Open: s.Open, Silent: h.silent, Woken: s.Woken, Stands: s.Brief.standing()}
-	t := readTree(s.Root)
+	m := Material{Events: evs, Below: below, Above: s.above(), Parent: parent, Kept: keptWords(), Dir: firstOf(s.Dir, s.Root), Open: s.Open, Silent: h.silent, Woken: s.Woken,
+		Stands: s.Brief.standing(), Past: s.Past, Near: s.around(evs), Asks: s.waiting("ask"), Looked: s.Saw}
+	t, all := readTree(s.Root), others(s)
 	if m.Wrote = t.wrote(); len(t) > 0 {
-		m.Tree = t.overview(append(others(s), s), overviewMax)
-		for _, id := range s.Nodes[max(0, len(s.Nodes)-3):] {
-			m.Tree += "\n" + t.card(id, nil, cardMax)
+		m.Tree = t.overview(append(slices.Clone(all), s), overviewMax)
+		for _, id := range s.Nodes[max(0, len(s.Nodes)-3):] { // arbitrary
+			m.Tree += "\n" + t.card(id, all, cardMax)
 		}
 	}
+	root := s.Root
 	if s.N > 0 && !s.waiting("user") {
 		b := s.Brief // the rest of it stands in the list
 		b.Bar, b.Owed, b.Holds = nil, nil, nil
 		m.Brief = b.String()
+	}
+	if moment == atTimer { // by their words: the list that was made of them only ever gets longer, and whoever goes down it finds enough to do
+		m.Brief, m.Stands = "", nil
+		for _, l := range s.Brief.Holds {
+			m.Stands = append(m.Stands, l.String())
+		}
 	}
 	var b Brief
 	if len(evs) == 0 && err == nil {
 		err = errors.New("there is nothing in the session's record")
 	}
 	if err == nil {
-		err = ask(ctx, h, s, "medium", thinkPrompt+m.text(moment), func(reply string) (err error) {
-			b, err = parseBrief(reply, slices.Concat(evs, parent, m.Wrote))
+		prompt, understand := thinkPrompt, parseBrief
+		if moment == atTimer {
+			prompt, understand = coursePrompt, s.Brief.steered
+		}
+		read := func(reply string) (err error) {
+			b, err = understand(reply, slices.Concat(evs, parent, m.Wrote))
 			return err
-		}, func() bool {
-			return slices.ContainsFunc(readState(statePath(s.Host, s.ID)).News, func(n News) bool { return n.N > last && n.Kind == "user" })
-		})
+		}
+		err = ask(ctx, h, s, "medium", prompt+m.text(moment), read, func() bool { return overtaken(readState(statePath(s.Host, s.ID)).News) })
 	}
-	b = b.at(moment).carry(s.Brief)
 	if errors.Is(err, errStale) {
-		return // what is thought through now would not contain their last words: start over with them
+		return // start over with everything
 	}
-	became, stale := "nothing to change", false
-	over := bool(b.Leave) && s.waiting("stop") // a question that is fine to ask leaves the work where it was
+	b = b.at(moment)
+	came := b.came(s.Brief)
+	b = b.carry(s.Brief)
+	became, stale, spoke, next := "nothing to change", false, s.waiting("user"), ""
+	if b.Next != "" {
+		next = " | they would say: " + b.Next
+	}
+	if b.Off != nil {
+		became = b.Off.Course + ": " + b.Off.At
+	}
+	given := task(evs)
+	ordered := spoke || given != nil && slices.ContainsFunc(evs, func(e Event) bool { return e.Kind == "peer" && e.From == given.From && e.At.After(s.Looked) })
+	over := bool(b.Leave) && s.waiting("stop") && !s.Waits // a question that is fine to ask leaves the work where it was, and helpers may still bring something
 	defer func() {
-		note(fmt.Sprintf("%s %s: %s after %s, %s", s.name(), moment, plural(len(s.News), "thing"), span(time.Since(began)), became))
+		note(fmt.Sprintf("%s %s: %s after %s, %s%s", s.name(), moment, plural(len(s.News), "thing"), span(time.Since(began)), became, next))
 	}()
 	change(h.name, s.ID, func(s *State) {
-		if stale = slices.ContainsFunc(s.News, func(n News) bool { return n.N > last && n.Kind == "user" }); stale {
+		if stale = overtaken(s.News); stale {
 			became = errStale.Error()
 			return
 		}
-		s.News = slices.DeleteFunc(s.News, func(n News) bool { return n.N <= last })
-		s.Looked, s.Why, s.Up = time.Now(), "", firstOf(up, s.Up)
-		switch {
-		case err != nil:
-			if s.Fails++; s.Fails == 1 { // they are told once, not every minute
-				s.Why = err.Error()
-			}
+		s.Why, s.Up, s.Root = "", firstOf(up, s.Up), root
+		s.recall(evs)
+		s.Left = append(s.Left, s.since(t)...)
+		if err != nil {
+			s.gaveUp(err.Error())
 			became = "failed: " + err.Error()
+		}
+		s.News = slices.DeleteFunc(s.News, func(n News) bool { return n.N <= last })
+		if s.Looked = time.Now(); moment != atNews && err == nil {
+			s.Saw, s.Busy = s.Looked, 0
+		}
+		if err != nil {
 			return
+		}
+		if moment == atNews && ordered { // whoever gives it work has spoken: they, or the session that launched it
+			s.Woken = 0
+		}
+		switch {
 		case !bool(b.Leave):
-			s.N++
-			s.Brief, s.Sent, s.Sending, s.Held, s.Done = b, 0, time.Time{}, false, false
+			if s.N++; moment != atStop && s.Given == s.N-1 && b.Off == nil && b.String() == s.Brief.String() && len(s.Left) == 0 {
+				s.Given = s.N // word for word what it has read already
+			}
+			s.Brief, s.Done = b, false
 			for _, id := range b.Parts {
 				if t[canon(id)] != nil {
 					s.on(canon(id)) // from now on others see it there, and notes on it get here
 				}
 			}
+			if came != "" {
+				when := map[string]string{atNews: "when something had arrived", atLate: "while it was at work", atTimer: "while it was at work", atStop: "when it had stopped"}[moment]
+				s.Past = append(s.Past, clock(began)+" "+when+", you "+came)
+				s.Past = s.Past[max(0, len(s.Past)-pastMax):]
+			}
 			became = fmt.Sprintf("brief %d: %s", s.N, b.Tell)
-		case over:
-			s.Given, s.Done = s.N, true // all is there, so what it was not told yet has no use any more
+		case over && !s.Acted.After(began): // on Codex a goal can get it going again while somebody reads
+			s.Given, s.Done, s.Woken = s.N, true, 0 // all is there, so what it was not told yet has no use any more
 		}
 		s.Fails = 0
 	})
 	if stale {
 		return
 	}
-	if err == nil && s.waiting("user") {
-		tally(bool(b.Again))
+	if err == nil {
+		said := slices.DeleteFunc(slices.Clone(s.News), func(n News) bool { return n.Kind != "user" })
+		for i := range said { // only of the last one it is known whether it corrects the session
+			tally(bool(b.Again) && i == len(said)-1)
+		}
 	}
-	if over {
+	if over || err == nil && s.Acted.After(s.Grew) && time.Since(s.Grew) > time.Hour { // arbitrary: it can go on all day, or be sent back each time
 		launch("grow", h.name, s.ID)
 	}
 }
@@ -198,17 +259,22 @@ func tally(again bool) {
 var markMax = 3 * time.Second // arbitrary
 
 // read reads the record, once more if need be until it shows who sent what looked typed. Words that
-// another session or the app sent never count as the user's.
+// another session or the app sent never count as the user's. And few hooks say which model a session runs on: the record does, with
+// the request that comes right after the message.
 func (s *State) read(h host) (evs, parent []Event, err error) {
-	size, err := int64(-1), errors.New("the session has no record")
+	size, model, err := int64(-1), s.Model, errors.New("the session has no record")
 	for end := time.Now().Add(markMax); ; time.Sleep(100 * time.Millisecond) {
 		if st, _ := os.Stat(s.Record); st != nil && st.Size() != size { // a new session may not have one yet
 			size = st.Size()
 			evs, parent, err = readWhole(h.read, h.origin, s.Record)
+			s.Model = firstOf(ccModel(s.Record), s.Model)
 		}
-		if s.senders(evs) || time.Now().After(end) {
+		if s.senders(evs) && s.Model != "" || time.Now().After(end) {
 			break
 		}
+	}
+	if s.Model != model {
+		change(s.Host, s.ID, func(now *State) { now.Model = s.Model })
 	}
 	var not []string
 	for _, n := range s.News {
@@ -250,39 +316,46 @@ func (s *State) senders(evs []Event) (all bool) {
 // routine asks one small question about reports and letters: do they change what has to be done? Most do
 // not, and the whole record costs several times as much to read. When nobody answers they do.
 func routine(ctx context.Context, h host, s State) bool {
-	var out struct{ Changes *bool }
+	var out struct{ Changes *yes }
 	in := arrivedPrompt + "# What the user wants, worked out from the record\n" + s.Brief.String() + "\n# Still open on the session's own list\n" + firstOf(s.List.open(), "(it keeps none)") + "\n\n# What has arrived\n"
 	for _, n := range s.News {
 		if n.Kind == "other" {
 			in += firstOf(n.From, "(the sender is in the text)") + ": " + short(n.Text, 2500, 1500) + "\n\n"
 		}
 	}
-	ctx, stop := context.WithTimeout(ctx, glanceMax)
+	ctx, stop := context.WithTimeout(ctx, routineMax)
 	defer stop()
 	err := ask(ctx, h, s, "low", in, func(reply string) error {
-		if err := lastObject(reply, &out); err != nil || out.Changes == nil {
+		if err := object(reply, &out); err != nil || out.Changes == nil {
 			return errors.Join(err, errors.New("no answer to the question"))
 		}
 		return nil
 	}, func() bool { return readState(statePath(s.Host, s.ID)).waiting("user") })
-	return err == nil && !*out.Changes
+	return err == nil && !bool(*out.Changes)
 }
 
 // withNews adds what a hook has seen and the record does not show yet.
 func withNews(evs []Event, news []News) []Event {
+	const near = 200 // arbitrary: so far back from the end it may stand there already
 	for _, n := range news {
 		e := Event{At: n.At, Text: n.Text}
 		switch n.Kind {
 		case "user":
 			e.Kind = "user"
-		case "ask", "stop":
+		case "ask": // when they have spoken since, the record has it and what came of it
+			if squeeze(n.Text) != "" && !slices.ContainsFunc(evs, func(x Event) bool { return x.human() && x.At.After(n.At) }) {
+				e.Kind = "ask"
+				evs = append(evs, e)
+			}
+			continue
+		case "stop":
 			if e.Kind = "say"; squeeze(n.Text) == "" {
 				continue
 			}
 		case "other":
 			e.Kind, e.From = "peer", n.From
 			if n.From == "" { // the host may write it down only after its hooks have run
-				if slices.ContainsFunc(evs[max(0, len(evs)-200):], func(x Event) bool {
+				if slices.ContainsFunc(evs[max(0, len(evs)-near):], func(x Event) bool {
 					return x.arrived() && squeeze(x.Text) != "" && strings.Contains(squeeze(n.Text), head(squeeze(x.Text), 200))
 				}) {
 					continue
@@ -292,11 +365,37 @@ func withNews(evs []Event, news []News) []Event {
 		default:
 			continue
 		}
-		if !slices.ContainsFunc(evs[max(0, len(evs)-200):], func(x Event) bool { return x.Kind == e.Kind && squeeze(x.Text) == squeeze(e.Text) }) {
+		if !slices.ContainsFunc(evs[max(0, len(evs)-near):], func(x Event) bool {
+			return (x.Kind == e.Kind || x.human() && e.human()) && squeeze(x.Text) == squeeze(e.Text)
+		}) {
 			evs = append(evs, e)
 		}
 	}
 	return evs
+}
+
+// keep puts a text of a session aside, in a folder next to live, for three days at most. Nobody could find out
+// otherwise what the outsider had read when it judged wrong.
+func keep(kind string, s State, text string) string {
+	dir, who := filepath.Join(filepath.Dir(liveDir()), kind), strings.ReplaceAll(s.name(), "/", "-")+"-"
+	os.MkdirAll(dir, 0o700)
+	path := filepath.Join(dir, who+time.Now().Format("0102-150405.000000")+".txt")
+	if os.WriteFile(path, []byte(text), 0o600) != nil {
+		return ""
+	}
+	var mine []string
+	all, _ := filepath.Glob(filepath.Join(dir, "*.txt")) // by name, so by time for each session
+	for _, f := range all {
+		if st, err := os.Stat(f); err == nil && time.Since(st.ModTime()) > looksAge {
+			os.Remove(f)
+		} else if strings.HasPrefix(filepath.Base(f), who) {
+			mine = append(mine, f)
+		}
+	}
+	for _, f := range mine[:max(0, len(mine)-looksMax)] {
+		os.Remove(f)
+	}
+	return path
 }
 
 // ask puts one question to the outsider. When the first answer is slow or useless it asks once more.
@@ -312,7 +411,7 @@ func ask(ctx context.Context, h host, s State, effort, input string, good func(s
 	start := func() {
 		if asked < 2 {
 			asked, open = asked+1, open+1
-			go func() { t, err := h.ask(ctx, s.Exe, s.Model, effort, veil(input)); got <- reply{t, err} }()
+			go func(model string) { t, err := h.ask(ctx, s.Exe, model, effort, veil(input)); got <- reply{t, err} }(s.Model)
 		}
 	}
 	start()
@@ -325,7 +424,10 @@ func ask(ctx context.Context, h host, s State, effort, input string, good func(s
 			open--
 			if r.err == nil {
 				r.err = good(r.text)
+			} else {
+				s.Model = "" // the service may not take that name: the account's own model will do
 			}
+			keep("looks", s, veil(input)+"\n\n# The answer\n"+veil(r.text)+fmt.Sprintln("\n#", r.err))
 			if r.err == nil {
 				return nil
 			}
@@ -343,31 +445,4 @@ func ask(ctx context.Context, h host, s State, effort, input string, good func(s
 			return errors.New("no answer in time")
 		}
 	}
-}
-
-// glance asks one small question about one action that looks like breaking what the user set.
-func glance(h host, s State, action string) (breaks bool, why string, err error) {
-	var out struct {
-		Breaks *bool
-		Why    string
-	}
-	set := "They want: " + s.Brief.Want + "\n"
-	for _, r := range s.Brief.Holds {
-		set += r.String() + "\n"
-	}
-	from := int64(1) // from the very beginning would mean all of it, and a long record takes seconds
-	if st, err := os.Stat(s.Record); err == nil {
-		from = max(from, st.Size()-1<<20) // arbitrary
-	}
-	evs, _, _ := h.read(s.Record, from)
-	sameEnds(evs)
-	ctx, stop := context.WithTimeout(context.Background(), glanceMax)
-	defer stop()
-	err = ask(ctx, h, s, "low", glancePrompt+"# What the user set\n"+set+"\n# What came of the latest actions\n"+strings.Join(latest(evs, 12), "\n")+"\n\n# What the session is about to do\n"+short(action, 2000, 500)+"\n", func(reply string) error {
-		if err := lastObject(reply, &out); err != nil || out.Breaks == nil {
-			return errors.Join(err, errors.New("no answer to the question"))
-		}
-		return nil
-	}, func() bool { return false })
-	return err == nil && *out.Breaks, out.Why, err
 }

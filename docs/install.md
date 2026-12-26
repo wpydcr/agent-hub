@@ -7,45 +7,55 @@ claude plugin marketplace add wpydcr/agent-hub
 claude plugin install agent-hub@agent-hub
 ```
 
-Sessions you start from then on use it.
+New sessions have it. In those already open, type `/reload-plugins`.
 
 ## Codex
+
+On Windows, in PowerShell:
 
 ```
 codex plugin marketplace add wpydcr/agent-hub --sparse .agents --sparse .codex-plugin --sparse bin --sparse hooks
 codex plugin add agent-hub@agent-hub
-```
-
-Keep the `--sparse` options. Without them Codex downloads every past release too, which can take longer than the 30 seconds it allows.
-
-Then run this once, in PowerShell on Windows:
-
-```
 & "$HOME\.codex\plugins\cache\agent-hub\agent-hub\0.1.0\bin\agent-hub.exe" codex
 ```
 
-or on macOS and Linux:
+On macOS and Linux:
 
 ```
+codex plugin marketplace add wpydcr/agent-hub --sparse .agents --sparse .codex-plugin --sparse bin --sparse hooks
+codex plugin add agent-hub@agent-hub
 ~/.codex/plugins/cache/agent-hub/agent-hub/0.1.0/bin/agent-hub codex
 ```
 
-Codex runs a hook only after it has been trusted. For the hooks inside a plugin, every update of the plugin ends that trust, and they stop without a word. That is why this command writes seven hooks into your own hooks file, `~/.codex/hooks.json`, and **marks those seven as trusted for you**. Your other hooks stay as they are. You can take the trust back in `/hooks`.
+New sessions have it, without a restart; those already open do not. In the app, **open them as “Codex”**. “ChatGPT” and “Work” run from OpenAI's servers, also when they work on your files. It cannot be installed there: the only hooks are [those that a company's administrator sets up](https://learn.chatgpt.com/docs/hooks#hooks-with-cloud-orchestration), and personal accounts have none.
 
-If you use the desktop app, quit it completely and open it again. Threads that were already open do not pick up new hooks.
+**Without the third command nothing runs.** Codex runs a hook only after it has been trusted, and for the hooks inside a plugin every update ends that trust without a word. So this command writes seven hooks into your own hooks file, `~/.codex/hooks.json`, and **marks those seven as trusted for you**. Your other hooks stay as they are. You can take the trust back in `/hooks`.
 
-**Open your threads as “Codex”.** The app also offers “ChatGPT”. Such a thread can work on the files of your computer too, but it is run by OpenAI, and no hook runs in it. Codex offers no way around that.
+## The download does not finish
 
-If either install fails or stops halfway, look at your connection first: Codex gives up after 30 seconds, and there are about 10 MB to fetch. Run it again when the line is better.
+Codex gives up after 30 seconds, and there are about 10 MB to fetch. Git has no such limit. Fetch it yourself and install it from the folder:
+
+```
+git clone --depth 1 https://github.com/wpydcr/agent-hub
+codex plugin marketplace add ./agent-hub
+codex plugin add agent-hub@agent-hub
+```
+
+Then run the third command from above. Keep the folder, updates come through it.
+
+- Codex says that the marketplace is there already? Run `codex plugin marketplace remove agent-hub`, then go on with the second line.
+- For Claude Code the last two lines are `claude plugin marketplace add ./agent-hub` and `claude plugin install agent-hub@agent-hub`.
 
 ## Is it running?
 
-When you give a session something to do, one line from agent-hub tells you how it understood you. If that line never comes, it is not running. At the bottom of the page that `agent-hub open` shows stands when it last heard from each of the two tools. Never, or not since long ago? Then:
+When you give a session something to do, one line from agent-hub tells you how it understood you. If that line never comes, it is not running. The page that `agent-hub open` shows says at the bottom when it last heard from each tool.
 
-- Sessions that were open before you installed or updated it go on without it. Open a new one.
-- In Codex, quit the app completely and open it again, and open the thread as “Codex”.
+- **Codex was never heard from:** the third command of the [installation](#codex) is missing, even though Codex says that the plugin is installed. Run it, then open a new session.
+- **The session was open before you installed or updated it:** type `/reload-plugins` in it. Codex has no such command: open a new one.
+- **A session in the Codex app:** it has to be [opened as “Codex”](#codex).
+- **An Intel Mac, or Linux on ARM:** you have to [build the program](build.md#for-another-system).
 
-`~/.agent-hub/log.txt` shows what it did, how long each call in the background took and what went wrong.
+`~/.agent-hub/log.txt` shows what it did, in which version, how long each call in the background took and what went wrong.
 
 ## What it does on your computer
 
@@ -60,19 +70,56 @@ Say them to any session, and it runs them:
 
 - `agent-hub open` shows the project in your browser, `agent-hub desktop` puts an icon for that on your desktop.
 - `agent-hub off` stops all of it on this computer, `agent-hub on` starts it again.
+- `agent-hub` alone says which version it is and lists all commands.
 
-Your own terminal does not know the name `agent-hub`. There you need the full path, such as the one in the Codex step above.
+Your own terminal does not know the name `agent-hub`. There you need the full path, such as the one in the third command for Codex.
 
 ## Update
 
-- Claude Code: `claude plugin update agent-hub@agent-hub`, or switch on automatic updates for the marketplace in `/plugin`.
-- Codex: `codex plugin marketplace upgrade agent-hub`. If the update brings different hooks, your next session runs the command from the install step again and asks you to restart Codex.
+Claude Code:
 
-Versions before 25 December 2026 kept their record in `.agent/`. This one leaves that folder alone. It reads the goal and the notes in it once, when it makes the project's first tree.
+```
+claude plugin marketplace update agent-hub
+claude plugin update agent-hub@agent-hub
+```
+
+New sessions have it. In those already open, type `/reload-plugins`. Or switch on automatic updates for the marketplace in `/plugin`.
+
+Codex:
+
+```
+codex plugin marketplace upgrade agent-hub
+codex plugin add agent-hub@agent-hub
+```
+
+Run both, even if the first one finds nothing new: the second one completes an update that has stopped halfway. If the update brings different hooks, a line from agent-hub asks you to run the third command of the installation again and open a new session.
+
+Installed from a folder? Run `git pull` in there instead of the first line.
+
+Versions before 25 December 2026 kept their record in `.agent/`. This one reads the goal and the notes in it once, for the project's first tree, and leaves that folder alone. If you copied rules from them into your own `CLAUDE.md` or `AGENTS.md`, delete those rules, or sessions work by both.
 
 ## Remove
 
-- Claude Code: `claude plugin uninstall agent-hub@agent-hub`
-- Codex: `codex plugin remove agent-hub@agent-hub`, then delete the entries named `agent-hub: …` from `~/.codex/hooks.json`.
+Claude Code:
+
+```
+claude plugin uninstall agent-hub@agent-hub
+```
+
+Codex on Windows, in PowerShell:
+
+```
+& "$HOME\.codex\plugins\cache\agent-hub\agent-hub\0.1.0\bin\agent-hub.exe" codex off
+codex plugin remove agent-hub@agent-hub
+```
+
+Codex on macOS and Linux:
+
+```
+~/.codex/plugins/cache/agent-hub/agent-hub/0.1.0/bin/agent-hub codex off
+codex plugin remove agent-hub@agent-hub
+```
+
+The first line takes the seven hooks and their trust out again and leaves yours alone. Without it Codex reports a failed hook at every step. Is the plugin gone already? Install it once more, then run both. After that, open new sessions.
 
 `~/.agent-hub` and the `.agent-hub/` folders in your projects stay until you delete them.

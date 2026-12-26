@@ -16,6 +16,18 @@ const (
 	breakaway = 0x01000000 // out of the job object, so that the host ending a hook does not end the loop
 )
 
+var lockFileEx = syscall.NewLazyDLL("kernel32.dll").NewProc("LockFileEx")
+
+// tryLock takes a byte far behind the end of the file, so that it keeps nobody from reading what is in it.
+func tryLock(f *os.File) error {
+	const atOnce, alone = 1, 2 // LOCKFILE_FAIL_IMMEDIATELY, LOCKFILE_EXCLUSIVE_LOCK
+	ok, _, err := lockFileEx.Call(f.Fd(), atOnce|alone, 0, 1, 0, uintptr(unsafe.Pointer(&syscall.Overlapped{OffsetHigh: 1 << 30})))
+	if ok == 0 && err == syscall.Errno(33) { // ERROR_LOCK_VIOLATION
+		return err
+	}
+	return nil // also where a disk knows no locks: better than nothing written down
+}
+
 func quiet(c *exec.Cmd) {
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: noWindow}
 }

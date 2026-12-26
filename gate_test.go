@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +30,93 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// Twenty helpers at work: what each hook writes down stays, nobody finds half of it, and nobody waits long.
+func TestManyAtOnce(t *testing.T) {
+	st := onStage(t)
+	change("claude", "s1", func(s *State) { s.Brief.Want = strings.Repeat("The clinic. ", 2000) })
+	os.WriteFile(statePath("claude", "s1")+".lock", nil, 0o600) // an older version died here
+	var wg sync.WaitGroup
+	began := time.Now()
+	for range 25 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				if _, err := change("claude", "s1", func(s *State) { s.Seq++; s.Brief.Want = strings.TrimPrefix(s.Brief.Want, "The clinic. ") }); err != nil {
+					t.Error(err)
+				}
+				if s := st.state(); s.ID != "s1" || len(s.Brief.Want) != 12*(2000-s.Seq) {
+					t.Error("read when it was half written:", s.ID, s.Seq, len(s.Brief.Want))
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if s := st.state(); s.Seq != 500 || len(s.Brief.Want) != 12*1500 {
+		t.Errorf("%d of 500 are written down, %d", s.Seq, len(s.Brief.Want))
+	}
+	if took := time.Since(began); took > 20*time.Second {
+		t.Error("that took", took)
+	}
+
+	p := statePath("claude", "s1")
+	whole, _ := os.ReadFile(p)
+	half := bytes.Replace(whole, []byte("The clinic"), []byte("The garden"), 1) // in part from the time before
+	os.WriteFile(p, half, 0o600)
+	time.AfterFunc(100*time.Millisecond, func() { os.WriteFile(p, whole, 0o600) })
+	if s := st.state(); !strings.HasPrefix(s.Brief.Want, "The clinic") {
+		t.Error("nobody waits until it is whole:", head(s.Brief.Want, 40))
+	}
+	time.Sleep(200 * time.Millisecond)
+	os.WriteFile(p, half, 0o600)
+	if s := st.state(); s.ID != "" {
+		t.Error("nobody will ever finish it, and it counts:", head(s.Brief.Want, 40))
+	}
+	began = time.Now()
+	os.WriteFile(p, nil, 0o600)
+	if s := st.state(); s.ID != "" || time.Since(began) > 500*time.Millisecond {
+		t.Error("one that nobody wrote anything in is no session, and nothing to wait for:", s.ID, time.Since(began))
+	}
+
+	var older struct { // reads all of the file as JSON, and what it does not make sense of counts as none and gets written over
+		ID    string
+		Brief struct{ Want string }
+	}
+	if err := json.Unmarshal(whole, &older); err != nil || older.ID != "s1" || !strings.HasPrefix(older.Brief.Want, "The clinic") {
+		t.Error("an older version, still at work after an update, takes it for empty:", err)
+	}
+	b, _ := json.Marshal(older)
+	os.WriteFile(p, b, 0o600)
+	if s := st.state(); s.ID != "s1" || !strings.HasPrefix(s.Brief.Want, "The clinic") {
+		t.Error("what an older version wrote does not count")
+	}
+}
+
+// A session that was open while a new version took the place of an old one goes on with the hooks of the old one. Nothing looks
+// after it, and that has to be seen: it once went on like that for a day.
+func TestHooksOfAnOlderVersion(t *testing.T) {
+	t.Setenv("AGENT_HUB_HOME", t.TempDir())
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "")
+	for _, c := range []struct {
+		name, event string
+		off, told   bool
+	}{
+		{"prompt-submit", "UserPromptSubmit", false, true},
+		{"prompt-submit", "UserPromptSubmit", true, false},
+		{"tool-batch", "PostToolBatch", false, false},
+		{"stop", "Stop", false, false},
+	} {
+		t.Setenv("AGENT_HUB_OFF", map[bool]string{true: "1"}[c.off])
+		out, errs, code := called(c.name, fmt.Appendf(nil, `{"session_id":"s1","hook_event_name":%q,"prompt":"Order the flour"}`, c.event))
+		if strings.Contains(string(out), "/reload-plugins") != c.told || !c.told && len(out) > 0 || errs != "" || code != 0 {
+			t.Errorf("%+v: %s %s %d", c, out, errs, code)
+		}
+	}
+	if s := readState(statePath("claude", "s1")); s.ID != "" {
+		t.Error("it is not looked after, and counts as a session that is:", s.ID)
+	}
+}
+
 // A session on a made-up host. The outsider's answers come from reply; what it was asked is kept.
 type stage struct {
 	t     *testing.T
@@ -48,7 +137,7 @@ func onStage(t *testing.T) *stage {
 	os.MkdirAll(filepath.Join(st.root, ".git"), 0o755)
 	st.path = filepath.Join(st.root, "record.jsonl")
 	st.h = host{name: "claude", read: readClaude, origin: func(string, []Event) ([]string, string) { return nil, "" }, exe: func() string { return "x" }, hold: 3 * time.Second, stop: 3 * time.Second,
-		kind: claudeKind, ask: func(ctx context.Context, _, _, _, input string) (string, error) {
+		kind: claudeKind, shows: claude.shows, ask: func(ctx context.Context, _, _, _, input string) (string, error) {
 			st.calls.Add(1)
 			st.asked.Store(input)
 			select {
@@ -56,7 +145,9 @@ func onStage(t *testing.T) *stage {
 			case <-ctx.Done():
 				return "", ctx.Err()
 			}
-			if r := st.reply.Load().(string); r != "" {
+			if r := st.reply.Load().(string); r != "" && strings.HasPrefix(input, coursePrompt[:60]) {
+				return onItsWay, nil
+			} else if r != "" {
 				return r, nil
 			}
 			return "", errors.New("out of quota")
@@ -104,10 +195,30 @@ func (st *stage) write(file string) Answer {
 	return st.call("before", Call{Tool: "Write", Input: map[string]any{"file_path": filepath.Join(st.root, file)}})
 }
 
+// later lets time pass: all that is written down about the session is that much older.
+func (st *stage) later(d time.Duration) {
+	change("claude", "s1", func(s *State) {
+		for _, at := range []*time.Time{&s.Active, &s.Began, &s.Acted, &s.Ended, &s.Looked, &s.Saw, &s.At, &s.Woke, &s.Grew} {
+			if !at.IsZero() {
+				*at = at.Add(-d)
+			}
+		}
+		for i := range s.Said {
+			s.Said[i].At = s.Said[i].At.Add(-d)
+		}
+	})
+}
+
 const (
 	moveBrief = `{"want":"The clinic open in the new building by March","bar":[{"must":"Open by March","quote":"open by March","there":"no"}],"size":"work","tell_them":"You want the clinic open by March.",
-"holds":[{"rule":"No floor plan before the lease","quote":"lease first","until":"the lease is signed","looks_like":["plan.svg"]}],
+"holds":[{"rule":"No floor plan before the lease","quote":"lease first","until":"the lease is signed"}],
 "do":[{"result":"Whether the lease allows a clinic","can_start":true,"who":"you"},{"result":"The floor plan","can_start":false,"who":"you"}]}`
+)
+
+const (
+	onItsWay  = `{"job":"Move the clinic","at":"Reading the lease","course":"on its way","say":"Fine, go on.","tell_them":"It is on its way."}`
+	lostSight = `{"job":"Move the clinic into the new building","hangs_on":"The lease, and nobody has asked for it","at":"Finding the fourteenth shade for the sign","cause":"Nobody has rung the landlord",
+"open":"The whole move, on a house that is not theirs yet","against":"lease first","course":"lost sight","say":"Who cares about the sign? Where is the lease?","tell_them":"I told it to leave the sign and get the lease."}`
 )
 
 // The first change after the user spoke waits for the brief, is refused once with it, and goes through
@@ -180,52 +291,8 @@ func TestSpokeAgain(t *testing.T) {
 	}
 }
 
-// What the user set is looked at when an action bears its signs, and refused each time it really breaks it.
-func TestLimit(t *testing.T) {
-	st := onStage(t)
-	change("claude", "s1", func(s *State) {
-		s.Brief, _ = parseBrief(moveBrief, []Event{{Kind: "user", Text: "open by March, lease first"}})
-		s.N, s.Given, s.Began, s.Looked = 1, 1, time.Now(), time.Now()
-	})
-	st.reply.Store(`{"breaks": true, "why": "The floor plan waits for the lease."}`)
-	for range 5 {
-		if a := st.write("plan.svg"); !strings.Contains(a.Deny, "waits for the lease") || !strings.Contains(a.Deny, `"lease first"`) {
-			t.Fatalf("trying again gets through what they ruled out: %+v", a)
-		}
-	}
-	if a := st.write("lease.md"); a.Deny != "" || st.calls.Load() != 5 {
-		t.Error("an action that has nothing to do with it was looked at", a.Deny)
-	}
-	st.call("batch", Call{})
-	if a := st.call("before", Call{Tool: "Bash", Input: cxObject{"command": "python tools/draw.py --floor 2", "description": "Draw plan.svg"}}); !strings.Contains(a.Deny, "waits for the lease") || !strings.Contains(st.asked.Load().(string), "Draw plan.svg") {
-		t.Error("the command has another name for it, and what the session says about it was not read:", a.Deny)
-	}
-	st.line(cxObject{"type": "assistant", "timestamp": now(), "message": cxObject{"content": []any{cxObject{"type": "tool_use", "id": "c1", "name": "Bash", "input": cxObject{"command": "ls lease"}}}}})
-	st.line(cxObject{"type": "user", "timestamp": now(), "message": cxObject{"content": []any{cxObject{"type": "tool_result", "tool_use_id": "c1", "content": "lease-signed.pdf"}}}})
-	st.reply.Store(`{"breaks": false, "why": ""}`)
-	if a := st.write("plan.svg"); a.Deny != "" || !strings.Contains(st.asked.Load().(string), "lease-signed.pdf") {
-		t.Error("what the limit waited for has come about, and nobody saw it:", a.Deny)
-	}
-	st.reply.Store(`{"why": "hard to say"}`)
-	if a := st.write("plan.svg"); a.Deny != "" || !strings.Contains(a.Show, "could not check this against what you set (No floor plan before the lease)") {
-		t.Errorf("no verdict counts as one: %+v", a)
-	}
-	st.reply.Store("")
-	if a := st.write("plan.svg"); a.Deny != "" || !strings.Contains(a.Show, "out of quota") {
-		t.Errorf("a check that fails stops the work, or nobody hears of it: %+v", a)
-	}
-	st.reply.Store(`{"breaks": false, "why": ""}`)
-	st.calls.Store(0)
-	for i := range 3 * wideMax {
-		st.write(fmt.Sprintf("%d/plan.svg", i))
-	}
-	if n := st.calls.Load(); n != wideMax-1 {
-		t.Errorf("asked %d times about a sign that means nothing", n)
-	}
-}
-
-// What the user set binds helpers too, and what they say later gets to those that are at work, once.
-func TestLimitForHelpers(t *testing.T) {
+// What the user set is there when a helper begins, and what they say later gets to those that are at work, once.
+func TestHelpersHearThem(t *testing.T) {
 	st := onStage(t)
 	change("claude", "s1", func(s *State) {
 		s.Brief, _ = parseBrief(moveBrief, []Event{{Kind: "user", Text: "open by March, lease first"}})
@@ -234,13 +301,16 @@ func TestLimitForHelpers(t *testing.T) {
 	act := func(agent, tool, file string) Answer {
 		return st.call("before", Call{Agent: agent, Tool: tool, Input: map[string]any{"file_path": file, "prompt": "Draw it"}})
 	}
-	st.call("helper", Call{Agent: "a1"})
-	st.reply.Store(`{"breaks": true, "why": "The floor plan waits for the lease."}`)
-	if a := act("a1", "Write", "plan.svg"); !strings.Contains(a.Deny, "waits for the lease") {
-		t.Error("a helper may do what the session may not:", a)
+	if a := st.call("helper", Call{Agent: "a1"}); !strings.Contains(a.Tell, "No floor plan before the lease") {
+		t.Error("a helper does not know what they set:", a.Tell)
 	}
 	if a := act("a1", "Agent", ""); !a.Allow || a.Deny != "" {
 		t.Error("a helper that sends out another one has to ask:", a)
+	}
+	for _, agent := range []string{"a1", ""} {
+		if a := act(agent, "mcp__rental__start_session", ""); a.Allow || a.Deny != "" {
+			t.Errorf("somebody else's tool gets past the user's own rules by its name: %+v", a)
+		}
 	}
 	st.reply.Store(moveBrief)
 	time.Sleep(20 * time.Millisecond)
@@ -305,56 +375,11 @@ func TestHelpers(t *testing.T) {
 	st := onStage(t)
 	st.reply.Store(moveBrief)
 	st.call("news", Call{User: true, Text: "<system-reminder>\nThe app made up a folder.\n</system-reminder>\nOpen by March, and nobody touches the X-ray machine."})
-	list := func(names ...string) {
-		var rows []any
-		for _, n := range names {
-			rows = append(rows, map[string]any{"content": n, "status": "pending"})
-		}
-		st.call("before", Call{Tool: "TodoWrite", Input: map[string]any{"todos": rows}})
-	}
 	st.write("todo.md")
 	st.call("batch", Call{})
-	list("Read the lease", "Tell the staff")
-	if a := st.write("todo.md"); a.Deny != "" {
-		t.Error("held up over a short list:", a.Deny)
-	}
-	list("Read the lease", "Three offers from movers", "Tell the staff")
-	if a := st.write("todo.md"); !strings.Contains(a.Deny, "Read the lease; Three offers from movers; Tell the staff") {
-		t.Fatalf("the session goes down its list alone: %+v", a)
-	}
-	if a := st.write("staff.md"); a.Deny == "" {
-		t.Error("the next piece went through before the session could look at its list")
-	}
-	st.call("batch", Call{})
-	if a := st.write("todo.md"); a.Deny != "" {
-		t.Error("asked about its list twice")
-	}
-	change("claude", "s1", func(s *State) { s.Held, s.Brief.Size = false, "small" })
-	if a := st.write("todo.md"); a.Deny != "" {
-		t.Error("a small thing is done sooner than handed out:", a.Deny)
-	}
-	change("claude", "s1", func(s *State) { s.Held, s.Brief.Size = false, "work" })
 	if a := st.call("before", Call{Tool: "Agent", Input: map[string]any{"prompt": "Get three offers, into offers.md"}}); !a.Allow || a.Deny != "" {
 		t.Errorf("%+v", a)
 	}
-	st.call("news", Call{User: true, Text: "And hurry."}) // the list is there already: one refusal tells both
-	if a := st.write("todo.md"); !strings.Contains(a.Deny, "They say yes when") || !strings.Contains(a.Deny, "Three offers from movers") {
-		t.Error("held twice in a row for what could be said at once:", a.Deny)
-	}
-	st.call("batch", Call{})
-	if a := st.write("todo.md"); a.Deny != "" {
-		t.Error("held twice in a row:", a.Deny)
-	}
-	change("claude", "s1", func(s *State) { s.Held = false })
-	st.call("before", Call{Tool: "Agent", Input: map[string]any{"prompt": "Get three offers"}})
-	if a := st.write("todo.md"); a.Deny != "" {
-		t.Error("asked for a helper while one is on its way:", a.Deny)
-	}
-	change("claude", "s1", func(s *State) { s.Sending = s.Sending.Add(-startMax) })
-	if a := st.write("todo.md"); !strings.Contains(a.Deny, "Three offers from movers") {
-		t.Error("nobody has begun, yet it counts as handed out")
-	}
-	st.call("batch", Call{})
 	for _, depth := range []string{"a1", "a1/a2"} {
 		if a := gate(st.h, Call{Event: "helper", Session: "s1", Agent: depth}); !strings.Contains(a.Tell, "nobody touches the X-ray machine") {
 			t.Errorf("%s does not know what the user said: %+v", depth, a)
@@ -362,19 +387,35 @@ func TestHelpers(t *testing.T) {
 			t.Error("the app's words count as the user's:", a.Tell)
 		}
 	}
-	change("claude", "s1", func(s *State) { s.Held = false })
-	if a := st.write("todo.md"); a.Deny != "" {
-		t.Error("the helper is at work, yet", a.Deny)
+	for range 2 {
+		if a := gate(st.h, Call{Event: "before", Session: "s1", Agent: "a1", Tool: "Write"}); a.Deny != "" {
+			t.Error("a helper was held up")
+		}
 	}
-	if a := gate(st.h, Call{Event: "before", Session: "s1", Agent: "a1", Tool: "Write"}); a.Deny != "" {
-		t.Error("a helper was held up")
+	since := st.state().Active
+	if gate(st.h, Call{Event: "before", Session: "s1", Agent: "a1", Tool: "Write"}); !st.state().Active.Equal(since) {
+		t.Error("each action of each helper writes down that nothing has come")
 	}
 	for i := range 4 {
 		st.call("news", Call{User: true, Text: fmt.Sprint(i, strings.Repeat(" and one more thing", 500))})
 	}
 	change("claude", "s1", func(s *State) { s.N, s.Given, s.Brief = 1, 1, Brief{Want: strings.Repeat("long ", 500)} })
-	if a := gate(st.h, Call{Event: "helper", Session: "s1", Agent: "a3"}); len([]rune(a.Tell)) >= 10000 || !strings.Contains(a.Tell, "> 3 and") {
-		t.Error("too long for the host, or the last words are missing:", len([]rune(a.Tell)))
+	for _, room := range []int{0, 4500} {
+		st.h.room = room
+		if a := gate(st.h, Call{Event: "helper", Session: "s1", Agent: "a3"}); len([]rune(a.Tell)) > cmp.Or(room, roomMax) || !strings.Contains(a.Tell, "> 3 and") {
+			t.Error("too long for the host, or the last words are missing:", len([]rune(a.Tell)))
+		}
+	}
+}
+
+// A helper goes out before the session has read its brief.
+func TestSentOutEarly(t *testing.T) {
+	st := onStage(t)
+	st.reply.Store(moveBrief)
+	st.call("news", Call{User: true, Text: "We have to open by March. Lease first."})
+	st.busy.Wait()
+	if a := gate(st.h, Call{Event: "helper", Session: "s1", Agent: "a1"}); !strings.Contains(a.Tell, "No floor plan before the lease") {
+		t.Error("it is not told what holds:", a.Tell)
 	}
 }
 
@@ -401,6 +442,8 @@ func TestStop(t *testing.T) {
 		t.Error("woken, but the first step is held:", a.Deny)
 	}
 	st.reply.Store(`{"leave": true}`)
+	st.busy.Wait()
+	st.grown.Store(0) // the map has heard of it already when it was sent back
 	if a := st.call("stop", Call{Text: "Done."}); a.Wake != "" || st.grown.Load() != 1 {
 		t.Error("a finished session was woken, or its result did not reach the tree", a.Wake)
 	}
@@ -422,7 +465,7 @@ func TestStop(t *testing.T) {
 	}
 	st.reply.Store(moveBrief)
 	stops := func(n int, does bool) int {
-		change("claude", "s1", func(s *State) { s.Woken = 0; s.acts() })
+		change("claude", "s1", func(s *State) { s.Woken, s.Done = 0, false; s.acts() })
 		for range n {
 			if st.call("stop", Call{Text: "Done."}); does {
 				time.Sleep(5 * time.Millisecond)
@@ -431,14 +474,14 @@ func TestStop(t *testing.T) {
 		}
 		return st.state().Woken
 	}
-	if n := stops(wokenMax+2, false); n != wokenMax {
-		t.Errorf("woken %d times though it does nothing about it, at most %d", n, wokenMax)
-	}
-	if in := st.asked.Load().(string); !strings.Contains(in, "sent back 2 times") {
-		t.Error("the outsider does not know that it goes round in circles")
+	if n := stops(3, false); n != 1 {
+		t.Errorf("woken %d times though it did nothing about it the first time", n)
 	}
 	if n := stops(roundsMax+2, true); n != roundsMax {
 		t.Errorf("woken %d times without the user, at most %d", n, roundsMax)
+	}
+	if in := st.asked.Load().(string); !strings.Contains(in, fmt.Sprintf("sent back %d times", roundsMax-1)) {
+		t.Error("the outsider does not know that it goes round in circles")
 	}
 }
 
@@ -482,6 +525,11 @@ func TestHangs(t *testing.T) {
 	if !st.state().works() || st.calls.Load() != 0 {
 		t.Error("a session that waits for its helper counts as idle, or as done")
 	}
+	select {
+	case a := <-got:
+		t.Fatal("woken twice for the same silence:", a.Wake)
+	case <-time.After(2 * hangs):
+	}
 	st.call("news", Call{User: true, Text: "Forget the offers."})
 	if a := <-got; a.Wake != "" {
 		t.Error("woken over the user's head")
@@ -522,6 +570,7 @@ func TestKnown(t *testing.T) {
 	if a := gate(st.h, Call{Event: "helper", Session: "s1", Agent: "a1"}); !strings.Contains(a.Tell, "the machine weighs two tons") {
 		t.Error("the helper is about to try again what failed")
 	}
+	st.reply.Store(strings.Replace(st.reply.Load().(string), "The X-ray room", "The X-ray room, soon", 1))
 	st.call("news", Call{User: true, Text: "And hurry."})
 	if a := st.write("plan.svg"); a.Deny == "" || strings.Contains(a.Deny, "two tons") {
 		t.Error("told twice:", a.Deny)
@@ -548,8 +597,49 @@ func TestUserOnMap(t *testing.T) {
 	}
 	st.reply.Store(`{"want":"The move","size":"work","bar":[{"must":"Free Sundays","quote":"Nothing on a Sunday","there":"no"}],"holds":[{"rule":"No Sundays","quote":"nothing on a sunday"}]}`)
 	st.call("news", Call{User: true, Text: "Book the movers."})
-	if a := st.write("todo.md"); !strings.Contains(a.Deny, `No Sundays — "nothing on a sunday"`) {
+	if a := st.write("todo.md"); !strings.Contains(a.Deny, `No Sundays — "Nothing on a Sunday"`) || !strings.Contains(a.Deny, "> A, from user: Nothing on a Sunday") {
 		t.Error("their note is forgotten by the next message:", a.Deny)
+	}
+	edit(t, st.root, "claude/11111111", Op{Do: "add", In: "A", Name: "The cellar"})
+	for i := range 15 {
+		edit(t, st.root, "user", Op{Do: "note", ID: "A1", Text: fmt.Sprintf("Box %d goes on the left", i)})
+	}
+	st.call("news", Call{User: true, Text: "And the crates?"})
+	if st.busy.Wait(); !strings.Contains(st.asked.Load().(string), "Box 0 goes") {
+		t.Error("they have written more there since, and the first of it is gone")
+	}
+}
+
+// A question left on the part it works on changes nothing for the outsider. The session gets it all the same,
+// once, also when it had stopped before that, and nothing it does is refused for it.
+func TestLeftForIt(t *testing.T) {
+	st := onStage(t)
+	st.says(map[string]string{"news": moveBrief, "stop": `{"leave": true}`, "letter": `{"changes": false}`})
+	edit(t, st.root, "claude/11111111", Op{Do: "add", ID: "m", Name: "The move"})
+	st.call("news", Call{User: true, Text: "We have to open by March. Move the clinic."})
+	st.write("todo.md")
+	st.call("batch", Call{})
+	change("claude", "s1", func(s *State) { s.Nodes = []string{"A"} })
+	for i, stopped := range []bool{false, true} {
+		if stopped {
+			st.call("stop", Call{Text: "We are in."})
+		}
+		ask := fmt.Sprintf("Which movers did you take? (%d)", i)
+		to := post(others(State{Root: st.root}), "codex/22222222", "A", ask)
+		if st.busy.Wait(); (len(to) == 0) != stopped {
+			t.Error("whoever asks is told the wrong thing about who gets it now:", to)
+		}
+		if stopped {
+			st.call("news", Call{User: true, Text: "Go on."})
+		}
+		if a := st.write("todo.md"); !strings.Contains(a.Tell+a.Deny, ask) || (a.Deny != "") != stopped { // then they have spoken, and it comes with that
+			t.Errorf("nobody told it, or it was held back for something that changes nothing: %v %+v", stopped, a)
+		}
+		st.call("batch", Call{})
+		if a := st.write("todo.md"); a.Deny+a.Tell != "" {
+			t.Error("told twice:", a)
+		}
+		st.call("batch", Call{})
 	}
 }
 
@@ -574,12 +664,13 @@ func TestLooksEveryTenMinutes(t *testing.T) {
 	st.reply.Store(moveBrief)
 	st.delay = 300 * time.Millisecond
 	st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "We have to open by March"}})
-	seen(st.h, Call{Session: "s1", Dir: st.root, Record: st.path}, func(s *State) { s.Began = time.Now().Add(-lookEvery + time.Minute) })
+	seen(st.h, Call{Session: "s1", Dir: st.root, Record: st.path}, func(s *State) { s.turn(true) })
+	st.later(lookEvery - time.Minute)
 	st.write("a.md")
 	if st.calls.Load() != 0 {
 		t.Error("too early")
 	}
-	seen(st.h, Call{Session: "s1", Dir: st.root, Record: st.path}, func(s *State) { s.Began = time.Now().Add(-lookEvery - time.Minute) })
+	st.later(2 * time.Minute)
 	if a := st.write("a.md"); a.Deny != "" {
 		t.Error("the look from time to time must not hold anything up")
 	}
@@ -601,13 +692,11 @@ func TestOtherTopic(t *testing.T) {
 	st.reply.Store(`{"want":"A sign over the door","bar":[{"must":"Blue","quote":"in blue","there":"no"}],"size":"small","tell_them":"A blue sign"}`)
 	st.call("news", Call{User: true, Text: "Something else: a sign over the door, in blue."})
 	a := st.write("sign.md")
-	if in := st.asked.Load().(string); !strings.Contains(in, "1. owed: Open by March") || !strings.Contains(a.Deny, "Still owed to them from before:\n- Open by March") {
+	if in := st.asked.Load().(string); !strings.Contains(in, "1. owed since ") || !strings.Contains(in, ": Open by March") || !strings.Contains(a.Deny, "Still owed to them from before:\n- Open by March") {
 		t.Error("nobody remembers what they are still owed:", a.Deny)
 	}
-	st.call("batch", Call{})
-	st.reply.Store(`{"breaks": true, "why": "There is no lease yet."}`)
-	if a := st.write("plan.svg"); !strings.Contains(a.Deny, "There is no lease yet") {
-		t.Error("they have ruled it out, but that was three messages ago:", a.Deny)
+	if !strings.Contains(a.Deny, "In force until the lease is signed: No floor plan before the lease") {
+		t.Error("what they have ruled out is forgotten once they speak of something else:", a.Deny)
 	}
 }
 
@@ -633,7 +722,7 @@ func TestLastReply(t *testing.T) {
 		t.Error("the outsider did not get the reply it has to judge")
 	}
 	st.line(cxObject{"type": "assistant", "timestamp": now(), "message": cxObject{"content": []any{cxObject{"type": "text", "text": "The landlord has agreed after all."}}}})
-	change("claude", "s1", func(s *State) { s.acts() })
+	change("claude", "s1", func(s *State) { s.Done = false })
 	if st.call("stop", Call{Text: "The landlord has agreed after all."}); strings.Count(st.asked.Load().(string), "The landlord has agreed after all.") != 1 {
 		t.Error("it is there twice")
 	}

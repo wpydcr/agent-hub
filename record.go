@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,14 +24,15 @@ import (
 type Event struct {
 	ID   string // the host's own id; dedup and matching results to calls rely on it
 	At   time.Time
-	Kind string // user answer reject stop peer report timer say edit run use dispatch read plan tool error compact
-	Text string // user, answer, reject, peer, report, timer, say, error: exact words; edit, read: file path; run: command; use: what the tool was given; dispatch: brief; plan: the open items; tool: tool name
-	Ask  string // answer only: the question and options the session wrote. Not the user's words
-	Note string // run and dispatch: the short label the session gave this step; use: the tool
-	From string // peer, report: the session or helper that sent it
-	To   string // dispatch: the session it was sent to, when there was one already
-	OK   *bool  // nil when the host recorded no outcome
+	Kind string // user answer reject stop peer report timer say ask edit run use dispatch read plan goal tool error compact
+	Text string // user, answer, reject, peer, report, timer, say, error: exact words; ask: the question and what it offers, a line each; edit, read: file path; run: command; use: what the tool was given; dispatch: brief; plan: the open items; goal: what it is, empty once it is taken back; tool: tool name
+	Ask  string // ask, answer: the question and options the session wrote. Not the user's words
+	Note string // run and dispatch: the short label the session gave this step; use: the tool; tool: what it was given; ask: what the tool calls the question
+	From string // peer, report: the session or helper that sent it; goal: "user" when they set it in the app
+	To   string // dispatch: the session it was sent to, when there was one already, or the helper that got the work; tool: the helper it stopped
+	OK   *bool  // nil when the host recorded no outcome; ask: nil while it is open, false when they never saw it or let it pass; say: true when it ended a turn
 	Out  string // the end of the raw result; read: its beginning
+	Diff string // edit: the lines that have gone, each with a - in front, and those that have come, with a +
 
 	Barred bool // refused by the host's own check and not by the user; Out is all the host said
 }
@@ -49,12 +51,39 @@ func task(evs []Event) *Event {
 	return nil
 }
 
+// reply is what they typed into a dialog, with what they were asked: a bare "yes" says nothing to a helper.
+func (e Event) reply() string {
+	if q, _, _ := strings.Cut(e.Ask, "\x1f"); q != "" {
+		return "(asked: " + short(q, 200, 0) + ") " + typed(e.Text)
+	}
+	return "(while refusing an action) " + typed(e.Text)
+}
+
+// stillOut is the work that helpers have got and not handed back, oldest first. Codex does not
+// wake a session that has stopped when one of them is done. One that died stays in here, so whoever waits for these needs a
+// limit: of 11,000 that came back in real records, 99 in 100 did so within 45 minutes.
+func stillOut(evs []Event) (out []Event) {
+	for _, e := range evs {
+		switch e.Kind {
+		case "stop": // they stop with the session, and nothing comes back from them
+			out = nil
+		case "report", "tool", "dispatch": // back, stopped by the session, or sent out again
+			who := e.To + e.From // it has one of them
+			out = slices.DeleteFunc(out, func(x Event) bool { return x.To == who })
+			if e.Kind == "dispatch" && strings.HasPrefix(who, "/") { // a session has no slash in its name, and owes nothing
+				out = append(out, e)
+			}
+		}
+	}
+	return out
+}
+
 // Events that do something: edit, run, use, dispatch. Reading and searching do not count.
 func (e Event) acts() bool {
 	return e.Kind == "edit" || e.Kind == "run" || e.Kind == "use" || e.Kind == "dispatch"
 }
 
-// fields is what a tool was given, on one line. The short ones come first: they say whom and what it is about.
+// fields is what a tool was given. The short ones come first: they say whom and what it is about.
 func fields(in map[string]any) string {
 	var p []string
 	for k, v := range in {
@@ -63,12 +92,69 @@ func fields(in map[string]any) string {
 			b, _ := json.Marshal(v)
 			s = string(b)
 		}
-		if s = short(s, 200, 60); s != "" && s != "null" {
+		if s = head(s, actsMax); s != "" && s != "null" {
 			p = append(p, k+": "+s)
 		}
 	}
 	slices.SortFunc(p, func(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), cmp.Compare(a, b)) })
 	return strings.Join(p, "; ")
+}
+
+// signed puts a mark before each line of a text: - for what has gone out of a file, + for what has come.
+func signed(mark, text string) string {
+	if text = strings.TrimRight(strings.ReplaceAll(text, "\r", ""), "\n"); text == "" {
+		return ""
+	}
+	return mark + strings.ReplaceAll(text, "\n", "\n"+mark) + "\n"
+}
+
+// changed leaves only the lines of a patch that have gone and come.
+func changed(patch []string) string {
+	return strings.Join(slices.DeleteFunc(patch, func(l string) bool { return !strings.HasPrefix(l, "-") && !strings.HasPrefix(l, "+") }), "\n")
+}
+
+// choice is what a question offers. In the newer tool of Codex it is only a text.
+type choice struct{ Label, Description string }
+
+func (c *choice) UnmarshalJSON(b []byte) error {
+	type parts choice
+	if json.Unmarshal(b, &c.Label) == nil {
+		return nil
+	}
+	return json.Unmarshal(b, (*parts)(c))
+}
+
+// inquiries makes an event of each question in a dialog. Both hosts give their tools the same things.
+func inquiries(e Event, input []byte) (evs []Event) {
+	var in struct {
+		Questions []struct {
+			ID, Question, Title string
+			Options             []choice
+		}
+	}
+	json.Unmarshal(input, &in)
+	for _, q := range in.Questions {
+		e.Kind, e.Note, e.Text = "ask", q.ID, firstOf(q.Question, q.Title)
+		e.Ask = e.Text
+		for _, o := range q.Options {
+			e.Ask += "\x1f" + o.Label
+			if e.Text += "\n- " + o.Label; o.Description != "" {
+				e.Text += ": " + o.Description
+			}
+		}
+		evs = append(evs, e)
+	}
+	return evs
+}
+
+// inquiry is all of a dialog in one text, the way the record's events have it.
+func inquiry(input map[string]any) string {
+	b, _ := json.Marshal(input)
+	var all []string
+	for _, e := range inquiries(Event{}, b) {
+		all = append(all, e.Text)
+	}
+	return strings.Join(all, "\n")
 }
 
 const (
@@ -131,6 +217,7 @@ type ccLine struct {
 	Type, UUID, TurnOrigin, RowSource, ToolDenialKind string
 	Timestamp                                         time.Time
 	IsSidechain, IsMeta, IsCompactSummary             bool
+	IsApiErrorMessage                                 bool // the host's words: the service gave no reply, and the turn ended there
 	Origin                                            ccOrigin
 	Message                                           struct{ Content json.RawMessage }
 	Attachment                                        struct {
@@ -190,10 +277,7 @@ func ccClean(t string) string {
 	return strings.TrimSpace(t)
 }
 
-// Tools that hand work or words to another agent or session. A mail program has a send_message too.
-var ccDispatch = regexp.MustCompile(`^(Agent|Task|SendMessage|mcp__\w*session\w*__(start_session|hand_off_to_session|send_message))$`)
-
-func ccCall(b ccBlock, at time.Time) Event {
+func ccCall(b ccBlock, at time.Time) []Event {
 	str := func(k ...string) string {
 		for _, x := range k {
 			if s, ok := b.Input[x].(string); ok && s != "" {
@@ -205,26 +289,58 @@ func ccCall(b ccBlock, at time.Time) Event {
 	e := Event{ID: b.ID, At: at, Kind: "tool", Text: b.Name}
 	switch {
 	case b.Name == "Edit" || b.Name == "Write" || b.Name == "MultiEdit" || b.Name == "NotebookEdit":
-		e.Kind, e.Text = "edit", str("file_path", "notebook_path")
+		e.Kind, e.Text, e.Diff = "edit", str("file_path", "notebook_path"), signed("-", str("old_string"))+signed("+", str("new_string", "content", "new_source"))
 	case b.Name == "Bash" || b.Name == "PowerShell":
-		e.Kind, e.Text, e.Note = "run", unwrap(str("command")), str("description")
+		e.Kind, e.Text, e.Note = "run", str("command"), str("description")
 	case b.Name == "Read":
 		e.Kind, e.Text = "read", str("file_path")
-	case ccDispatch.MatchString(b.Name):
+	case slices.Contains(ccSends, b.Name), b.Name == "SendMessage", b.Name == "mcp__ccd_session_mgmt__send_message": // work or words for another agent or session
 		e.Kind, e.Text, e.Note = "dispatch", str("prompt", "message", "content", "remaining_plan"), str("description", "title", "summary")
+	case b.Name == "AskUserQuestion":
+		in, _ := json.Marshal(b.Input)
+		return inquiries(e, in)
 	default:
-		if what, _ := claudeKind(Call{Tool: b.Name, Input: b.Input}); what == "change" {
+		if what, _ := claudeKind(Call{Tool: b.Name, Input: b.Input}); what == "change" || what == "run" {
 			e.Kind, e.Text, e.Note = "use", fields(b.Input), b.Name[strings.LastIndex(b.Name, "__")+1:]
+		} else {
+			e.Note = fields(b.Input)
 		}
 	}
-	return e
+	return []Event{e}
 }
 
+// ended notes that a turn is over: what the session said last is its reply. What it says on its way an app folds up, and they
+// may never see it.
+func ended(evs []Event) {
+	if i := len(evs) - 1; i >= 0 && evs[i].Kind == "say" {
+		yes := true
+		evs[i].OK = &yes
+	}
+}
+
+// The app's word that something in the background has ended.
+var ccBack = regexp.MustCompile(`(?s)<tool-use-id>([^<]+)</tool-use-id>.*?<status>([^<]+)</status>`)
+
 func readClaude(path string, from int64) (evs []Event, next int64, err error) {
-	calls := map[string]int{} // call id -> index in evs
+	calls := map[string][]int{} // call id -> places in evs
+	back := func(o ccOrigin, text string) {
+		if m := ccBack.FindStringSubmatch(text); m != nil && o.Kind == "task-notification" {
+			for _, i := range calls[m[1]] {
+				if ok := m[2] == "completed"; evs[i].Kind == "dispatch" {
+					evs[i].To = ""
+				} else {
+					evs[i].OK = &ok
+				}
+			}
+		}
+	}
 	var plan list
 	next, err = eachLine(path, from, func(line []byte) {
 		// cheap filter first: most bytes in a record belong to other entry types
+		if bytes.Contains(line, []byte(`"subtype":"stop_hook_summary"`)) || bytes.Contains(line, []byte(`"subtype":"turn_duration"`)) {
+			ended(evs)
+			return
+		}
 		if !bytes.Contains(line, []byte(`"user"`)) && !bytes.Contains(line, []byte(`"assistant"`)) && !bytes.Contains(line, []byte(`"queued_command"`)) {
 			return
 		}
@@ -238,7 +354,9 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 		}
 		switch l.Type {
 		case "attachment": // words that arrived while the session was working
-			if t := ccClean(ccText(l.Attachment.Prompt)); l.Attachment.Type == "queued_command" && t != "" {
+			raw := ccText(l.Attachment.Prompt)
+			back(l.Attachment.Origin, raw)
+			if t := ccClean(raw); l.Attachment.Type == "queued_command" && t != "" {
 				if o := l.Attachment.Origin; o.Kind == "human" {
 					add("user", t)
 				} else if o.Kind == "peer" {
@@ -247,9 +365,13 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 				}
 			}
 		case "assistant":
+			said := "say"
+			if l.IsApiErrorMessage {
+				said = "error"
+			}
 			for _, b := range ccBlocks(l.Message.Content) {
 				if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
-					add("say", strings.TrimSpace(b.Text))
+					add(said, strings.TrimSpace(b.Text))
 				} else if b.Type == "tool_use" {
 					if listTool.MatchString(b.Name) {
 						if open, ok := plan.update(b.Input); ok {
@@ -257,8 +379,10 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 							continue
 						}
 					}
-					calls[b.ID] = len(evs)
-					evs = append(evs, ccCall(b, l.Timestamp))
+					for _, e := range ccCall(b, l.Timestamp) {
+						calls[b.ID] = append(calls[b.ID], len(evs))
+						evs = append(evs, e)
+					}
 				}
 			}
 		case "user":
@@ -266,20 +390,32 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 				add("compact", "")
 				return
 			}
-			results := false
+			results, given := false, ccAnswers(l)
 			for _, b := range ccBlocks(l.Message.Content) {
 				if b.Type != "tool_result" {
 					continue
 				}
 				results = true
 				out := ccText(b.Content)
-				if i, ok := calls[b.ToolUseID]; ok && !ccBackground(l.ToolUseResult) {
+				for _, i := range calls[b.ToolUseID] {
+					if ccBackground(l.ToolUseResult) {
+						if evs[i].Kind == "dispatch" {
+							evs[i].To = "/" + b.ToolUseID // out until the app says that it has ended
+						}
+						break
+					}
 					ok := !b.IsError
+					if evs[i].Kind == "ask" {
+						ok = slices.ContainsFunc(given, func(a Event) bool { return a.Ask == evs[i].Ask })
+					}
 					evs[i].OK, evs[i].Out = &ok, tail(out, outMax)
 					// a hook's refusal has the second kind too, but not the host's words
 					evs[i].Barred = l.ToolDenialKind == "automode-blocked" || l.ToolDenialKind == "permission-rule" && strings.HasPrefix(out, "Permission for this ")
 					if evs[i].Kind == "read" || evs[i].Barred {
 						evs[i].Out = head(out, readMax)
+					}
+					if evs[i].Kind == "edit" && !strings.HasPrefix(evs[i].Diff, "-") { // a whole file: only the host says what was there before
+						evs[i].Diff = firstOf(ccPatch(l.ToolUseResult), evs[i].Diff)
 					}
 				}
 				if l.ToolDenialKind == "user-rejected" {
@@ -288,10 +424,11 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 				}
 			}
 			if results {
-				ccAnswers(l, add)
+				evs = append(evs, given...)
 				return
 			}
 			raw := ccText(l.Message.Content)
+			back(l.Origin, raw)
 			t := ccClean(raw)
 			switch {
 			case t == "" || l.IsMeta && l.Origin.Kind != "peer" && l.Origin.Kind != "auto-continuation" && l.TurnOrigin != "scheduled":
@@ -316,30 +453,38 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 }
 
 // sameEnds cuts off what most results end with, a wrapper's or a host's standing remark: it says nothing
-// about any of them, and it hides what does.
+// about any of them, and it hides what does. A tool of the host's has its own.
 func sameEnds(evs []Event) {
+	from := map[string][]*Event{}
+	for i := range evs {
+		switch e := &evs[i]; e.Kind {
+		case "run":
+			from[""] = append(from[""], e)
+		case "tool":
+			from[e.Text] = append(from[e.Text], e)
+		}
+	}
 	last := func(s string) (before, line string) {
 		s = strings.TrimSpace(s)
 		i := strings.LastIndexByte(s, '\n') + 1
 		return s[:i], strings.TrimSpace(s[i:])
 	}
-	for range 3 {
-		count, n := map[string]int{}, 0
-		for _, e := range evs {
-			if e.Kind == "run" && strings.Contains(strings.TrimSpace(e.Out), "\n") {
-				_, l := last(e.Out)
-				count[l]++
-				n++
+	for _, same := range from {
+		for cut, round := true, 0; cut && round < 3; round++ {
+			count, n := map[string]int{}, 0
+			for _, e := range same {
+				if strings.Contains(strings.TrimSpace(e.Out), "\n") {
+					_, l := last(e.Out)
+					count[l]++
+					n++
+				}
 			}
-		}
-		cut := false
-		for i := range evs {
-			if before, l := last(evs[i].Out); evs[i].Kind == "run" && n > 3 && count[l] > n/2 { // arbitrary
-				evs[i].Out, cut = strings.TrimSpace(before), true
+			cut = false
+			for _, e := range same {
+				if before, l := last(e.Out); n > 3 && count[l] > n/2 { // arbitrary
+					e.Out, cut = strings.TrimSpace(before), true
+				}
 			}
-		}
-		if !cut {
-			return
 		}
 	}
 }
@@ -428,71 +573,112 @@ func ccBackground(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &r) == nil && (r.BackgroundTaskID != "" || r.Status == "async_launched")
 }
 
-// Question dialog: the session wrote the question and the options; only the answer is the user's.
-func ccAnswers(l ccLine, add func(string, string) *Event) {
+// ccPatch is what writing over a file has changed in it; empty when there was none before.
+func ccPatch(raw json.RawMessage) string {
 	var r struct {
-		Questions []struct {
-			Question string
-			Options  []struct{ Label string }
-		}
+		StructuredPatch []struct{ Lines []string }
+	}
+	json.Unmarshal(raw, &r)
+	var all []string
+	for _, h := range r.StructuredPatch {
+		all = append(all, h.Lines...)
+	}
+	return changed(all)
+}
+
+// Question dialog: the session wrote the question and the options; only the answer is the user's.
+func ccAnswers(l ccLine) (evs []Event) {
+	var r struct {
 		Answers     map[string]any
 		Annotations map[string]struct{ Notes string } // what they wrote beside the option they picked
 	}
-	if json.Unmarshal(l.ToolUseResult, &r) != nil {
-		return
+	if json.Unmarshal(l.ToolUseResult, &r) != nil || len(r.Answers) == 0 {
+		return nil
 	}
-	for _, q := range r.Questions {
-		if a, ok := r.Answers[q.Question]; ok {
-			ask := q.Question
-			for _, o := range q.Options {
-				ask += "\x1f" + o.Label
-			}
-			add("answer", strings.TrimSpace(fmt.Sprint(a)+"\n"+r.Annotations[q.Question].Notes)).Ask = ask
+	for _, e := range inquiries(Event{ID: l.UUID, At: l.Timestamp}, l.ToolUseResult) {
+		q, _, _ := strings.Cut(e.Ask, "\x1f")
+		if a, ok := r.Answers[q]; ok {
+			e.Kind, e.Text = "answer", strings.TrimSpace(fmt.Sprint(a)+"\n"+r.Annotations[q].Notes)
+			evs = append(evs, e)
 		}
 	}
+	return evs
 }
 
-// originClaude reads the lineage the host writes near the top: earlier records of the same
-// conversation, oldest first, and the session that launched this one.
-// A conversation the user cleared is not joined: they wanted a fresh start.
-func originClaude(path string, _ []Event) (earlier []string, parent string) {
-	fh, err := os.Open(path)
-	if err != nil {
-		return nil, ""
-	}
-	defer fh.Close()
-	me := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-	r := bufio.NewReaderSize(fh, 1<<20)
-	for range 60 { // arbitrary: the lineage sits in the first few lines
-		b, err := r.ReadBytes('\n')
-		if err != nil {
-			break
-		}
+// ccSource is a session that another one comes from, and how: fork, compact, clear, launch.
+type ccSource struct{ ID, Via, Started string }
+
+type ccPlace struct {
+	next int64
+	from []ccSource
+}
+
+var ccPlaces sync.Map // record -> how far it was searched, and what was found: all of a long one takes seconds
+
+// ccSources is what the host has written down about where a session comes from. It writes all of it again when there is
+// more, and a copy of another session begins with the rows of that one: the last row counts.
+func ccSources(path string) []ccSource {
+	v, _ := ccPlaces.Load(path)
+	p, _ := v.(ccPlace)
+	p.next, _ = eachLine(path, p.next, func(b []byte) {
 		var l struct {
 			Type     string
-			Sessions []struct{ ID, Via, Started string }
+			Sessions []ccSource
 		}
-		if !bytes.Contains(b, []byte(`derived-from`)) || json.Unmarshal(b, &l) != nil || l.Type != "derived-from" {
-			continue
+		if bytes.Contains(b, []byte(`derived-from`)) && json.Unmarshal(b, &l) == nil && l.Type == "derived-from" {
+			p.from = l.Sessions
 		}
-		earlier, parent = nil, ""
-		for _, s := range l.Sessions {
-			f := claudeTranscript(path, s.ID)
-			switch {
-			case f == "" || s.ID == me:
-			case s.Via == "fork" || s.Via == "compact":
-				if !slices.Contains(earlier, f) {
-					earlier = append(earlier, f)
-				}
-			case (s.Via == "launch" || s.Via == "subprocess") && s.Started == me && parent == "":
+	})
+	ccPlaces.Store(path, p)
+	return p.from
+}
+
+// cleared are the conversations that the user has put away to begin afresh. One that was copied into this one, or that
+// launched it, goes on in here, whatever became of it.
+func cleared(from []ccSource) (ids []string) {
+	for _, s := range from {
+		if s.Via == "clear" && !slices.ContainsFunc(from, func(x ccSource) bool { return x.ID == s.ID && (x.Via == "fork" || x.Via == "launch") }) {
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids
+}
+
+// originClaude tells the earlier records of the same conversation, oldest first, and the session that launched this one.
+// That is one of them when it has handed its work on with a copy of itself.
+// A conversation the user cleared is not joined, nor what that one had come from: they wanted a fresh start.
+func originClaude(path string, _ []Event) (earlier []string, parent string) {
+	me, from := strings.TrimSuffix(filepath.Base(path), ".jsonl"), ccSources(path)
+	gone := cleared(from)
+	for _, s := range from {
+		f := claudeTranscript(path, s.ID)
+		switch {
+		case slices.Contains(gone, s.ID):
+			earlier = nil
+		case f == "" || s.ID == me:
+		case s.Via == "fork" || s.Via == "compact":
+			if !slices.Contains(earlier, f) {
+				earlier = append(earlier, f)
+			}
+		case (s.Via == "launch" || s.Via == "subprocess") && s.Started == me:
+			if n := len(earlier); parent == "" || n > 0 && f == earlier[n-1] { // the nearest is not always the first
 				parent = f
 			}
 		}
 	}
-	if slices.Contains(earlier, parent) {
-		parent = ""
-	}
 	return earlier, parent
+}
+
+// ccTitle is what the app's own list calls a session: what the user has named it, or else the app. It is written down again
+// and again, so it stands near the end.
+func ccTitle(s State) string {
+	var t struct{ CustomTitle, AITitle string }
+	eachLine(s.Record, nearEnd(s.Record)-1, func(b []byte) { // not without the first row of a short one
+		if bytes.Contains(b, []byte(`Title":`)) {
+			json.Unmarshal(b, &t)
+		}
+	})
+	return firstOf(t.CustomTitle, t.AITitle)
 }
 
 // Records live at <projects>/<folder>/<session id>.jsonl.
@@ -511,11 +697,36 @@ func claudeTranscript(sibling, id string) string {
 	return ""
 }
 
+// ccModel is the model that a session runs on, by the end of its record. The name in a request is one that the service takes. Older
+// versions of the host write down the answers only.
+func ccModel(path string) string {
+	st, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	var asked, answered string
+	eachLine(path, max(0, st.Size()-1<<20), func(b []byte) { // arbitrary: as far back as any request is likely to be
+		var r struct {
+			IsSidechain     bool // a helper's
+			Params, Message struct{ Model string }
+		}
+		if bytes.Contains(b, []byte(`"model":"`)) && json.Unmarshal(b, &r) == nil && !r.IsSidechain && r.Message.Model != "<synthetic>" { // the host's own words
+			asked, answered = firstOf(r.Params.Model, asked), firstOf(r.Message.Model, answered)
+		}
+	})
+	return firstOf(asked, answered)
+}
+
 type reader func(path string, from int64) ([]Event, int64, error)
 
 // readWhole returns every event of a conversation, earlier records of it first.
-// parent holds the events of the session that launched it, if any.
+// parent holds the events of the session that launched it, if any, and before these what the user said to those
+// that launched that one: work gets handed on from session to session, and they say a thing once.
 func readWhole(from reader, origin func(string, []Event) ([]string, string), path string) (evs, parent []Event, err error) {
+	return lineage(from, origin, path, 5) // arbitrary
+}
+
+func lineage(from reader, origin func(string, []Event) ([]string, string), path string, high int) (evs, parent []Event, err error) {
 	read := func(path string, at int64) ([]Event, int64, error) {
 		evs, next, err := from(path, at)
 		hide(evs)
@@ -527,8 +738,10 @@ func readWhole(from reader, origin func(string, []Event) ([]string, string), pat
 		return nil, nil, err
 	}
 	earlier, up := origin(path, evs)
-	if up != "" {
-		parent, _, _ = read(up, 0)
+	if up != "" && high > 0 && !slices.Contains(earlier, up) {
+		var above []Event
+		parent, above, _ = lineage(from, origin, up, high-1)
+		parent = append(slices.DeleteFunc(above, func(e Event) bool { return !e.human() }), parent...)
 	}
 	if len(earlier) == 0 {
 		return evs, parent, nil
@@ -554,6 +767,9 @@ func readWhole(from reader, origin func(string, []Event) ([]string, string), pat
 	}
 	for _, f := range earlier {
 		es, _, _ := read(f, 0)
+		if f == up { // this record has a copy of it. What is not in that was said and done there since
+			parent = es
+		}
 		for _, e := range es {
 			if e.At.Before(start) {
 				keep(e)
@@ -564,5 +780,5 @@ func readWhole(from reader, origin func(string, []Event) ([]string, string), pat
 	for _, e := range evs {
 		keep(e)
 	}
-	return all, parent, nil
+	return all, slices.DeleteFunc(parent, func(e Event) bool { return seen[key{e.ID, e.Kind, e.Text, e.Ask}] }), nil
 }

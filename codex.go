@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -21,7 +21,8 @@ var codex = host{
 		p, _ := exec.LookPath("codex")
 		return firstOf(ancestor("codex"), p)
 	},
-	silent: true, delivered: cxDelivered, self: func() string { exe, _ := os.Executable(); return cxRun(exe) },
+	silent: true, wait: "wait_agent", delivered: cxDelivered, self: func() string { exe, _ := os.Executable(); return cxRun(exe) }, shows: "news before stop",
+	room: 4500,             // arbitrary: it puts what is longer than about 2,500 tokens into a file and shows the ends
 	hold: 25 * time.Second, // in code mode the model takes control back after about 30
 	stop: 45 * time.Second, // the outsider needs 10 to 40; what the user types meanwhile has to queue
 }
@@ -50,7 +51,12 @@ func codexCall(raw []byte) (Call, error) {
 	case "SessionStart":
 		c.Event = "start"
 	case "UserPromptSubmit":
-		c.Event, c.Text, c.User, c.Order = "news", in.Prompt, !cxLetter.MatchString(in.Prompt), true
+		c.Event, c.Text, c.Order = "news", cxClean(in.Prompt), true
+		// When the app gets it going again nothing is left of the text. A picture alone comes without any.
+		c.User = !cxLetter.MatchString(c.Text) && (c.Text != "" || in.Prompt == "")
+		if e := cxInput(Event{Kind: "user", Text: c.Text}); len(e) == 0 || e[0].Kind == "answer" {
+			c.Text, c.User, c.Replies = "", false, e
+		}
 	case "PreToolUse":
 		c.Event = "before"
 	case "PostToolUse":
@@ -67,19 +73,21 @@ func codexCall(raw []byte) (Call, error) {
 	return c, nil
 }
 
+// In code mode a refusal is an exception in a script that the model has written, and in real records one script in seven catches it.
+// So what the model has to read goes beside it, where no script gets to it, and the refusal only says that it is there.
 func codexAnswer(c Call, a Answer) (stdout []byte, stderr string, exit int) {
 	out, spec := cxObject{}, cxObject{}
 	if a.Show != "" {
 		out["systemMessage"] = a.Show
 	}
-	if a.Tell != "" && c.Event != "stop" && c.Event != "interrupt" {
-		spec["additionalContext"] = a.Tell
+	if text := a.Deny + a.Tell; text != "" && c.Event != "stop" && c.Event != "interrupt" {
+		spec["additionalContext"] = cxWhole(text)
 	}
 	switch {
 	case a.Wake != "":
-		out["decision"], out["reason"] = "block", a.Wake
+		out["decision"], out["reason"] = "block", cxWhole(a.Wake)
 	case a.Deny != "":
-		spec["permissionDecision"], spec["permissionDecisionReason"] = "deny", a.Deny
+		spec["permissionDecision"], spec["permissionDecisionReason"] = "deny", "agent-hub held this back: read its message first"
 	}
 	if len(spec) > 0 {
 		spec["hookEventName"] = map[string]string{"start": "SessionStart", "news": "UserPromptSubmit", "before": "PreToolUse", "after": "PostToolUse", "helper": "SubagentStart"}[c.Event]
@@ -92,12 +100,30 @@ func codexAnswer(c Call, a Answer) (stdout []byte, stderr string, exit int) {
 	return stdout, "", 0
 }
 
+const cxMost = 9900 // bytes. Measured on 0.172 and 0.180: of a text above 10,000 the model gets the two ends and the name of a file
+
+// cxWhole brings a text down to what the host hands on as it is. The longest lines give way, and each of them stays in part: what
+// stands in the middle of a brief is what the user has set.
+func cxWhole(text string) string {
+	lines := strings.Split(text, "\n")
+	for room := cxMost; len(text) > cxMost && room > cxMost/8; room -= room / 10 { // in characters, of one to four bytes
+		text = strings.Join(fit(lines, room, len(lines), 3), "\n") // the last ones say what to do now
+	}
+	return text
+}
+
 var (
 	cxSends = regexp.MustCompile(`(^|_)(collaboration)?(spawn_agent|create_thread)$`)
-	cxReads = regexp.MustCompile(`(^|_)(collaboration)?(update_plan|wait|wait_agent|list_agents|close_agent|view_image|write_stdin|get_goal)$`)
 	cxGoal  = regexp.MustCompile(`(^|_)(update|set)_goal`)
 	cxAsks  = regexp.MustCompile(`request_user_input(_async)?$`) // the app has the second
 )
+
+// The host's own tools that only look, as a hook is told of them: the name space and the name, with nothing in between. Read off the
+// hooks of 0.167, 0.172, 0.179 and 0.180, but webrun, which needs a login, in the source. No hook runs for write_stdin or wait.
+// Nobody has seen wait_agent and list_agents without a name space; older versions may have them so.
+var cxReads = []string{"view_image", "webrun", "tool_search", "get_goal", "get_context_remaining", "clocksleep", "clockcurr_time",
+	"multi_agent_v1wait_agent", "collaborationwait_agent", "collaborationlist_agents", "wait_agent", "list_agents", "list_agent_models",
+	"list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"}
 
 func codexKind(c Call) (what, target string) {
 	b, _ := json.Marshal(c.Input)
@@ -105,11 +131,7 @@ func codexKind(c Call) (what, target string) {
 	json.Unmarshal(b, &arg)
 	switch {
 	case c.Tool == "Bash":
-		if cmd := unwrap(arg.Command); readOnly(cmd) {
-			return "read", cmd
-		} else {
-			return "change", cmd
-		}
+		return "run", arg.Command
 	case c.Tool == "apply_patch":
 		var files []string
 		for l := range strings.SplitSeq(arg.Command, "\n") {
@@ -120,37 +142,31 @@ func codexKind(c Call) (what, target string) {
 		return "change", strings.Join(files, "\n")
 	case cxSends.MatchString(c.Tool):
 		return "send", arg.said()
-	case cxAsks.MatchString(c.Tool), cxGoal.MatchString(c.Tool) && bytes.Contains(b, []byte("blocked")):
-		return "question", string(b) // reporting a goal as blocked hands the work back to the user, like a question
-	case cxReads.MatchString(c.Tool), strings.HasPrefix(c.Tool, "mcp__") && mcpReads.MatchString(c.Tool[strings.LastIndex(c.Tool, "__")+2:]):
+	case cxAsks.MatchString(c.Tool), cxGoal.MatchString(c.Tool) && c.Input["status"] == "blocked":
+		return "question", firstOf(inquiry(c.Input), string(b)) // reporting a goal as blocked hands the work back to the user, like a question
+	case strings.HasPrefix(c.Tool, "mcp__"), listTool.MatchString(c.Tool):
+		return "run", c.Tool
+	case slices.Contains(cxReads, c.Tool):
 		return "read", c.Tool
 	}
-	return "change", firstOf(arg.said(), fields(c.Input), c.Tool)
+	return "change", c.Tool
 }
 
 // Keep the user's own provider: on an error the material is not sent anywhere else. The prompt goes
 // through stdin only. Run outside the project so its rules, old sessions and our own hooks stay out.
 func askCodex(ctx context.Context, exe, model, effort, prompt string) (string, error) {
-	dir, err := os.MkdirTemp("", "agent-hub-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(dir)
-	args := []string{"exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--disable", "hooks", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "apps", "--disable", "goals", "--disable", "shell_tool", "-c", "web_search=\"disabled\"", "-c", "mcp_servers={}", "-c", "approval_policy=\"never\"", "-c", "model_reasoning_effort=\"" + effort + "\"", "--output-last-message", "answer"}
+	args := []string{"exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--disable", "hooks", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "apps", "--disable", "goals", "--disable", "shell_tool", "-c", "web_search=\"disabled\"", "-c", "mcp_servers={}", "-c", "approval_policy=\"never\"", "-c", "model_reasoning_effort=\"" + effort + "\""}
 	if model != "" {
 		if strings.ContainsAny(model, " \r\n\t\"'&|<>^%!") || strings.HasPrefix(model, "-") {
 			return "", errors.New("invalid model name")
 		}
 		args = append(args, "--model", model)
 	}
-	cmd := exec.CommandContext(ctx, firstOf(exe, "codex"), append(args, "-")...)
-	cmd.Env = append(os.Environ(), "AGENT_HUB_OFF=1")
-	cmd.Dir = dir
-	quiet(cmd)
-	cmd.Stdin = strings.NewReader("Work only from the text below. Do not use tools, contact anyone or delegate. Reply with the final answer only.\n\n" + prompt)
-	cmd.WaitDelay = 2 * time.Second // arbitrary: do not wait for processes that inherited the pipe
-
-	if err = cmd.Run(); err != nil {
+	os.MkdirAll(liveDir(), 0o755)
+	// Not in a folder made for the call: Windows deletes none that a program still runs in.
+	b, _, err := putTo(ctx, "Work only from the text below. Do not use tools, contact anyone or delegate. Reply with the final answer only.\n\n"+prompt,
+		liveDir(), nil, firstOf(exe, "codex"), append(args, "-")...)
+	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -158,10 +174,6 @@ func askCodex(ctx context.Context, exe, model, effort, prompt string) (string, e
 		if e := new(exec.ExitError); errors.As(err, &e) {
 			return "", fmt.Errorf("codex exec failed (%d): check provider, model and login", e.ExitCode())
 		}
-		return "", err
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "answer"))
-	if err != nil {
 		return "", err
 	}
 	if len(bytes.TrimSpace(b)) == 0 {

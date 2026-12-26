@@ -7,7 +7,7 @@ import (
 
 const flatBrief = `{"want":"A flat they can move into in June","bar":[{"must":"Under 1200 a month","quote":"nothing over 1200","there":"no"},{"must":"A balcony","quote":"with a big balcony","there":"claimed"}],
 "size":"work","tell_them":"You want a flat for June, nothing over 1200.","look_first":"whether the agency takes a dog",
-"holds":[{"rule":"no agency fees","quote":"I will not pay an agency","until":"they agree to a fee","looks_like":["*/agency/","send_message","x"]},{"rule":"no ground floor","quote":"never a ground floor","until":""}],
+"holds":[{"rule":"no agency fees","quote":"I will not pay an agency","until":"they agree to a fee"},{"rule":"no ground floor","quote":"never a ground floor","until":""}],
 "do":[{"result":"The agency's answer about the dog","can_start":true,"who":"helper"},{"result":"Letters to landlords","good":"names the dog","can_start":false,"who":"you"}]}`
 
 func TestBriefQuotes(t *testing.T) {
@@ -23,25 +23,36 @@ func TestBriefQuotes(t *testing.T) {
 		t.Error("a rule nobody set is still in force", b.Holds)
 	}
 	s := b.String()
-	for _, want := range []string{`Under 1200 a month — "nothing over 1200" [not there yet]`, "In force until they agree to a fee: no agency fees", "Now, side by side:\n- The agency's answer about the dog [hand it to a helper]", "Only after that:\n- Letters to landlords [you do it yourself] Good when: names the dog"} {
+	for _, want := range []string{"Under 1200 a month — \"nothing over 1200\"\n", "In force until they agree to a fee: no agency fees", "Now, side by side:\n- The agency's answer about the dog [hand it to a helper]", "Only after that:\n- Letters to landlords [you do it yourself] Good when: names the dog"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in\n%s", want, s)
-		}
-	}
-	breaks := func(action string) bool { h, _ := b.breaks(action); return h != nil }
-	if !breaks(`Write C:\flat\Agency\contract.md`) || breaks(`Write C:\flat\xylophone.md`) || breaks("Bash python budget.py") {
-		t.Error("breaks must see the limit, and nothing by a single letter")
-	}
-	// Two letters say nothing, two Chinese characters are a word.
-	short := Brief{Holds: []Hold{{Rule: "the lease stays as it is", Looks: []string{"le", "约", "租约"}}}}
-	for action, want := range map[string]bool{"Bash python file.py\n# 改租约的日期": true, "Bash python file.py\n# 预约看房": false} {
-		if h, _ := short.breaks(action); (h != nil) != want {
-			t.Errorf("%q: %v", action, h)
 		}
 	}
 	// The way is the session's own until it has stopped.
 	if s := b.at(atNews).String(); strings.Contains(s, "about the dog") || !strings.Contains(s, "nothing over 1200") {
 		t.Error("told how to go on, or not what they want:", s)
+	}
+}
+
+// What has to stop is theirs to say. When they have just said so the session reads it before it does anything else.
+func TestTheySayStop(t *testing.T) {
+	for again, heard := range map[string]bool{"true": true, "false": false} {
+		b, err := parseBrief(`{"want":"A garden party in May","bar":[{"must":"Everybody sits"}],"again":`+again+`,"drop":"a third plan of the tables","show":"the second plan"}`, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := b.at(atNews).String(); strings.Contains(s, "Stop: a third plan") != heard || strings.Contains(s, "the second plan") {
+			t.Error("they told it to stop:", again, "and it reads", s)
+		}
+	}
+	asked := func(kind string) string {
+		return Material{Events: []Event{{Kind: "user", Text: "A garden party in May"}, {Kind: kind, Text: "No more plans"}}}.text(atNews)
+	}
+	if s := asked("user"); !strings.Contains(s, "what they have just told it to stop") {
+		t.Error("the outsider does not know that it may pass this on:", s)
+	}
+	if s := asked("peer"); !strings.Contains(s, "leave out drop") {
+		t.Error("another session cannot stop it in their name:", s)
 	}
 }
 
@@ -81,11 +92,8 @@ func TestCarry(t *testing.T) {
 	if s := b.String(); !strings.Contains(s, "Still owed to them from before:\n- Under 1200 a month") || !strings.Contains(s, "- A balcony") || !strings.Contains(s, "no agency fees") {
 		t.Error("another topic, and what they said before is forgotten:", s)
 	}
-	if h, _ := b.breaks("Write flat/agency/contract.md"); h == nil {
-		t.Error("the limit does not hold any more")
-	}
 	list := strings.Join(b.standing(), "\n")
-	if !strings.HasPrefix(list, "1. owed: Under 1200") || !strings.Contains(list, "3. owed: Takes the piano") || !strings.Contains(list, "4. limit: In force until they agree to a fee") {
+	if !strings.HasPrefix(list, "1. owed: Under 1200") || !strings.Contains(list, "3. owed since ") || !strings.Contains(list, ": Takes the piano") || !strings.Contains(list, "4. limit: In force until they agree to a fee") {
 		t.Fatal(list)
 	}
 	b = next(b, `"done_with":[2,"4"],`)
@@ -102,10 +110,10 @@ func TestCarry(t *testing.T) {
 	}
 	// More at once than a session can keep in view: it reads the first ones, and the rest is not lost.
 	many := Brief{Want: "A wedding", Bar: []Demand{{Must: "a"}, {Must: "b"}, {Must: "c"}, {Must: "d"}, {Must: "e"}, {Must: "f", There: "seen"}, {Must: "g"}, {Must: "h"}}}.carry(flat)
-	if s := many.String(); len(many.Bar) != barMax || len(many.open()) != 9 || strings.Contains(s, "- f") || !strings.Contains(s, "from before:\n- Under 1200") || !strings.Contains(s, "- h [not there yet]") {
+	if s := many.String(); len(many.Bar) != barMax || len(many.open()) != 9 || strings.Contains(s, "- f") || !strings.Contains(s, "from before:\n- Under 1200") || !strings.Contains(s, "- h (not their words)\n") {
 		t.Error("lost, or the session has to read all of it:", s)
 	}
-	if many = (Brief{Want: "A cake", Bar: []Demand{{Must: "i"}}}).carry(many); len(many.open()) != 10 || !strings.Contains(many.String(), "from before:\n- Under 1200") || !strings.Contains(many.String(), "\n- and 4 more\n") {
+	if many = (Brief{Want: "A cake", Bar: []Demand{{Must: "i"}}}).carry(many); len(many.open()) != 10 || !strings.Contains(many.String(), "from before:\n- Under 1200") || !strings.Contains(many.String(), "\n- and also: b; c; d; e\n") {
 		t.Error("what was said first has to come first:", many.String())
 	}
 }

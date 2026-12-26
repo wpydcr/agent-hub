@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -45,21 +47,29 @@ func cxOwn(exe string) (string, error) {
 	return exe, nil
 }
 
-// Keep unknown fields and the position of every other handler: the host keys its trust records by
-// group and handler index. When ownership is unclear, stop rather than touch another plugin.
-func cxPlan(exe string, old []byte) ([]byte, error) {
-	doc := cxObject{"hooks": cxObject{}}
+func cxDoc(old []byte) (doc, groups cxObject, err error) {
+	doc = cxObject{"hooks": cxObject{}}
 	if old != nil {
 		doc = nil
 		d := json.NewDecoder(bytes.NewReader(old))
 		d.UseNumber()
 		if d.Decode(&doc) != nil || d.Decode(new(any)) != io.EOF {
-			return nil, errors.New("hooks.json is not valid JSON; nothing changed")
+			return nil, nil, errors.New("hooks.json is not valid JSON; nothing changed")
 		}
 	}
 	groups, ok := doc["hooks"].(cxObject)
 	if !ok {
-		return nil, errors.New("hooks.json has no hooks object; nothing changed")
+		return nil, nil, errors.New("hooks.json has no hooks object; nothing changed")
+	}
+	return doc, groups, nil
+}
+
+// Keep unknown fields and the position of every other handler: the host keys its trust records by
+// group and handler index. When ownership is unclear, stop rather than touch another plugin.
+func cxPlan(exe string, old []byte) ([]byte, error) {
+	doc, groups, err := cxDoc(old)
+	if err != nil {
+		return nil, err
 	}
 	changed := false
 	for _, name := range cxEvents {
@@ -105,29 +115,145 @@ func cxPlan(exe string, old []byte) ([]byte, error) {
 			changed = true
 		}
 	}
-	// Older versions hooked events we no longer use. Drop ours only when it is the last group, so no
-	// other handler changes position.
-	for name, v := range groups {
-		list, _ := v.([]any)
-		if len(list) == 0 || slices.Contains(cxEvents, name) {
-			continue
-		}
-		g, _ := list[len(list)-1].(cxObject)
-		hs, _ := g["hooks"].([]any)
-		if len(hs) != 1 {
-			continue
-		}
-		if h, _ := hs[0].(cxObject); h["statusMessage"] == "agent-hub: "+name {
-			groups[name], changed = list[:len(list)-1], true
-			if len(list) == 1 {
-				delete(groups, name)
+	for name := range groups { // older versions hooked events we no longer use
+		if !slices.Contains(cxEvents, name) {
+			gone, err := cxDrop(groups, name)
+			if err != nil {
+				return nil, err
 			}
+			changed = changed || gone
 		}
 	}
 	if !changed {
 		return nil, nil
 	}
-	return json.MarshalIndent(doc, "", "  ")
+	return cxOver(old, doc), nil
+}
+
+// cxWithout takes out every hook that we have written. Nil: there is none.
+func cxWithout(old []byte) ([]byte, error) {
+	doc, groups, err := cxDoc(old)
+	changed := false
+	for name := range groups {
+		gone, e := cxDrop(groups, name)
+		changed, err = changed || gone, errors.Join(err, e)
+	}
+	if err != nil || !changed {
+		return nil, err
+	}
+	return cxOver(old, doc), nil
+}
+
+// cxDrop takes our hook for one event out. An empty group stays where others stand behind it: they keep their position.
+func cxDrop(groups cxObject, name string) (gone bool, err error) {
+	list, _ := groups[name].([]any)
+	for i := len(list) - 1; i >= 0; i-- {
+		g, _ := list[i].(cxObject)
+		hs, _ := g["hooks"].([]any)
+		if !slices.ContainsFunc(hs, func(v any) bool {
+			h, _ := v.(cxObject)
+			command, _ := h["command"].(string)
+			return h["statusMessage"] == "agent-hub: "+name && strings.HasSuffix(command, " hook codex "+name)
+		}) {
+			continue
+		}
+		if len(hs) > 1 {
+			return false, fmt.Errorf("%s: our handler shares a group; separate it first", name)
+		}
+		if gone = true; i == len(list)-1 {
+			list = list[:i]
+		} else {
+			list[i] = cxObject{"hooks": []any{}}
+		}
+	}
+	if gone {
+		groups[name] = list
+	}
+	if gone && len(list) == 0 {
+		delete(groups, name)
+	}
+	return gone, nil
+}
+
+// cxOver returns the text of the file with doc in it.
+func cxOver(old []byte, doc cxObject) []byte {
+	body := bytes.TrimSpace(old)
+	if !bytes.Contains(body, []byte("\n")) { // all on one line, where nobody would find theirs among ours
+		var b bytes.Buffer
+		json.Indent(&b, body, "", "  ")
+		old, body = b.Bytes(), b.Bytes()
+	}
+	return bytes.Replace(old, body, []byte(cxPatch(body, doc, "")), 1)
+}
+
+// cxPatch writes v over old, the text it was read from. What has not changed stays as people wrote it: the order, the
+// spaces and every & and <.
+func cxPatch(old []byte, v any, indent string) string {
+	var was any
+	d := json.NewDecoder(bytes.NewReader(old))
+	d.UseNumber()
+	if d.Decode(&was) == nil && reflect.DeepEqual(was, v) {
+		return string(old)
+	}
+	object, isObject := v.(cxObject)
+	list, isList := v.([]any)
+	if !isObject && !isList {
+		return cxJSON(v)
+	}
+	rest, open, shut := maps.Clone(object), "{", "}"
+	place := func(i int) string { return fmt.Sprintf("%9d", i) } // sorts like the number
+	if isList {
+		rest, open, shut = cxObject{}, "[", "]"
+		for i, x := range list {
+			rest[place(i)] = x
+		}
+	}
+	from, text, tail, inner := 1, "", "\n"+indent, indent+"  "
+	if bytes.HasPrefix(old, []byte(open)) {
+		d = json.NewDecoder(bytes.NewReader(old))
+		d.Token()
+		for i := 0; d.More(); i++ {
+			name := place(i)
+			if isObject {
+				t, _ := d.Token()
+				name = t.(string)
+			}
+			var raw json.RawMessage
+			d.Decode(&raw)
+			to := int(d.InputOffset())
+			lead := string(old[from : to-len(raw)])
+			if from = to; i > 0 && text == "" { // what stood before it is gone, so the comma goes too
+				_, lead, _ = strings.Cut(lead, ",")
+			}
+			if x, ok := rest[name]; ok {
+				text += lead + cxPatch(raw, x, inner)
+				delete(rest, name)
+			}
+			tail = string(old[to : len(old)-1])
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(rest)) {
+		if text != "" {
+			text += ","
+		}
+		if text += "\n" + inner; isObject {
+			text += cxJSON(name) + ": "
+		}
+		text += cxPatch(nil, rest[name], inner)
+	}
+	if text == "" {
+		tail = ""
+	}
+	return open + text + tail + shut
+}
+
+// cxJSON leaves & and < as they are: people read them, and Codex does not know them as \u0026 in the name of a setting.
+func cxJSON(v any) string {
+	var b strings.Builder
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	e.Encode(v)
+	return strings.TrimSpace(b.String())
 }
 
 func codexHome() string {
@@ -143,7 +269,8 @@ func cxStale(exe string) bool {
 		return false
 	}
 	b, err := cxPlan(exe, old)
-	return err == nil && b != nil
+	ours, _ := cxWithout(old) // none: the user has taken them out, and this session began before that
+	return err == nil && b != nil && ours != nil
 }
 
 func installCodex(exe string) (string, error) {
@@ -174,27 +301,7 @@ func installCodex(exe string) (string, error) {
 		return "", err
 	}
 	if b != nil {
-		f, err := os.CreateTemp(home, ".hooks-*")
-		if err != nil {
-			return "", err
-		}
-		defer os.Remove(f.Name())
-		_, err = f.Write(b)
-		closeErr := f.Close()
-		if err != nil {
-			return "", err
-		}
-		if closeErr != nil {
-			return "", closeErr
-		}
-		if st, e := os.Lstat(path); e == nil && !st.Mode().IsRegular() {
-			return "", errors.New("hooks.json is not a regular file")
-		}
-		now, e := os.ReadFile(path)
-		if (e != nil && !os.IsNotExist(e)) || !bytes.Equal(now, old) {
-			return "", errors.New("hooks.json changed while we were writing; try again")
-		}
-		if err = os.Rename(f.Name(), path); err != nil {
+		if err = cxWrite(path, old, b); err != nil {
 			return "", err
 		}
 	}
@@ -206,13 +313,75 @@ func installCodex(exe string) (string, error) {
 	if err != nil {
 		return "Hooks written, but trust is not confirmed. Check /hooks in Codex.", err
 	}
-	return "Codex now trusts the agent-hub hooks. " + cxCompact(call, home) + "If you use the desktop app, quit it fully and open it again. It is there in threads opened as “Codex”; those opened as “ChatGPT” run with OpenAI, not on this computer, and run no hooks.", nil
+	return "Codex now trusts the agent-hub hooks. " + cxCompact(call, home) + "They run in every session you open from now on, not in those already open. In the app, open it as “Codex”: what you open as “ChatGPT” or “Work” is run from OpenAI's servers, and no hook on this computer runs there.", nil
+}
+
+// removeCodex takes our hooks out of Codex again, and the trust that was written for them.
+func removeCodex() (string, error) {
+	home := codexHome()
+	path := filepath.Join(home, "hooks.json")
+	old, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	b, err := cxWithout(old)
+	if err != nil {
+		return "", err
+	}
+	if b == nil {
+		return "There are no agent-hub hooks in " + path + ".", nil
+	}
+	// Their names have to be asked for while they are still there.
+	var edits []cxObject
+	call, stop, failed := cxServer(home)
+	if failed == nil {
+		defer stop()
+		var hooks []cxHook
+		hooks, failed = cxList(call, home)
+		for _, h := range hooks {
+			if name, ok := strings.CutPrefix(h.StatusMessage, "agent-hub: "); ok && h.Source == "user" && strings.HasSuffix(h.Command, " hook codex "+name) {
+				edits = append(edits, cxObject{"keyPath": "hooks.state." + cxJSON(h.Key), "mergeStrategy": "replace", "value": nil})
+			}
+		}
+	}
+	if err = cxWrite(path, old, b); err != nil {
+		return "", err
+	}
+	if failed == nil && len(edits) > 0 {
+		failed = call("config/batchWrite", cxObject{"edits": edits}, nil)
+	}
+	said := "The agent-hub hooks are out of " + path + ". Sessions you open from now on are without them; those already open keep theirs."
+	if failed != nil {
+		said += fmt.Sprintf(" The lines that say you trust them are still in %s (%v). They do nothing any more.", filepath.Join(home, "config.toml"), failed)
+	}
+	return said, nil
+}
+
+// cxWrite puts b in the place of old, unless somebody else has changed the file meanwhile.
+func cxWrite(path string, old, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".hooks-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(b)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if st, e := os.Lstat(path); e == nil && !st.Mode().IsRegular() {
+		return errors.New("hooks.json is not a regular file")
+	}
+	now, e := os.ReadFile(path)
+	if (e != nil && !os.IsNotExist(e)) || !bytes.Equal(now, old) {
+		return errors.New("hooks.json changed while we were writing; try again")
+	}
+	return os.Rename(f.Name(), path)
 }
 
 type cxCall = func(method string, params, result any) error
 
-// cxServer starts Codex's own config service. Called only when the user installs, never from a hook.
-func cxServer(home string) (call cxCall, stop func(), err error) {
+// cxServer starts Codex's own config service. Called only when the user installs or removes, never from a hook.
+var cxServer = func(home string) (call cxCall, stop func(), err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second) // arbitrary: total time for the host to start and answer
 	cmd := exec.CommandContext(ctx, "codex", "app-server")
 	cmd.Env = append(os.Environ(), "CODEX_HOME="+home)
@@ -309,24 +478,30 @@ func cxCompact(call cxCall, home string) string {
 	return fmt.Sprintf("Sessions now cut down their memory at about %d tokens. Set in %s, where 0 is not set: %s. With some models a request above 272000 tokens uses up more of the plan. Change the numbers there if you want others, agent-hub will not touch them again. ", compactAt, file, strings.Join(said, ", "))
 }
 
+type cxHook struct {
+	Key, Source, SourcePath, EventName, StatusMessage, CurrentHash, Command, TrustStatus, HandlerType string
+	Enabled, Async                                                                                    bool
+	Matcher                                                                                           *string
+}
+
+func cxList(call cxCall, home string) ([]cxHook, error) {
+	var list struct{ Data []struct{ Hooks []cxHook } }
+	if err := call("hooks/list", cxObject{"cwds": []string{home}}, &list); err != nil {
+		return nil, err
+	}
+	if len(list.Data) != 1 {
+		return nil, errors.New("codex app-server returned no hook list")
+	}
+	return list.Data[0].Hooks, nil
+}
+
 // cxTrust uses the host's own config API: hashes are read, not computed, and no other command or project
 // is touched.
 func cxTrust(call cxCall, home, exe string) (err error) {
 	for pass := 0; pass < 2; pass++ {
-		var list struct {
-			Data []struct {
-				Hooks []struct {
-					Key, Source, SourcePath, EventName, StatusMessage, CurrentHash, Command, TrustStatus, HandlerType string
-					Enabled, Async                                                                                    bool
-					Matcher                                                                                           *string
-				}
-			}
-		}
-		if err = call("hooks/list", cxObject{"cwds": []string{home}}, &list); err != nil {
+		hooks, err := cxList(call, home)
+		if err != nil {
 			return err
-		}
-		if len(list.Data) != 1 {
-			return errors.New("codex app-server returned no hook list")
 		}
 		var edits []cxObject
 		expected, err := os.Stat(filepath.Join(home, "hooks.json"))
@@ -335,7 +510,7 @@ func cxTrust(call cxCall, home, exe string) (err error) {
 		}
 		for _, name := range cxEvents {
 			count := 0
-			for _, h := range list.Data[0].Hooks {
+			for _, h := range hooks {
 				if h.Source != "user" || h.StatusMessage != "agent-hub: "+name || !strings.EqualFold(h.EventName, name) {
 					continue
 				}
@@ -353,8 +528,7 @@ func cxTrust(call cxCall, home, exe string) (err error) {
 				if pass > 0 {
 					return fmt.Errorf("%s is not trusted", name)
 				}
-				k, _ := json.Marshal(h.Key)
-				edits = append(edits, cxObject{"keyPath": "hooks.state." + string(k) + ".trusted_hash", "mergeStrategy": "upsert", "value": h.CurrentHash})
+				edits = append(edits, cxObject{"keyPath": "hooks.state." + cxJSON(h.Key) + ".trusted_hash", "mergeStrategy": "upsert", "value": h.CurrentHash})
 			}
 			if count != 1 {
 				return fmt.Errorf("%s is registered %d times", name, count)

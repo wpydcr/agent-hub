@@ -1,7 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"os"
+	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -13,10 +21,11 @@ type Call struct {
 	Dir     string
 	Record  string // raw session record
 	Model   string
-	Text    string // news: what arrived; stop: the last reply
-	User    bool   // news: the user typed it, not a helper, a timer or another session
-	Order   bool   // news: another session wrote, not a helper
-	Tool    string // before, after
+	Text    string  // news: what arrived; stop: the last reply
+	User    bool    // news: the user typed it, not a helper, a timer or another session
+	Replies []Event // news: it is what they said to questions of the session, and Text is empty
+	Order   bool    // news: another session wrote, not a helper
+	Tool    string  // before, after
 	Input   map[string]any
 	Running []Job // stop: helpers and commands still going
 }
@@ -48,13 +57,44 @@ type host struct {
 	exe func() string
 	// silent: the host does not tell us when a helper reports; we look into the record.
 	silent bool
+	// wait is its tool to wait for helpers, where none of them gets a session going again that has stopped.
+	wait string
 	// delivered: was the model given a result since that place in the record? nil: the host tells us, with
 	// a batch event.
 	delivered func(record string, from int64) bool
 	// settle does what has to be done once on this computer and returns what to tell the user. May be nil.
 	settle func() string
 	// self is how a session there calls this program. nil: by its name.
-	self func() string
-	hold time.Duration // longest a hook may hold an action
-	stop time.Duration // longest the stop hook waits for the verdict
+	self  func() string
+	shows string        // the events at which a line for the user gets to them
+	room  int           // how much of what a session gets when it begins the host hands on in one piece; 0: roomMax
+	hold  time.Duration // longest a hook may hold an action
+	stop  time.Duration // longest the stop hook waits for the verdict
+}
+
+// calls are the questions under way. The program waits for them before it ends: one that was given up goes on until
+// somebody stops it, and the user pays for the answer.
+var calls sync.WaitGroup
+
+// putTo runs the program of a host that answers one question, and stops all of it when the question is given up.
+// said is what it answers, errs whatever else it writes.
+func putTo(ctx context.Context, question, dir string, env []string, exe string, args ...string) (said []byte, errs string, err error) {
+	calls.Add(1)
+	defer calls.Done()
+	c := exec.CommandContext(ctx, exe, args...)
+	c.Dir, c.Env, c.Stdin = dir, append(append(os.Environ(), "AGENT_HUB_OFF=1"), env...), strings.NewReader(question)
+	quiet(c)
+	c.Cancel = func() error { // npm installs a script: when only that one ends, the program it has started goes on
+		if runtime.GOOS != "windows" {
+			return c.Process.Signal(syscall.SIGTERM) // the script passes it on
+		}
+		kill := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(c.Process.Pid))
+		quiet(kill)
+		return kill.Run()
+	}
+	c.WaitDelay = 2 * time.Second // arbitrary: do not wait for processes that inherited the pipe
+	var more bytes.Buffer
+	c.Stderr = &more
+	said, err = c.Output()
+	return said, more.String(), err
 }

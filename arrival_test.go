@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,13 +9,12 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"unicode/utf16"
 )
 
 // A session in the Codex app: hooks run for what the user types and for nothing else that arrives.
 func onCodex(t *testing.T) *stage {
 	st := onStage(t)
-	st.h.read, st.h.kind, st.h.origin, st.h.silent, st.h.delivered = readCodex, codexKind, originCodex, true, cxDelivered
+	st.h.read, st.h.kind, st.h.origin, st.h.silent, st.h.wait, st.h.delivered, st.h.shows, st.h.room = readCodex, codexKind, originCodex, true, codex.wait, cxDelivered, codex.shows, codex.room
 	os.WriteFile(st.path, []byte(`{"type":"session_meta","payload":{"id":"s1"}}`+"\n"), 0o600)
 	return st
 }
@@ -67,15 +65,17 @@ func TestOpenedByAnother(t *testing.T) {
 	}
 }
 
-// What it has worked on already is not new to a session that agent-hub sees for the first time. And two
-// hooks at the same moment write one letter down once.
+// What it has worked on already is not news when agent-hub comes upon a session for the first time: it looks at
+// all of it once. And two hooks at the same moment write one letter down once.
 func TestOldLetters(t *testing.T) {
 	st := onCodex(t)
 	st.letter("Plan the wedding dinner: no nuts, in anything")
 	st.ran("cat guests.txt", "80 guests")
-	if a := st.write("menu.md"); a.Deny != "" || st.state().Seq != 0 {
-		t.Error("it has to think about a letter it is done with:", a.Deny)
+	if st.write("menu.md"); st.calls.Load() != 1 || strings.Contains(st.asked.Load().(string), "What has just arrived") {
+		t.Error("a letter it is done with counts as new, or nobody looks at a session that was there before:", st.calls.Load())
 	}
+	st.write("menu.md")
+	seq := st.state().Seq
 	st.letter("No fish either")
 	after := Call{Event: "after", Session: "s1", Dir: st.root, Record: st.path}
 	slow := st.h
@@ -84,30 +84,33 @@ func TestOldLetters(t *testing.T) {
 		gate(st.h, after)
 		return evs, next, err
 	}
-	if gate(slow, after); st.state().Seq != 1 {
-		t.Errorf("one letter was written down %d times", st.state().Seq)
+	if gate(slow, after); st.state().Seq != seq+1 {
+		t.Errorf("one letter was written down %d times", st.state().Seq-seq)
 	}
 }
 
-// Woken three times, it was given up. A letter or a timer gives it another chance; nothing but its own
-// result ends that.
+// Sent back, it did nothing about it, so it is let go. A timer, or a letter of the session that launched it, gives it
+// another chance, however often: nothing else gives it work.
 func TestLookedAtAgain(t *testing.T) {
 	for name, arrive := range map[string]func(*stage){"a letter": func(st *stage) { st.letter("How far is the dinner?") }, "a timer": (*stage).timer} {
 		st := onCodex(t)
 		st.reply.Store(dinnerBrief)
 		st.letter("Plan the wedding dinner: no nuts, in anything")
 		st.write("menu.md")
-		for range wokenMax + 1 {
+		for range 3 {
 			st.call("stop", Call{Text: "The dinner is under way."})
 		}
-		if n := st.state().Woken; n != wokenMax {
+		if n := st.state().Woken; n != 1 {
 			t.Fatal(name, n)
 		}
-		arrive(st)
-		if a := st.call("stop", Call{Text: "Goal: the wedding dinner. It is under way."}); !strings.Contains(a.Wake, "A menu without nuts") {
-			t.Errorf("after %s it says how things stand and stops, and nobody looks: %+v", name, a)
+		for i := range roundsMax + 1 {
+			arrive(st)
+			if a := st.call("stop", Call{Text: "Goal: the wedding dinner. It is under way."}); !strings.Contains(a.Wake, "A menu without nuts") {
+				t.Fatalf("after %s it says how things stand and stops, and nobody looks: %d %+v", name, i, a)
+			}
 		}
 		st.reply.Store(`{"leave": true}`)
+		st.write("menu.md")
 		if st.call("stop", Call{Text: "The menu is in menu.md, no nuts."}); !st.state().Done {
 			t.Fatal(name, st.state())
 		}
@@ -184,40 +187,19 @@ func TestNobodyStarted(t *testing.T) {
 	}
 }
 
-func psEncoded(s string) string {
-	var b []byte
-	for _, u := range utf16.Encode([]rune(s)) {
-		b = append(b, byte(u), byte(u>>8))
-	}
-	return base64.StdEncoding.EncodeToString(b)
-}
-
-// Some call everything through PowerShell in Base64. What counts is the script, not the call.
-func TestUnwrap(t *testing.T) {
-	look, act := psEncoded("Get-Content '菜单.md' | Select-Object -First 5"), psEncoded("Remove-Item old-menu.md; Write-Output '好了'")
+// A command is named by what it does and in the words it was written in, not by what gets things ready for it.
+func TestNamedByWhatItDoes(t *testing.T) {
 	for cmd, want := range map[string]string{
-		`. 'C:\tools\run.ps1' -SessionId 's1' -EncodedScript '` + look + `'`: "Get-Content '菜单.md' | Select-Object -First 5",
-		"powershell -NoProfile -enc " + act:                                  "Remove-Item old-menu.md; Write-Output '好了'",
-		"cd shop; pwsh -EncodedCommand " + look + " ; rm x":                  "cd shop;Get-Content '菜单.md' | Select-Object -First 5; rm x",
-		"grep -e AAAABBBBCCCCDDDDEEEE menu.md":                               "grep -e AAAABBBBCCCCDDDDEEEE menu.md",
-		"openssl enc -d -in Zk4v9Qm2Lx8Rt6Wp1Ns7":                            "openssl enc -d -in Zk4v9Qm2Lx8Rt6Wp1Ns7",
-		"git log --oneline":                                                  "git log --oneline",
+		"cd shop && rm old-menu.md": "rm old-menu.md",
+		`$ErrorActionPreference='Stop'; Set-Location 'D:\shop'; Get-ChildItem menus -ErrorAction SilentlyContinue`: "Get-ChildItem menus -ErrorAction SilentlyContinue",
+		"cd shop": "cd shop",
 	} {
-		if got := unwrap(cmd); got != want {
-			t.Errorf("%s\n  is %q\nwant %q", cmd, got, want)
-		}
-	}
-	for script, looks := range map[string]bool{look: true, act: false} {
-		cmd := `. 'C:\tools\run.ps1' -SessionId 's1' -EncodedScript '` + script + `'`
-		for _, k := range []func(Call) (string, string){codexKind, claudeKind} {
-			if what, target := k(Call{Tool: "Bash", Input: map[string]any{"command": cmd}}); (what == "read") != looks || !strings.Contains(target, "menu") && !strings.Contains(target, "菜单") {
-				t.Error(what, target)
+		row, _ := json.Marshal(cxObject{"type": "event_msg", "payload": cxObject{"type": "item_completed", "item": cxObject{"type": "CommandExecution", "id": "x", "command": []string{"pwsh", "-Command", cmd}, "status": "completed"}}})
+		for host, evs := range map[string][]Event{"claude": ccCall(ccBlock{Name: "PowerShell", Input: cxObject{"command": cmd}}, time.Now()), "codex": cxRead(t, cxSample(t, string(row)))} {
+			if len(evs) != 1 || evs[0].title() != want {
+				t.Errorf("%s: %s\n  is %v\nwant %q", host, cmd, evs, want)
 			}
 		}
-	}
-	evs := cxRead(t, cxSample(t, `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"x","command":["pwsh","-Command","$ErrorActionPreference='Stop'; Set-Location 'D:\\shop'; powershell -enc `+act+`"],"status":"completed","exit_code":0}}}`))
-	if len(evs) != 1 || !strings.HasPrefix(evs[0].title(), "Remove-Item old-menu.md") {
-		t.Error(evs)
 	}
 }
 
@@ -296,7 +278,9 @@ func TestBelow(t *testing.T) {
 		"silent":        {func(s *State) { s.Active = hour(1) }, "no sign of it for 60 min"},
 		"died":          {func(s *State) { s.Active, s.Record = hour(1), broken }, "ended with an error 60 min ago: Selected model is at capacity."},
 		"at work":       {func(s *State) { s.Active = time.Now() }, ""},
-		"waits":         {func(s *State) { s.Active, s.Ended, s.Waits = hour(1), hour(1), true }, ""},
+		"waits":         {func(s *State) { s.Active, s.Ended, s.Waits = time.Now(), hour(1), true }, ""},
+		"waited":        {func(s *State) { s.Active, s.Ended, s.Waits = hour(5), hour(5), true }, "no sign of it for 5.0 h"}, // the app was closed meanwhile
+		"days ago":      {func(s *State) { s.Active, s.Ended = hour(96), hour(96) }, "stopped 4 days ago; not there yet: No nuts anywhere"},
 	} {
 		st := onCodex(t)
 		st.reply.Store(dinnerBrief)
@@ -307,7 +291,7 @@ func TestBelow(t *testing.T) {
 		if !st.state().Done {
 			t.Fatal(name, st.state())
 		}
-		change("claude", "s1", func(s *State) { s.Looked = hour(2) })
+		change("claude", "s1", func(s *State) { s.Looked = hour(100) })
 		b, _ := parseBrief(dinnerBrief, nil)
 		change("codex", "kitchen", func(s *State) {
 			s.Up, s.Brief, s.N = "/records/rollout-s1.jsonl", b, 1
@@ -354,5 +338,54 @@ func TestWhoLaunched(t *testing.T) {
 	}
 	if l, _ := (State{Host: "codex", ID: "waiter"}).below(); len(l) != 0 {
 		t.Error("somebody else's:", l)
+	}
+}
+
+// The hook that brings their message was killed, or never ran. The message is in the record.
+func TestHookThatNeverRan(t *testing.T) {
+	said := func(st *stage, at time.Time, text string) {
+		if st.h.silent {
+			st.line(cxSaid(at, text))
+		} else {
+			st.line(cxObject{"type": "user", "timestamp": at.UTC().Format(time.RFC3339Nano), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": text}})
+		}
+	}
+	for _, codex := range []bool{false, true} {
+		st := onStage(t)
+		if codex {
+			st = onCodex(t)
+		}
+		st.reply.Store(moveBrief)
+		st.call("news", Call{User: true, Text: "# Files they had open: todo.md\nMove the clinic."})
+		said(st, time.Now(), "Move the clinic.") // not all that the hook got to see
+		st.call("news", Call{User: true, Text: "And the piano."})
+		change("claude", "s1", func(s *State) { s.Said[len(s.Said)-1].At = time.Now().Add(-time.Minute) })
+		said(st, time.Now().Add(time.Minute), "And the piano.") // it had to wait in line
+		st.write("todo.md")
+		st.call("batch", Call{})
+		if l := fmt.Sprint(st.state().Said); strings.Count(l, "the piano") != 1 || strings.Count(l, "Move the clinic") != 1 {
+			t.Errorf("on Codex %v: one message was taken for two: %v", codex, l)
+		}
+		st.ran("ls", "todo.md")
+		said(st, time.Now().Add(time.Hour), "We have to open by March")
+		if a := st.write("todo.md"); !strings.Contains(a.Deny, "What they want") || !strings.Contains(fmt.Sprint(st.state().Said), "open by March") {
+			t.Errorf("on Codex %v: it goes on as if they had said nothing: %+v", codex, a)
+		}
+	}
+}
+
+// What the user types into a session on Codex, as the app writes it down.
+func cxSaid(at time.Time, text string) any {
+	return cxObject{"type": "response_item", "timestamp": at.UTC().Format(time.RFC3339Nano), "payload": cxObject{"type": "message", "role": "user", "content": []any{cxObject{"type": "input_text", "text": text}},
+		"internal_chat_message_metadata_passthrough": cxObject{"content_item_metadata": []any{cxObject{"provenance": cxObject{"type": "user"}}}}}}
+}
+
+// Opened under a folder that is no project, it still belongs to the one it was opened in.
+func TestMovedToNoProject(t *testing.T) {
+	st := onStage(t)
+	st.call("start", Call{})
+	gate(st.h, Call{Event: "start", Session: "s1", Dir: t.TempDir(), Record: st.path})
+	if s := st.state(); !samePath(s.Root, st.root) {
+		t.Error("its results go to", s.Root)
 	}
 }

@@ -69,23 +69,36 @@ func TestClaudeKind(t *testing.T) {
 	}{
 		{"Read", cxObject{"file_path": "/trip/notes.md"}, "read"},
 		{"Write", cxObject{"file_path": "/trip/plan.md"}, "change"},
-		{"Bash", cxObject{"command": "cd /trip && grep -n lift hotels.csv | head -5 2>/dev/null"}, "read"},
-		{"Bash", cxObject{"command": "grep lift hotels.csv > short.csv"}, "change"},
-		{"Bash", cxObject{"command": "git -C /trip log --oneline -3; git push"}, "change"},
-		{"Bash", cxObject{"command": "curl -s https://example.org/lifts"}, "read"},
-		{"Bash", cxObject{"command": "python book.py"}, "change"},
+		{"Bash", cxObject{"command": "grep -n lift hotels.csv"}, "run"},
+		{"PowerShell", cxObject{"command": "python book.py"}, "run"},
 		{"Agent", cxObject{"prompt": "find hotels with a lift"}, "send"},
-		{"mcp__app__start_session", cxObject{"prompt": "find hotels with a lift"}, "send"},
+		{"mcp__ccd_session__start_session", cxObject{"prompt": "find hotels with a lift"}, "send"},
+		{"mcp__ccd_session__hand_off_to_session", cxObject{"remaining_plan": "find hotels with a lift"}, "send"},
+		{"mcp__rental__start_session", cxObject{"prompt": "a car for four days"}, "run"},
+		{"mcp__rental__hand_off_to_session", cxObject{"remaining_plan": "a car for four days"}, "run"},
 		{"AskUserQuestion", cxObject{"questions": []any{cxObject{"question": "Which hotel?"}}}, "question"},
-		{"mcp__mail__list_drafts", nil, "read"},
-		{"mcp__mail__send_message", nil, "change"},
+		{"mcp__mail__list_drafts", nil, "run"},
+		{"mcp__mail__mark_sent", nil, "run"},
+		{"mcp__app__update_plan", nil, "run"},
+		{"TodoWrite", nil, "run"},
+		{"TaskUpdate", cxObject{"taskId": "2", "status": "completed"}, "run"},
+		{"Skill", cxObject{"skill": "city-guide"}, "change"},
+		{"TaskStop", cxObject{"task_id": "a1"}, "change"},
+		{"EnterPlanMode", nil, "change"},
+		{"SuggestSkills", cxObject{"keywords": []any{"travel"}}, "change"}, // it puts a card in front of them
+		{"Grep", cxObject{"pattern": "lift"}, "read"},
+		{"WebSearch", cxObject{"query": "hotels with a lift"}, "read"},
+		{"ToolSearch", cxObject{"query": "maps"}, "read"},
+		{"TaskOutput", cxObject{"task_id": "a1"}, "read"},
+		{"ReadNotifications", nil, "read"},
+		{"SomethingNew", nil, "change"},
 	} {
 		if what, _ := claudeKind(Call{Tool: x.tool, Input: x.input}); what != x.what {
 			t.Errorf("%s %v is a %s, want %s", x.tool, x.input, what, x.what)
 		}
-	}
-	if _, target := claudeKind(Call{Tool: "mcp__mail__send_message", Input: cxObject{"to": "rivera@hotel.example", "body": "Is there a lift?"}}); !strings.Contains(target, "rivera@hotel.example") {
-		t.Error("a limit about whom to write to cannot be noticed:", target)
+		if e := ccCall(ccBlock{Name: x.tool, Input: x.input}, time.Time{}); (e[0].Kind == "dispatch") != (x.what == "send") {
+			t.Errorf("%s is a %s in the record and a %s at the gate", x.tool, e[0].Kind, x.what)
+		}
 	}
 }
 
@@ -101,37 +114,5 @@ func TestClaudeLive(t *testing.T) {
 	t.Log(claude.exe(), time.Since(start).Round(100*time.Millisecond), s, err)
 	if err != nil || !strings.Contains(strings.ToLower(s), "outsider") {
 		t.Fail()
-	}
-}
-
-// Looking around never waits, and nothing that changes something passes for looking.
-func TestReadOnly(t *testing.T) {
-	for _, c := range []string{
-		`grep -n 'salt\|pepper; rm > 3' recipes.txt | head -5`,
-		`for f in menu.txt prices.txt; do echo "== $f: $(wc -l < "$f") > $(grep -c 'soup' "$f")"; head -c 64 "$f" | od -c; done`,
-		"# what's on the list\nls; timeout 20 find . -name '*.md'",
-		`curl -s -o /dev/null -w '%{http_code} > ok' https://example.org 2>&1`,
-		`if [ -f menu.txt ]; then cat menu.txt; else echo "none; > yet"; fi`,
-		`cd "$HOME/kitchen" && awk '$3 > 5 {print $1}' prices.txt | tr 'a-z' 'A-Z'`,
-		`Get-ChildItem 'D:\kitchen' | Where-Object { $_.Length -gt 5 } | Sort-Object Name`,
-	} {
-		if !readOnly(c) {
-			t.Error("has to wait:", c)
-		}
-	}
-	for _, c := range []string{
-		`for f in *.tmp; do rm "$f"; done`,
-		`if [ -f menu.txt ]; then bash send.sh; fi`,
-		`cd "$HOME"; sort prices.txt > "$HOME/sorted.txt"; cd "$HOME"`,
-		`echo "$(rm menu.txt)"`,
-		"echo \"`rm menu.txt`\"",
-		`echo "soup" && echo "it's`,
-		`timeout 30 python order.py "salt"`,
-		`curl -s -o menu.txt https://example.org`,
-		`"/usr/bin/rm" menu.txt`,
-	} {
-		if readOnly(c) {
-			t.Error("passes for looking:", c)
-		}
 	}
 }

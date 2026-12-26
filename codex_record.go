@@ -35,29 +35,33 @@ type cxRow struct {
 		} `json:"turn_attribution"`
 		Content, Output json.RawMessage
 		Error           struct{ Message string }
+		Goal            struct{ Objective string }
 		Meta            struct {
 			Turn  string                                       `json:"turn_id"`
 			Items []struct{ Provenance struct{ Type string } } `json:"content_item_metadata"`
 		} `json:"internal_chat_message_metadata_passthrough"`
 		Item struct {
-			Type, ID, Status, Kind, Query, Server, Tool string
-			Command, Changes                            json.RawMessage
-			Arguments                                   json.RawMessage
-			Exit                                        *int   `json:"exit_code"`
-			Output                                      string `json:"aggregated_output"`
-			Result                                      struct{ Content json.RawMessage }
+			Type, ID, Status, Kind, Query, Tool, Path string
+			Command, Changes                          json.RawMessage
+			Arguments                                 json.RawMessage
+			Exit                                      *int   `json:"exit_code"`
+			Output                                    string `json:"aggregated_output"`
+			Helper                                    string `json:"agent_path"`
+			Saved                                     string `json:"savedPath"`
+			Result                                    struct{ Content json.RawMessage }
 		}
 		Base struct {
 			ID  string `json:"thread_id"`
 			End int64  `json:"end_byte_offset"`
 		} `json:"history_base"`
+		Forked string `json:"forked_from_id"`
 	}
 }
 type cxPart struct{ Type, Text string }
 type cxArgs struct {
-	Cmd, Command, Message, Prompt, Input, Patch, Title, ThreadID string
-	Task                                                         string `json:"task_name"`
-	Thread                                                       string `json:"thread_id"`
+	Cmd, Command, Message, Prompt, Input, Patch, Title, ThreadID, Path string
+	Task                                                               string `json:"task_name"`
+	Thread                                                             string `json:"thread_id"`
 }
 
 func (a cxArgs) said() string { return firstOf(a.Message, a.Prompt, a.Input) }
@@ -68,6 +72,31 @@ func cxDecode(line []byte, r *cxRow) bool {
 	var shape *json.UnmarshalTypeError
 	err := json.Unmarshal(line, r)
 	return err == nil || errors.As(err, &shape)
+}
+
+// cxSkips tells by the beginning of a row that there is nothing in it for us: what the model thought, counts, the results of calls
+// that are nothing by themselves. In long records that is 70 to 90 percent of all. A row that does not begin the way the host
+// writes it is taken apart like any other.
+func cxSkips(line []byte, idle func(call string) bool) bool {
+	line = line[:min(len(line), 500)] // arbitrary: in real rows all of it is in the first 400
+	after := func(key string) string {
+		_, v, _ := bytes.Cut(line, []byte(key))
+		v, _, _ = bytes.Cut(v, []byte(`"`))
+		return string(v)
+	}
+	switch after(`"payload":{"type":"`) {
+	case "":
+		return slices.Contains([]string{"session_meta", "turn_context", "world_state", "token_usage_record"}, after(`"type":"`))
+	case "reasoning", "token_count", "additional_tools", "thread_settings_applied":
+		return true
+	case "message":
+		return bytes.Contains(line, []byte(`"role":"developer"`))
+	case "item_completed":
+		return slices.Contains([]string{"Reasoning", "AgentMessage", "UserMessage"}, after(`"item":{"type":"`)) // copies for display
+	case "function_call_output", "custom_tool_call_output":
+		return idle(after(`"call_id":"`))
+	}
+	return false
 }
 
 // A command is a string, or [shell, flag, script]. The script is what we want.
@@ -84,19 +113,39 @@ func cxScript(raw json.RawMessage) string {
 	return strings.Join(a, " ")
 }
 
-// Changes are keyed by path, or a list of objects with a path.
-func cxPaths(raw json.RawMessage) (paths []string) {
-	var m map[string]json.RawMessage
-	if json.Unmarshal(raw, &m) == nil {
-		return slices.Sorted(maps.Keys(m))
+// cxEdits makes an event of each file in a change. They are keyed by path, or a list of objects with a path.
+func cxEdits(e Event, raw json.RawMessage) (evs []Event) {
+	type change struct {
+		Path, Type, Content string
+		Diff                string `json:"unified_diff"`
+		Moved               string `json:"move_path"`
 	}
-	var a []struct{ Path string }
-	json.Unmarshal(raw, &a)
-	for _, x := range a {
-		paths = append(paths, x.Path)
+	var all []change
+	var by map[string]change
+	json.Unmarshal(raw, &all)
+	json.Unmarshal(raw, &by)
+	for _, p := range slices.Sorted(maps.Keys(by)) {
+		c := by[p]
+		c.Path = p
+		all = append(all, c)
 	}
-	return paths
+	for _, c := range all {
+		e.Kind, e.Text, e.Diff = "edit", c.Path, changed(strings.Split(c.Diff, "\n"))
+		if c.Type == "add" {
+			e.Diff = signed("+", c.Content)
+		}
+		if c.Type == "delete" {
+			e.Diff = cxGone
+		}
+		if c.Moved != "" {
+			e.Diff = "(moved to " + c.Moved + ")\n" + e.Diff
+		}
+		evs = append(evs, e)
+	}
+	return evs
 }
+
+const cxGone = "(deleted)"
 
 // Words from another thread arrive in a fixed envelope that names the sender.
 var cxLetter = regexp.MustCompile(`(?s)^\s*<codex_delegation>\s*<source_thread_id>([^<]+)</source_thread_id>.*?<input>(.*)</input>`)
@@ -129,6 +178,23 @@ func cxText(data json.RawMessage) string {
 	}
 	return strings.Join(text, "\n")
 }
+
+// What the app writes into a message of the user's: a piece about its own goal, and what stands above their words when they had
+// files open or linked a chat. Files they handed over and notes they made on an answer stand there too. Those are theirs and stay.
+var cxApp = regexp.MustCompile(`(?s)^\s*(?:<codex_internal_context\b[^>]*>.*</codex_internal_context>\s*$|(?:# Context from my IDE setup|# Chrome tabs|## Referenced chats with Codex|## Referenced ChatGPT conversation):\r?\n.*?\n## My request(?: for Codex)?:)`)
+
+// cxClean leaves what the user has written themselves, or nothing.
+func cxClean(t string) string {
+	if at := cxApp.FindStringIndex(t); at != nil {
+		return strings.TrimSpace(t[at[1]:])
+	}
+	return t
+}
+
+const cxCleared = "\nUser cleared the goal.\n" // in the piece about its goal; no other row says so
+
+// What a helper writes to the session that sent it out. Only the final answer hands the work back; the rest is sealed.
+var cxMail = regexp.MustCompile(`(?s)^\s*Message Type: (\w+)\n.*?\nPayload:\n(.*)`)
 
 // A question reply carries both the question the model wrote and the person's answer.
 // Only the answer may be quoted as theirs.
@@ -163,14 +229,17 @@ func cxAction(r cxRow) []Event {
 	json.Unmarshal([]byte(p.Arguments), &arg)
 	switch p.Name {
 	case "exec_command", "shell_command":
-		e.Kind, e.Text = "run", unwrap(firstOf(arg.Cmd, arg.Command))
+		e.Kind, e.Text = "run", firstOf(arg.Cmd, arg.Command)
+	case "view_image":
+		e.Kind, e.Text = "read", arg.Path
+	case "request_user_input", "request_user_input_async":
+		return inquiries(e, []byte(p.Arguments))
 	case "spawn_agent", "followup_task", "create_thread", "send_message_to_thread", "send_message":
 		e.Kind, e.Text, e.Note, e.To = "dispatch", arg.said(), firstOf(arg.Title, arg.Task), firstOf(arg.ThreadID, arg.Thread)
 		if p.Sealed != "" { // the host encrypted the brief; the record only has ciphertext
 			e.Text = ""
 		}
 	case "apply_patch":
-		// Only the file headers of the patch format; the body is not used to guess anything.
 		patch := p.Input
 		if patch == "" {
 			patch = arg.Patch
@@ -180,11 +249,18 @@ func cxAction(r cxRow) []Event {
 		}
 		var edits []Event
 		for line := range strings.SplitSeq(patch, "\n") {
+			line = strings.TrimSuffix(line, "\r")
+			if n := len(edits); n > 0 && changed([]string{line}) != "" {
+				edits[n-1].Diff += line + "\n"
+			}
 			for _, prefix := range []string{"*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "} {
 				if path, ok := strings.CutPrefix(line, prefix); ok {
 					a := e
 					a.Kind = "edit"
-					a.Text = strings.TrimSuffix(path, "\r")
+					a.Text = path
+					if strings.Contains(prefix, "Delete") {
+						a.Diff = cxGone
+					}
 					edits = append(edits, a)
 				}
 			}
@@ -206,8 +282,8 @@ func cxDelivered(path string, from int64) (yes bool) {
 func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 	calls := map[string][]int{}
 	seen := map[string]bool{}
-	spawns := map[string]bool{}
-	var initiator, turn string
+	names := map[string]string{} // call id -> tool
+	var initiator, turn, aim string
 	var plan list
 	addCalls := func(id string, actions []Event) {
 		if id != "" && len(calls[id]) > 0 {
@@ -220,13 +296,30 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 			evs = append(evs, e)
 		}
 	}
+	// answered notes what they said to a question and how the session had put it.
+	answered := func(a Event, call string, n int) {
+		if c := calls[call]; n >= 0 && n < len(c) && evs[c[n]].Kind == "ask" { // else it was asked in a part of the thread that is not here
+			ok := a.Text != ""
+			evs[c[n]].OK, a.Ask = &ok, evs[c[n]].Ask
+		}
+		if a.Text != "" {
+			evs = append(evs, a)
+		}
+	}
+	idle := func(call string) bool { c := calls[call]; return len(c) > 0 && evs[c[0]].Kind == "tool" }
 	row := func(line []byte) {
 		var r cxRow
-		if !cxDecode(line, &r) {
+		if cxSkips(line, idle) || !cxDecode(line, &r) {
 			return
 		}
 		p := r.Payload
 		e := Event{ID: p.ID, At: r.Timestamp}
+		goal := func(text, from string) { // the app says it again and again
+			if text = strings.TrimSpace(text); text != aim {
+				aim = text
+				evs = append(evs, Event{At: r.Timestamp, Kind: "goal", Text: text, From: from})
+			}
+		}
 		switch r.Type {
 		case "compacted":
 			e.Kind = "compact"
@@ -236,6 +329,7 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 			case "task_started":
 				initiator, turn = p.Attribution.Initiator, p.Turn
 			case "task_complete":
+				ended(evs)
 				if e.Kind, e.ID, e.Text = "error", p.Turn, p.Error.Message; e.Text != "" {
 					evs = append(evs, e)
 				}
@@ -245,6 +339,8 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 					e.ID = p.Turn
 					evs = append(evs, e)
 				}
+			case "thread_goal_updated": // only the user's hand in the app does that
+				goal(p.Goal.Objective, "user")
 			case "item_completed":
 				it := p.Item
 				if it.ID == "" {
@@ -253,15 +349,10 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 				e.ID = it.ID
 				switch it.Type {
 				case "CommandExecution":
-					e.Kind, e.Text = "run", unwrap(cxScript(it.Command))
+					e.Kind, e.Text = "run", cxScript(it.Command)
 					addCalls(it.ID, []Event{e})
 				case "FileChange":
-					var edits []Event
-					for _, path := range cxPaths(it.Changes) {
-						e.Kind, e.Text = "edit", path
-						edits = append(edits, e)
-					}
-					addCalls(it.ID, edits)
+					addCalls(it.ID, cxEdits(e, it.Changes))
 				case "McpToolCall":
 					var in map[string]any
 					var arg cxArgs
@@ -270,13 +361,24 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 					it.Output = cxText(it.Result.Content)
 					if e.Kind, e.Text = "tool", it.Tool; it.Tool == "create_thread" || it.Tool == "send_message_to_thread" {
 						e.Kind, e.Text, e.Note, e.To = "dispatch", arg.said(), arg.Title, firstOf(arg.ThreadID, arg.Thread)
-					} else if !cxReads.MatchString(it.Tool) && !mcpReads.MatchString(it.Tool) {
+					} else {
 						e.Kind, e.Text, e.Note = "use", fields(in), it.Tool
 					}
 					addCalls(it.ID, []Event{e})
 				case "Extension":
-					e.Kind, e.Text, e.Note = "tool", it.Kind, it.Query
+					if e.Kind, e.Text, e.Note = "tool", it.Kind, it.Query; it.Saved != "" { // a picture it has had made
+						e.Kind, e.Text, e.Note = "use", it.Saved, it.Kind
+					}
 					addCalls(it.ID, []Event{e})
+				case "ImageView":
+					e.Kind, e.Text = "read", it.Path
+					addCalls(it.ID, []Event{e})
+				case "SubAgentActivity": // the call has reached a helper
+					for _, j := range calls[it.ID] {
+						if names[it.ID] != "send_message" { // which gives it nothing to hand back
+							evs[j].To = it.Helper
+						}
+					}
 				default:
 					return
 				}
@@ -313,8 +415,12 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 					}
 					var texts []string
 					for i, c := range parts {
-						if c.Type == "input_text" && p.Meta.Items[i].Provenance.Type == "user" {
-							texts = append(texts, c.Text)
+						own := cxClean(c.Text)
+						if own == "" && strings.Contains(c.Text, cxCleared) {
+							goal("", "user")
+						}
+						if c.Type == "input_text" && p.Meta.Items[i].Provenance.Type == "user" && own != "" {
+							texts = append(texts, own)
 						}
 					}
 					if len(texts) == 0 {
@@ -328,14 +434,29 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 						initiator = ""
 					} else {
 						e.Kind = "user"
-						evs = append(evs, cxInput(e)...)
+						for _, a := range cxInput(e) {
+							if a.Kind != "answer" {
+								evs = append(evs, a)
+								continue
+							}
+							var at [3]any // the tool, the call, which of its questions
+							json.Unmarshal([]byte(strings.TrimPrefix(a.ID, e.ID+"/")), &at)
+							call, _ := at[1].(string)
+							n, _ := at[2].(float64)
+							answered(a, call, int(n))
+						}
 					}
 				}
 			case "agent_message": // from a helper of this session; other threads send a letter instead
-				e.Kind = "report"
-				e.From = p.Author
-				e.Text = cxText(p.Content)
-				evs = append(evs, e)
+				e.Kind, e.From, e.Text = "report", p.Author, cxText(p.Content)
+				if m := cxMail.FindStringSubmatch(e.Text); m != nil {
+					if e.Text = m[2]; m[1] != "FINAL_ANSWER" {
+						e.Kind = "peer"
+					}
+				}
+				if strings.TrimSpace(e.Text) != "" {
+					evs = append(evs, e)
+				}
 			case "function_call", "custom_tool_call":
 				var in map[string]any
 				json.Unmarshal([]byte(p.Arguments), &in)
@@ -343,11 +464,13 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 					evs = append(evs, Event{ID: p.Call, At: r.Timestamp, Kind: "plan", Text: open})
 					return
 				}
-				spawns[p.Call] = p.Name == "spawn_agent"
+				names[p.Call] = p.Name
 				addCalls(p.Call, cxAction(r))
 			case "function_call_output", "custom_tool_call_output":
 				if p.Call == "" { // nobody called: the app has put it there
-					if who, text, ok := cxDelegated(p.Output); ok {
+					if p.Name == "goal_objective" {
+						goal(cxText(p.Output), "")
+					} else if who, text, ok := cxDelegated(p.Output); ok {
 						e.Kind, e.From, e.Text = "peer", who, text
 						evs = append(evs, e)
 					} else if m := cxTimer.FindStringSubmatch(cxText(p.Output)); m != nil {
@@ -359,16 +482,30 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 					}
 					return
 				}
-				out := tail(cxText(p.Output), outMax)
-				if spawns[p.Call] { // a name when the helper has begun, otherwise a sentence that says why not
-					ok := json.Valid([]byte(cxText(p.Output)))
+				text := cxText(p.Output)
+				switch names[p.Call] {
+				case "spawn_agent": // a name when the helper has begun, otherwise a sentence that says why not
+					ok := json.Valid([]byte(text))
 					for _, j := range calls[p.Call] {
 						evs[j].OK = &ok
 					}
+				case "request_user_input", "request_user_input_async": // a sentence when they never saw it
+					var back struct {
+						Accepted bool // the answer comes later, as a message
+						Answers  map[string]struct{ Answers []string }
+					}
+					json.Unmarshal([]byte(text), &back)
+					for n, j := range calls[p.Call] {
+						if said := back.Answers[evs[j].Note].Answers; !back.Accepted {
+							for i := range said { // what they typed themselves has this in front
+								said[i] = strings.TrimPrefix(said[i], "user_note: ")
+							}
+							answered(Event{ID: p.Call + "/" + evs[j].Note, At: r.Timestamp, Kind: "answer", Text: strings.Join(said, "\n")}, p.Call, n)
+						}
+					}
+					return
 				}
-				if len(calls[p.Call]) == 0 && from > 0 {
-					evs = append(evs, Event{ID: p.Call, Kind: "result", At: r.Timestamp, Out: out})
-				}
+				out := tail(text, outMax)
 				for _, j := range calls[p.Call] {
 					if out != "" {
 						evs[j].Out = out
@@ -393,12 +530,7 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 // When the user goes back in a session, or forks it, the host goes on in a new file. The first row of that names
 // the file before it and how much of it still counts: what comes after was taken back.
 func cxEarlier(path string, done []string, row func([]byte)) {
-	var r cxRow
-	for line := range cxLines(path, math.MaxInt64) {
-		cxDecode(line, &r)
-		break
-	}
-	base := r.Payload.Base
+	base := cxFirst(path).Payload.Base
 	files := cxFiles(path, base.ID)
 	i := slices.IndexFunc(files, func(f string) bool { return strings.Contains(f, base.ID+".jsonl") })
 	if done = append(done, filepath.Base(path)); i < 0 || slices.Contains(done, filepath.Base(files[i])) {
@@ -408,6 +540,22 @@ func cxEarlier(path string, done []string, row func([]byte)) {
 	for line := range cxLines(files[i], base.End) {
 		row(line)
 	}
+}
+
+// cxFirst is the row that says what a file is.
+func cxFirst(path string) (r cxRow) {
+	for line := range cxLines(path, math.MaxInt64) {
+		cxDecode(line, &r)
+		break
+	}
+	return r
+}
+
+// cxForked is the record of the thread that this one was forked from. Nobody has to read that again: all of it up to the
+// fork is in this one, copied at the time of the fork or as the file before it.
+func cxForked(path string) string {
+	p := cxFirst(path).Payload
+	return codexTranscript(path, firstOf(p.Forked, p.Base.ID))
 }
 
 // cxLines goes through a file up to a place in it. If that is inside a line, the half line is no JSON and
@@ -472,6 +620,20 @@ func originCodex(path string, evs []Event) (earlier []string, parent string) {
 		return nil, ""
 	}
 	return nil, codexTranscript(path, evs[i].From)
+}
+
+// cxTitle is what the app's own list calls a thread. It keeps these in a file of their own, the newest last.
+func cxTitle(s State) (title string) {
+	eachLine(filepath.Join(codexHome(), "session_index.jsonl"), 0, func(b []byte) {
+		var t struct {
+			ID   string
+			Name string `json:"thread_name"`
+		}
+		if bytes.Contains(b, []byte(s.ID)) && json.Unmarshal(b, &t) == nil && t.ID == s.ID {
+			title = t.Name
+		}
+	})
+	return title
 }
 
 func codexTranscript(sibling, id string) string {

@@ -1,1 +1,3 @@
-bin/agent-hub text eol=lf
+# The same line ends on every computer: the programs are built from these bytes, and sh cannot run bin/agent-hub with
+# those of Windows.
+* text=auto eol=lf

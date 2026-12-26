@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -29,7 +30,8 @@ type Node struct {
 	Where string // files and links
 	Log   []Entry
 
-	extra []string // head lines a person wrote that we do not know; written back untouched
+	at    time.Time // when its file was last written
+	extra []string  // head lines a person wrote that we do not know; written back untouched
 }
 
 type Entry struct {
@@ -42,8 +44,12 @@ type Entry struct {
 // Op is one change. Ids made up in an "add" may be used by the ops that follow it.
 type Op struct {
 	Do, ID, In, Name, Why, State, Now string
-	Where                             []string
+	Where                             many[string]
 	What, Result, Text                string
+
+	// What the fields said when somebody read them: none is written over that says something else by now. On the
+	// page the user may also empty them.
+	Was map[string]string `json:"-"`
 }
 
 type Tree map[string]*Node // by id
@@ -53,7 +59,7 @@ var states = []string{"todo", "doing", "works", "broken", "dropped"}
 const stamp = "2006-01-02 15:04"
 
 // The overview shows a name with its state behind it; small models copy both.
-var stateTail = regexp.MustCompile(`\s*\[(todo|doing|works|broken|dropped)\]\s*$`)
+var stateTail = regexp.MustCompile(`\s*\[(todo|doing|works|broken|dropped)(, untouched [^\]]*)?\]\s*$`)
 
 var entryLine = regexp.MustCompile(`^- (\d{4}-\d\d-\d\d \d\d:\d\d) (tried|note|edit), (\S+): (.*)$`)
 
@@ -62,7 +68,7 @@ func treeDir(root string) string { return filepath.Join(root, ".agent-hub", "tre
 func parseNode(id, text string) *Node {
 	n, head := &Node{ID: id}, true
 	field := map[string]*string{"under": &n.Under, "state": &n.State, "now": &n.Now, "why": &n.Why, "where": &n.Where}
-	for _, l := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+	for _, l := range strings.Split(strings.NewReplacer("\r\n", "\n", "\ufeff", "").Replace(text), "\n") { // some editors put that mark in front
 		if strings.TrimSpace(l) == "" {
 			continue
 		}
@@ -83,7 +89,6 @@ func parseNode(id, text string) *Node {
 			n.extra = append(n.extra, l)
 		}
 	}
-	n.Under = canon(n.Under)
 	return n
 }
 
@@ -116,25 +121,60 @@ func oneLine(s string) string {
 	return spaces.ReplaceAllString(strings.TrimSpace(strings.ReplaceAll(s, "\r", "")), " / ")
 }
 
-func readTree(root string) Tree { t, _ := loadTree(root); return t }
+func readTree(root string) Tree { t, _, _ := loadTree(root); return t }
 
 // loadTree fails when a node cannot be read now: a new one would get its number and be written over it.
-func loadTree(root string) (t Tree, err error) {
+// odd are files whose name is no number, such as the copies a synced folder makes.
+func loadTree(root string) (t Tree, odd []string, err error) {
 	t = Tree{}
 	if root == "" {
-		return t, nil
+		return t, nil, nil
 	}
-	fs, _ := filepath.Glob(filepath.Join(treeDir(root), "*.md"))
-	for _, f := range fs {
-		text, e := slurp(f)
+	files, err := os.ReadDir(treeDir(root)) // no pattern: the project's folder may have [ ] in its name
+	if os.IsNotExist(err) {
+		err = nil
+	}
+	for _, f := range files {
+		name, ok := strings.CutSuffix(f.Name(), ".md")
+		id := canon(name)
+		if !ok {
+			continue
+		} else if id == "" {
+			odd = append(odd, f.Name())
+			continue
+		}
+		text, e := slurp(filepath.Join(treeDir(root), f.Name()))
 		if e != nil {
 			err = e
 		} else if text != nil { // nil: somebody has just deleted it
-			id := canon(strings.TrimSuffix(filepath.Base(f), ".md"))
 			t[id] = parseNode(id, string(text))
+			if st, e := f.Info(); e == nil {
+				t[id].at = st.ModTime()
+			}
 		}
 	}
-	return t, err
+	for _, n := range t { // what nobody finds stays as they wrote it
+		if up := t.find(n.Under); up != nil && !t.within(up.ID, n.ID) {
+			n.Under = up.ID
+		}
+	}
+	return t, odd, err
+}
+
+// find takes an id, or a name that only one node has: people write that, and models do too.
+func (t Tree) find(ref string) (found *Node) {
+	if n := t[canon(ref)]; n != nil || ref == "" {
+		return n
+	}
+	for _, n := range t {
+		if strings.EqualFold(n.Name, ref) {
+			if found != nil {
+				return nil
+			}
+			found = n
+		}
+	}
+	return found
 }
 
 // editTree applies the ops one after the other and returns the ids they touched. An op about a node
@@ -144,39 +184,56 @@ func editTree(root, by string, ops []Op) (touched []string, err error) {
 		return nil, errors.New("no tree here: not inside a project")
 	}
 	dir := treeDir(root)
+	first := !exists(dir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	// The tree quotes the user. It stays out of git until somebody decides otherwise.
-	if ign := filepath.Join(root, ".agent-hub", ".gitignore"); !exists(ign) {
-		addProject(root)
-		os.WriteFile(ign, []byte("# The tree quotes people. Delete this file to share it through git.\n*\n"), 0o644)
+	addProject(root)
+	if first { // the tree quotes the user: it stays out of git until somebody decides otherwise
+		os.WriteFile(filepath.Join(root, ".agent-hub", ".gitignore"), []byte("# The tree quotes people. Delete this file to share it through git.\n*\n"), 0o644)
 	}
 	err = locked(filepath.Join(dir, ".lock"), func() error {
-		t, err := loadTree(root)
+		t, odd, err := loadTree(root)
 		if err != nil {
 			return err
 		}
+		if odd != nil {
+			note("left out in " + dir + ", the name is no number of a part: " + strings.Join(odd, ", "))
+		}
 		given := map[string]string{}
-		find := func(id string) *Node { return t[canon(firstOf(given[id], id))] }
+		find := func(id string) *Node { return t.find(firstOf(given[id], id)) }
 		for _, o := range ops {
 			n, up := find(o.ID), find(o.In)
-			switch {
-			case o.Do == "add" && o.Name != "" && given[o.ID] == "":
+			o.Name = oneLine(stateTail.ReplaceAllString(o.Name, ""))
+			if o.Do == "add" && o.Name != "" && given[o.ID] == "" {
+				if top := t.under(""); up == nil && o.In != "" && len(top) == 1 { // nobody knows that parent, but it belongs to the whole
+					up = top[0]
+				}
 				under := ""
 				if up != nil {
 					under = up.ID
 				}
-				n = &Node{ID: t.next(under), Under: under}
-				t[n.ID], given[o.ID] = n, n.ID
-				n.set(o, by)
+				beside := t.under(under)
+				if i := slices.IndexFunc(beside, func(x *Node) bool { return strings.EqualFold(x.Name, o.Name) }); i >= 0 {
+					n = beside[i]
+				} else {
+					n = &Node{ID: t.next(under), Under: under}
+					t[n.ID] = n
+				}
+				if o.Do = "change"; o.ID != "" {
+					given[o.ID] = n.ID
+				}
+			}
+			switch {
 			case n == nil:
 				continue
 			case o.Do == "change":
 				if up != nil && !t.within(up.ID, n.ID) {
 					n.Under = up.ID
 				}
-				n.set(o, by)
+				if err := n.set(o, by); err != nil {
+					return err
+				}
 			case o.Do == "tried" && o.What != "":
 				text := o.What + " → " + o.Result
 				if o.Why != "" {
@@ -203,23 +260,41 @@ func editTree(root, by string, ops []Op) (touched []string, err error) {
 }
 
 // set fills in the fields the op names. What the user changed is written down as theirs, so that the
-// outsider takes it as their word.
-func (n *Node) set(o Op, by string) {
+// outsider takes it as their word. A state leaves behind what it was, whoever changed it, and the sentence
+// that went with it: otherwise nobody can undo a wrong guess about many parts at once.
+func (n *Node) set(o Op, by string) error {
 	var did []string
 	for _, f := range []struct {
 		name string
 		to   *string
 		val  string
-	}{{"name", &n.Name, stateTail.ReplaceAllString(o.Name, "")}, {"state", &n.State, o.State}, {"now", &n.Now, o.Now}, {"why", &n.Why, o.Why}, {"where", &n.Where, strings.Join(o.Where, "; ")}} {
-		if f.val == "" || f.val == *f.to || f.name == "state" && !slices.Contains(states, f.val) {
+	}{{"name", &n.Name, o.Name}, {"state", &n.State, o.State}, {"now", &n.Now, o.Now}, {"why", &n.Why, o.Why}, {"where", &n.Where, strings.Join(o.Where, "; ")}} {
+		old := *f.to
+		was, meant := o.Was[f.name]
+		switch {
+		case f.val == old || f.val == "" && (!meant || by != "user") || f.name == "state" && f.val != "" && !slices.Contains(states, f.val):
 			continue
+		case meant && was != old && by != "user": // whoever has changed it since knew more
+			continue
+		case meant && was != old:
+			return fmt.Errorf("somebody else has changed this part since you opened it, %s: %s. Open it again", f.name, firstOf(old, "empty"))
+		case f.name == "name" && f.val == "":
+			return errors.New("a part needs a name")
 		}
 		*f.to = f.val
-		did = append(did, f.name+" is now "+f.val)
+		switch {
+		case f.name == "state" && old != "":
+			did = append(did, "state: "+old+" → "+firstOf(f.val, "empty"))
+		case by == "user":
+			did = append(did, f.name+" is now "+firstOf(f.val, "empty"))
+		case f.name == "now" && old != "" && did != nil:
+			did = append(did, "it said: "+old)
+		}
 	}
-	if by == "user" && len(did) > 0 {
+	if did != nil {
 		n.Log = append(n.Log, Entry{time.Now(), "edit", by, strings.Join(did, "; ")})
 	}
+	return nil
 }
 
 // within says whether id is top or somewhere below it.
@@ -243,59 +318,107 @@ func (t Tree) under(id string) (list []*Node) {
 	return list
 }
 
-// overview is the whole tree on one page, one line per node. When it gets too long, first the parts
-// that are finished lose their sentence, then all of them, then the deepest levels go.
-func (t Tree) overview(all []State, limit int) string {
-	show := func(cut, deep int) string {
-		var b strings.Builder
-		hidden := 0
-		var walk func(id string, d int)
-		walk = func(id string, d int) {
-			for _, n := range t.under(id) {
-				if d >= deep || d > 50 {
-					hidden++
-					continue
-				}
-				b.WriteString(strings.Repeat("  ", d) + n.ID + " " + n.Name + " [" + firstOf(n.State, "todo") + "]")
-				if n.Now != "" && (cut == 0 || cut == 1 && n.State != "works" && n.State != "dropped") {
-					b.WriteString(" " + n.Now)
-				}
-				if w := workers(n.ID, all); len(w) > 0 {
-					b.WriteString(" <- " + strings.Join(w, "; "))
-				}
-				b.WriteString("\n")
-				if cut < 2 {
-					for _, e := range n.fresh() {
-						b.WriteString(strings.Repeat("  ", d+1) + "note, " + e.By + ", " + ago(e.At) + ": " + short(e.Text, 160, 0) + "\n")
-					}
-				}
-				walk(n.ID, d+1)
+type row struct {
+	*Node
+	deep int
+}
+
+// rows is the tree from the top down, as one reads it. What hangs under a part that was given up went with it.
+func (t Tree) rows() (list []row) {
+	var walk func(id string, deep int)
+	walk = func(id string, deep int) {
+		for _, n := range t.under(id) {
+			if list = append(list, row{n, deep}); n.State != "dropped" {
+				walk(n.ID, deep+1)
 			}
 		}
-		walk("", 0)
-		if hidden > 0 {
-			fmt.Fprintf(&b, "(%s with deeper ones not shown)\n", plural(hidden, "node"))
+	}
+	walk("", 0)
+	return list
+}
+
+// overview is the whole tree on one page, one line per node. When it gets too long, first the parts that are
+// finished lose their sentence, then all of them. When the names alone are too many, those that are open keep
+// theirs, with all they belong to, and of the rest the upper levels.
+func (t Tree) overview(all []State, limit int) string {
+	rows, lines := t.rows(), map[string]string{}
+	write := func(cut int) string {
+		var b strings.Builder
+		for _, r := range rows {
+			in := strings.Repeat("  ", r.deep)
+			l := in + r.ID + " " + r.Name
+			if long := time.Since(r.at); (r.State == "doing" || r.State == "broken") && !r.at.IsZero() && long > 7*24*time.Hour { // arbitrary
+				l += " [" + r.State + ", untouched for " + span(long) + "]"
+			} else if r.State != "" {
+				l += " [" + r.State + "]"
+			}
+			if r.Now != "" && (cut == 0 || cut == 1 && r.State != "works" && r.State != "dropped") {
+				l += " " + r.Now
+			}
+			if w := workers(r.ID, all); len(w) > 0 {
+				l += " <- " + strings.Join(w, "; ")
+			}
+			notes := r.fresh()
+			hide := max(0, len(notes)-2) // arbitrary
+			if hide > 0 {
+				l += " (" + plural(hide, "new note") + " not shown)"
+			}
+			l += "\n"
+			for _, e := range notes[hide:] {
+				l += in + "  note, " + e.By + ", " + ago(e.At) + ": " + short(e.Text, 160, 0) + "\n"
+			}
+			lines[r.ID] = l
+			b.WriteString(l)
 		}
 		return b.String()
 	}
-	s := show(0, 50)
-	for _, w := range [][2]int{{1, 50}, {2, 50}, {2, 4}, {2, 3}, {2, 2}} {
-		if len([]rune(s)) <= limit {
-			break
+	for cut := range 3 {
+		if s := write(cut); len([]rune(s)) <= limit {
+			return s
 		}
-		s = show(w[0], w[1])
 	}
-	return s
+	open := func(r row) int {
+		if r.State == "doing" || r.State == "broken" || len(workers(r.ID, all)) > 0 || len(r.fresh()) > 0 {
+			return 0
+		}
+		return 1
+	}
+	first := slices.Clone(rows)
+	slices.SortStableFunc(first, func(a, b row) int { return cmp.Or(open(a)-open(b), a.deep-b.deep) })
+	kept, left := map[string]bool{}, limit-30 // for the line at the end
+	for _, r := range first {
+		with, size := []string{}, 0
+		for id := r.ID; lines[id] != "" && !kept[id]; id = t[id].Under {
+			with, size = append(with, id), size+len([]rune(lines[id]))
+		}
+		if size > left {
+			continue
+		}
+		left -= size
+		for _, id := range with {
+			kept[id] = true
+		}
+	}
+	var b strings.Builder
+	for _, r := range rows {
+		if kept[r.ID] {
+			b.WriteString(lines[r.ID])
+		}
+	}
+	fmt.Fprintf(&b, "(%s not shown)\n", plural(len(rows)-len(kept), "node"))
+	return b.String()
 }
 
-// fresh are the last notes on a node that nobody can have missed for long.
+const noteShown = 72 * time.Hour // arbitrary
+
+// fresh are the notes on a node that somebody can have missed.
 func (n *Node) fresh() (list []Entry) {
 	for _, e := range n.Log {
-		if e.Kind == "note" && time.Since(e.At) < 72*time.Hour { // arbitrary
+		if e.Kind == "note" && time.Since(e.At) < noteShown {
 			list = append(list, e)
 		}
 	}
-	return list[max(0, len(list)-2):]
+	return list
 }
 
 // wrote is what the user put on the map with their own hands, newest last.
@@ -308,28 +431,60 @@ func (t Tree) wrote() (evs []Event) {
 		}
 	}
 	slices.SortStableFunc(evs, func(a, b Event) int { return a.At.Compare(b.At) })
-	return evs[max(0, len(evs)-12):] // arbitrary
+	return evs[max(0, len(evs)-60):] // arbitrary
 }
 
-// card is one node in full. The newest entries matter most, so the oldest go first.
+// card is one node in full. The newest entries matter most, so the oldest go first, each as a whole: half of one misleads.
 func (t Tree) card(id string, all []State, limit int) string {
 	n := t[canon(id)]
 	if n == nil {
 		return ""
 	}
-	lines := strings.Split(strings.TrimSpace(n.String()), "\n")
+	text := n.String()
+	if len([]rune(text)) > limit { // the file keeps what the state was; what was tried counts for more here
+		short := *n
+		short.Log = slices.DeleteFunc(slices.Clone(n.Log), func(e Entry) bool { return e.Kind == "edit" && e.By != "user" })
+		size := len([]rune(short.String())) + 200 // arbitrary: for the lines that are added below
+		short.Log = slices.DeleteFunc(short.Log, func(e Entry) bool {
+			goes := size > limit && e.Kind != "" && e.By != "user"
+			if goes {
+				size -= len([]rune(e.String())) + 1
+			}
+			return goes
+		})
+		short.extra = append(slices.Clone(n.extra), fmt.Sprintf("… %d older ones left out …", len(n.Log)-len(short.Log)))
+		text = short.String()
+	}
+	lines := strings.Split(strings.TrimSpace(text), "\n")
 	lines[0] = "## " + n.ID + " " + n.Name
 	if w := workers(n.ID, all); len(w) > 0 {
-		lines = append(lines[:1], append([]string{"at work on it: " + strings.Join(w, "; ")}, lines[1:]...)...)
+		lines = slices.Insert(lines, 1, "at work on it: "+strings.Join(w, "; "))
+	}
+	if n.State == "dropped" { // the overview is silent about these, and what was tried there is still worth finding
+		var gone []string
+		for _, id := range slices.SortedFunc(maps.Keys(t), idLess) {
+			if id != n.ID && t.within(id, n.ID) {
+				gone = append(gone, id+" "+t[id].Name)
+			}
+		}
+		if gone != nil {
+			lines = slices.Insert(lines, 1, "given up with it: "+strings.Join(gone, "; "))
+		}
 	}
 	return strings.Join(fit(slices.DeleteFunc(lines, func(l string) bool { return l == "" }), limit, 6, 1), "\n")
 }
 
-// Sessions at work on a node right now, as the program sees it.
+const atWorkMax = 2 * time.Hour // arbitrary
+
+// Sessions at work on a node right now, as the program sees it. One that was cut off never says that it stopped.
 func workers(id string, all []State) (list []string) {
 	for _, s := range all {
-		if slices.Contains(s.Nodes, id) && time.Since(s.Active) < 2*time.Hour { // arbitrary
-			list = append(list, s.name()+", "+ago(s.Active))
+		if slices.Contains(s.Nodes, id) && s.works() && time.Since(s.Active) < atWorkMax {
+			w := s.name() + ", " + ago(s.Active)
+			if s.died != "" {
+				w += ", its last turn ended with an error: " + s.died
+			}
+			list = append(list, w)
 		}
 	}
 	return list
@@ -380,7 +535,7 @@ func segment(id string) string {
 }
 
 // next is the first free id under a parent. Files are never deleted by the program, so an old id never
-// points to a new thing.
+// points to a new thing. When somebody else has deleted one, what hung under it is not the new thing's.
 func (t Tree) next(parent string) string {
 	letters := parent == "" || unicode.IsDigit(rune(parent[len(parent)-1]))
 	for i := 1; ; i++ {
@@ -391,7 +546,7 @@ func (t Tree) next(parent string) string {
 				seg = string(rune('a'+(n-1)%26)) + seg
 			}
 		}
-		if id := canon(parent + seg); t[id] == nil {
+		if id := canon(parent + seg); t[id] == nil && len(t.under(id)) == 0 {
 			return id
 		}
 	}
