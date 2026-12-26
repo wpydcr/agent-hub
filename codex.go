@@ -47,6 +47,9 @@ func codexCall(raw []byte) (Call, error) {
 	}
 	c := Call{Session: in.Session, Agent: in.Agent, Dir: in.Dir, Record: in.Record, Model: in.Model, Tool: in.Tool}
 	json.Unmarshal(in.Input, &c.Input)
+	if in.Record == "" { // a thread that is not kept: the app opens one to suggest what they may type next. Nobody works in it
+		c.Session = ""
+	}
 	switch in.Event {
 	case "SessionStart":
 		c.Event = "start"

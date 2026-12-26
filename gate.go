@@ -86,6 +86,7 @@ func react(h host, c Call) (a Answer) {
 			a.Show = h.settle()
 		}
 		think(seen(h, c, func(s *State) {
+			s.passOn(&a)
 			s.turn(c.User || c.Order)
 			switch text := veil(c.Text); {
 			case c.User:
@@ -101,6 +102,15 @@ func react(h host, c Call) (a Answer) {
 		return before(h, c)
 	case "after":
 		arrivals(h, c)
+		s := readState(statePath(h.name, c.Session))
+		what, _ := h.kind(c)
+		// It was open before this version came, or this was an action and none has come by here: the hooks of an older one hold next to nothing back.
+		if s.N > s.Given && (s.Maps == nil || s.Acted.IsZero() && what != "read" && what != "question") {
+			if s.Maps == nil { // else that was said when it began
+				showLater(h, c, "agent-hub was updated while this session was open. In here it can hold next to nothing back until you close Codex and open it again.")
+			}
+			seen(h, c, func(s *State) { s.passOn(&a) })
+		}
 	case "batch":
 		change(h.name, c.Session, func(s *State) { s.Unread = false })
 		arrivals(h, c)
@@ -110,6 +120,20 @@ func react(h host, c Call) (a Answer) {
 		seen(h, c, func(s *State) { s.Cut, s.Ended = true, time.Now() })
 	}
 	return a
+}
+
+// passOn puts beside whatever reaches the session what the outsider wrote too late for the last hook. It refuses nothing, so this is for
+// moments at which nothing can be refused.
+func (s *State) passOn(a *Answer) {
+	if s.N == s.Given || s.Brief.Size == "answer" {
+		return
+	}
+	text := s.Brief.String()
+	if s.Brief.Off != nil {
+		text = s.Brief.Off.String()
+	}
+	s.Given = s.N
+	a.Tell, a.Show = "# What the user wants, worked out from the record before this came\n"+text, firstOf(a.Show, s.Brief.Tell)
 }
 
 // typed leaves out what the app has put around their words. What they want often stands below something long that they pasted.
@@ -480,6 +504,9 @@ func judged(h host, c Call, s State) (a Answer) {
 		note(s.name() + " stop: not looked at, it was done before or did nothing but answer")
 		return a
 	}
+	if h.silent && known && s.N > s.Given && len(s.Brief.Do) > 0 && s.Began.After(s.Woke) { // what was found the last time came too late for that stop: first it has to hear that
+		return sendBack(h, c)
+	}
 	was := len(s.Brief.open()) // the result may be the reply itself, and no tool is needed for that
 	s = seen(h, c, func(s *State) { s.Ended = mine; n = s.news("stop", veil(c.Text)) })
 	think(s)
@@ -507,11 +534,15 @@ func judged(h host, c Call, s State) (a Answer) {
 	if s.N > s.Given && s.Woken > 0 && !s.Acted.After(s.Woke) && !s.Began.After(s.Woke) && len(s.Brief.open()) >= was { // and nothing new has reached it: it has no more to give
 		return missing(", and it has done nothing about it since. Still missing: ")
 	}
+	return sendBack(h, c)
+}
+
+func sendBack(h host, c Call) (a Answer) {
 	brief, ok := handOver(h, c, "stop")
 	if !ok {
 		return a
 	}
-	if s = seen(h, c, func(s *State) { s.woken() }); s.Woken >= roundsMax {
+	if s := seen(h, c, func(s *State) { s.woken() }); s.Woken >= roundsMax {
 		brief.Deny += "\nThis is the last time you are sent back for it. What you cannot get there now, tell them by name, with what stands in the way."
 	}
 	return Answer{Wake: brief.Deny, Show: brief.Show}
