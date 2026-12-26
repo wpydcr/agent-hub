@@ -203,6 +203,26 @@ func TestLosesSight(t *testing.T) {
 	}
 }
 
+// An answer that names nothing the session is at has not answered. And what only another session forbids is not held against it in
+// their name.
+func TestEachThingInHand(t *testing.T) {
+	evs := []Event{{Kind: "user", Text: "Cater the fair, nothing fried"}, {Kind: "peer", From: "kitchen", Text: "No cake this year"}}
+	hand := func(against, course string) string {
+		return `{"job":"Cater the fair","in_hand":[{"what":"Ordering rice","course":"on its way"},{"what":"Baking","against":"` + against + `","course":"` + course + `"}],"say":"Cake?"}`
+	}
+	for reply, off := range map[string]bool{hand("", "on its way"): false, hand("nothing fried", "against them"): true, hand("no cake this year", "lost sight"): true} {
+		b, err := Brief{}.steered(reply, evs)
+		if err != nil || bool(b.Leave) == off || strings.Contains(strings.ToLower(b.Off.String()), "no cake") {
+			t.Errorf("%s: %v, let go %v, it reads %q", reply, err, b.Leave, b.Off)
+		}
+	}
+	for _, reply := range []string{`{"job":"Cater the fair","in_hand":[]}`, `{"job":"Cater the fair","in_hand":[{"what":"Baking"}]}`, `{"job":"Cater the fair","course":"on its way"}`} {
+		if _, err := (Brief{}).steered(reply, evs); err == nil {
+			t.Error("this passes for an answer:", reply)
+		}
+	}
+}
+
 // The outsider sees who is at work for the session, or it would send out the same again and could not have them called back.
 func TestWhoIsStillAtWork(t *testing.T) {
 	st := onStage(t)
