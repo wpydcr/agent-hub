@@ -111,7 +111,7 @@ func TestManyLimits(t *testing.T) {
 			t.Error("the session or the outsider never hears of", r)
 		}
 	}
-	if strings.Count(s, "In force until") != holdsShown {
+	if strings.Count(s, ` — "rule `) != holdsShown {
 		t.Error("the session has to read all of them in full:", s)
 	}
 }

@@ -14,7 +14,7 @@ import (
 // A session in the Codex app: hooks run for what the user types and for nothing else that arrives.
 func onCodex(t *testing.T) *stage {
 	st := onStage(t)
-	st.h.read, st.h.kind, st.h.origin, st.h.silent, st.h.wait, st.h.delivered, st.h.shows, st.h.room = readCodex, codexKind, originCodex, true, codex.wait, cxDelivered, codex.shows, codex.room
+	st.h.read, st.h.kind, st.h.origin, st.h.silent, st.h.wait, st.h.delivered, st.h.shows, st.h.room, st.h.opens, st.h.alarm, st.h.reports, st.h.draw = readCodex, codexKind, originCodex, true, codex.wait, cxDelivered, codex.shows, codex.room, codex.opens, codex.alarm, codex.reports, codex.draw
 	os.WriteFile(st.path, []byte(`{"type":"session_meta","payload":{"id":"s1"}}`+"\n"), 0o600)
 	return st
 }
@@ -138,6 +138,19 @@ func TestPassedOn(t *testing.T) {
 	st.calls.Store(0)
 	if st.call("stop", Call{Text: "Passed on."}); st.calls.Load() == 0 {
 		t.Error("nobody looked when it stopped")
+	}
+}
+
+// Work given on a command line is handed over by the last reply. There is nobody to send it to.
+func TestCommandLineReadsTheReply(t *testing.T) {
+	for _, work := range []string{"Which of the three halls suits the choir best, and why? Two sentences in hall.txt", "Find the leak in the pump controller and fix it"} {
+		for from, told := range map[string]bool{byProgram: true, "head-chef": false} {
+			at := time.Now().Add(-time.Minute)
+			in := Material{Silent: true, Events: []Event{{Kind: "peer", From: from, At: at, Text: work}, {Kind: "edit", At: at.Add(time.Second), Text: "hall.txt"}, {Kind: "say", At: at.Add(2 * time.Second), Text: "Done."}}}.text(atStop)
+			if strings.Contains(in, "gets this last reply") != told || strings.Contains(in, "nothing was ever sent to it") == told {
+				t.Errorf("launched by %s: %s", from, in)
+			}
+		}
 	}
 }
 

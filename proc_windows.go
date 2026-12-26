@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -84,4 +85,12 @@ func imagePath(pid uint32) string {
 		return ""
 	}
 	return syscall.UTF16ToString(b[:n])
+}
+
+func together(*exec.Cmd) {}
+
+func stopAll(pid int) error {
+	kill := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
+	quiet(kill)
+	return kill.Run()
 }

@@ -63,7 +63,12 @@ func TestManyAtOnce(t *testing.T) {
 	whole, _ := os.ReadFile(p)
 	half := bytes.Replace(whole, []byte("The clinic"), []byte("The garden"), 1) // in part from the time before
 	os.WriteFile(p, half, 0o600)
-	time.AfterFunc(100*time.Millisecond, func() { os.WriteFile(p, whole, 0o600) })
+	time.AfterFunc(100*time.Millisecond, func() { // in place, as the program does it: os.WriteFile empties the file first
+		if f, err := os.OpenFile(p, os.O_WRONLY, 0); err == nil {
+			f.Write(whole)
+			f.Close()
+		}
+	})
 	if s := st.state(); !strings.HasPrefix(s.Brief.Want, "The clinic") {
 		t.Error("nobody waits until it is whole:", head(s.Brief.Want, 40))
 	}
@@ -137,7 +142,10 @@ func onStage(t *testing.T) *stage {
 	os.MkdirAll(filepath.Join(st.root, ".git"), 0o755)
 	st.path = filepath.Join(st.root, "record.jsonl")
 	st.h = host{name: "claude", read: readClaude, origin: func(string, []Event) ([]string, string) { return nil, "" }, exe: func() string { return "x" }, hold: 3 * time.Second, stop: 3 * time.Second,
-		kind: claudeKind, shows: claude.shows, ask: func(ctx context.Context, _, _, _, input string) (string, error) {
+		kind: claudeKind, shows: claude.shows, draw: claude.draw, opens: claude.opens, ask: func(ctx context.Context, _ State, _, _, input string) (string, error) {
+			if strings.HasPrefix(input, othersPrompt[:60]) { // the second half of a look that has been counted
+				return `{"do":[]}`, nil
+			}
 			st.calls.Add(1)
 			st.asked.Store(input)
 			select {
@@ -216,9 +224,10 @@ const (
 )
 
 const (
-	onItsWay  = `{"job":"Move the clinic","at":"Reading the lease","course":"on its way","say":"Fine, go on.","tell_them":"It is on its way."}`
-	lostSight = `{"job":"Move the clinic into the new building","hangs_on":"The lease, and nobody has asked for it","at":"Finding the fourteenth shade for the sign","cause":"Nobody has rung the landlord",
-"open":"The whole move, on a house that is not theirs yet","against":"lease first","course":"lost sight","say":"Who cares about the sign? Where is the lease?","tell_them":"I told it to leave the sign and get the lease."}`
+	onItsWay  = `{"job":"Move the clinic","in_hand":[{"what":"Reading the lease","without":"Whether they may move at all","course":"on its way"}],"say":"Fine, go on.","tell_them":"It is on its way."}`
+	lostSight = `{"job":"Move the clinic into the new building","ends_in":"Patients in the new rooms","cause":"Nobody has rung the landlord",
+"in_hand":[{"what":"Packing the archive","without":"The move","course":"on its way"},{"what":"Finding the fourteenth shade for the sign","without":"nothing","against":"lease first","course":"lost sight"}],
+"open":"The lease, on a house that is not theirs yet","say":"Who cares about the sign? Where is the lease?","tell_them":"I told it to leave the sign and get the lease."}`
 )
 
 // The first change after the user spoke waits for the brief, is refused once with it, and goes through
@@ -359,15 +368,16 @@ func TestRoutine(t *testing.T) {
 	st.call("batch", Call{})
 	answers := []string{`{"changes": true}`, strings.Replace(moveBrief, "by March\",\"bar", "in the old school by March\",\"bar", 1)}
 	ask := st.h.ask
-	st.h.ask = func(ctx context.Context, a, b, c, in string) (string, error) {
+	st.h.ask = func(ctx context.Context, a State, b, c, in string) (string, error) {
 		i := min(int(st.calls.Load()), 1)
 		st.reply.Store(answers[i])
 		return ask(ctx, a, b, c, in)
 	}
 	st.calls.Store(0)
 	st.call("news", Call{Text: "<task-notification> the landlord does not allow a clinic"})
-	if a := st.write("todo.md"); !strings.Contains(a.Deny, "What they want") || st.calls.Load() != 2 {
-		t.Error("it changes everything, and the session does not hear of it:", a.Deny, st.calls.Load())
+	st.busy.Wait()
+	if a := st.write("todo.md"); a.Deny != "" || !strings.Contains(a.Tell, "What they want") || st.calls.Load() != 2 {
+		t.Error("it changes everything, and the session does not hear of it:", a, st.calls.Load())
 	}
 }
 
@@ -570,7 +580,7 @@ func TestKnown(t *testing.T) {
 	if a := gate(st.h, Call{Event: "helper", Session: "s1", Agent: "a1"}); !strings.Contains(a.Tell, "the machine weighs two tons") {
 		t.Error("the helper is about to try again what failed")
 	}
-	st.reply.Store(strings.Replace(st.reply.Load().(string), "The X-ray room", "The X-ray room, soon", 1))
+	st.reply.Store(strings.Replace(st.reply.Load().(string), "It holds the machine", "It holds the machine, soon", 1))
 	st.call("news", Call{User: true, Text: "And hurry."})
 	if a := st.write("plan.svg"); a.Deny == "" || strings.Contains(a.Deny, "two tons") {
 		t.Error("told twice:", a.Deny)
@@ -597,7 +607,7 @@ func TestUserOnMap(t *testing.T) {
 	}
 	st.reply.Store(`{"want":"The move","size":"work","bar":[{"must":"Free Sundays","quote":"Nothing on a Sunday","there":"no"}],"holds":[{"rule":"No Sundays","quote":"nothing on a sunday"}]}`)
 	st.call("news", Call{User: true, Text: "Book the movers."})
-	if a := st.write("todo.md"); !strings.Contains(a.Deny, `No Sundays — "Nothing on a Sunday"`) || !strings.Contains(a.Deny, "> A, from user: Nothing on a Sunday") {
+	if a := st.write("todo.md"); !strings.Contains(a.Deny, `- Free Sundays — "Nothing on a Sunday"`) || !strings.Contains(a.Deny, "- No Sundays\n") || !strings.Contains(a.Deny, "> A, from user: Nothing on a Sunday") {
 		t.Error("their note is forgotten by the next message:", a.Deny)
 	}
 	edit(t, st.root, "claude/11111111", Op{Do: "add", In: "A", Name: "The cellar"})
@@ -692,10 +702,10 @@ func TestOtherTopic(t *testing.T) {
 	st.reply.Store(`{"want":"A sign over the door","bar":[{"must":"Blue","quote":"in blue","there":"no"}],"size":"small","tell_them":"A blue sign"}`)
 	st.call("news", Call{User: true, Text: "Something else: a sign over the door, in blue."})
 	a := st.write("sign.md")
-	if in := st.asked.Load().(string); !strings.Contains(in, "1. owed since ") || !strings.Contains(in, ": Open by March") || !strings.Contains(a.Deny, "Still owed to them from before:\n- Open by March") {
+	if in := st.asked.Load().(string); !strings.Contains(in, "1. owed since ") || !strings.Contains(in, ": Open by March") || !strings.Contains(a.Deny, "Still owed to them from before:\n- and also: Open by March\n") {
 		t.Error("nobody remembers what they are still owed:", a.Deny)
 	}
-	if !strings.Contains(a.Deny, "In force until the lease is signed: No floor plan before the lease") {
+	if !strings.Contains(a.Deny, "- No floor plan before the lease (until the lease is signed)") {
 		t.Error("what they have ruled out is forgotten once they speak of something else:", a.Deny)
 	}
 }
@@ -704,7 +714,7 @@ func TestOtherTopic(t *testing.T) {
 func TestLastReply(t *testing.T) {
 	st := onStage(t)
 	ask := st.h.ask
-	st.h.ask = func(ctx context.Context, a, b, c, input string) (string, error) {
+	st.h.ask = func(ctx context.Context, a State, b, c, input string) (string, error) {
 		if f, _ := os.ReadFile(statePath("claude", "s1")); strings.Contains(string(f), "Ab1Ab1") {
 			t.Error("a key from the last reply or from a question is in a file of ours")
 		}

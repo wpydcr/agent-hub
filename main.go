@@ -13,7 +13,7 @@ import (
 
 // version is the day of the release; a second one on the same day gets a letter behind it. Each host has a copy of its
 // own, and nothing else tells which one is at work.
-const version = "2026-12-26e"
+const version = "2026-12-26y"
 
 const usage = "agent-hub " + version + ` keeps sessions of Claude Code and Codex on what you asked for.
 
@@ -62,7 +62,7 @@ func run(dir, cmd string, a []string) error {
 		t, all := readTree(root), others(State{Root: root})
 		switch {
 		case len(t) == 0:
-			fmt.Println("Nothing here yet. The tree grows by itself once a session has brought something about.")
+			fmt.Println("Nothing here yet. The tree grows by itself once a session has brought something about. For one opened right in your home folder, on the desktop, in Documents or in Downloads it does not: give the work a folder of its own.")
 		case need(1):
 			fmt.Println(firstOf(t.card(a[0], all, 1<<20), "There is no part "+a[0]+"."))
 		default:

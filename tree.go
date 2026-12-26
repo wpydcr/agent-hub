@@ -426,7 +426,7 @@ func (t Tree) wrote() (evs []Event) {
 	for _, n := range t {
 		for _, e := range n.Log {
 			if e.By == "user" && e.Kind != "" {
-				evs = append(evs, Event{Kind: "user", At: e.At, Text: n.ID + " " + n.Name + ": " + e.Text})
+				evs = append(evs, Event{Kind: "user", At: e.At, Text: e.Text, Note: n.ID + " " + n.Name})
 			}
 		}
 	}

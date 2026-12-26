@@ -135,9 +135,9 @@ func TestSameModel(t *testing.T) {
 		markMax = time.Second
 		var with []string
 		ask := st.h.ask
-		st.h.ask = func(ctx context.Context, exe, model, effort, in string) (string, error) {
+		st.h.ask = func(ctx context.Context, s State, model, effort, in string) (string, error) {
 			with = append(with, model)
-			return ask(ctx, exe, model, effort, in)
+			return ask(ctx, s, model, effort, in)
 		}
 		for _, r := range x.before {
 			st.line(r)
@@ -160,11 +160,11 @@ func TestModelNotTaken(t *testing.T) {
 	st := onStage(t)
 	st.reply.Store(moveBrief)
 	ask := st.h.ask
-	st.h.ask = func(ctx context.Context, exe, model, effort, in string) (string, error) {
+	st.h.ask = func(ctx context.Context, s State, model, effort, in string) (string, error) {
 		if model != "" {
 			return "", errors.New("no such model")
 		}
-		return ask(ctx, exe, model, effort, in)
+		return ask(ctx, s, model, effort, in)
 	}
 	st.call("news", Call{User: true, Text: "We have to open by March. Move the clinic.", Model: "small"})
 	if a := st.write("todo.md"); !strings.Contains(a.Deny, "What they want") {

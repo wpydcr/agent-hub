@@ -145,8 +145,8 @@ func newsDoesNotPutTheLookOff(t *testing.T, who string) {
 }
 
 // Whoever is in the middle of it does not notice that it no longer leads to what they want. That is all the outsider is asked
-// when a session has been at it for a while. The session reads the answer before it goes on, once, and it does not pass for
-// their word.
+// when a session has been at it for a while, of each thing it is at: that one of them is right does not cover up for the next.
+// The session reads the answer before it goes on, once, and it does not pass for their word.
 func TestLosesSight(t *testing.T) {
 	st := onStage(t)
 	st.says(map[string]string{"news": moveBrief, "course": lostSight})
@@ -164,10 +164,13 @@ func TestLosesSight(t *testing.T) {
 		return st.write("sign.md")
 	}
 	a := later()
-	for _, want := range []string{"The job they gave: Move the clinic", "nobody has asked for it", "the fourteenth shade", "The whole move, on a house", "Their own words against it: lease first", "not their words", "Where is the lease?"} {
+	for _, want := range []string{"The job they gave: The clinic open in the new building by March", "Not part of it (lost sight): Finding the fourteenth shade", "would miss: nothing", "nobody is at it: begin with that: The lease", "their own words against it: lease first", "not their words", "Where is the lease?"} {
 		if !strings.Contains(a.Deny, want) {
 			t.Errorf("the session does not hear %q in %q", want, a.Deny)
 		}
+	}
+	if strings.Contains(a.Deny, "Packing the archive") || strings.Contains(a.Deny, "do it again") {
+		t.Error("it hears that it may go on with the rest:", a.Deny)
 	}
 	if strings.Contains(a.Deny, "They say yes when") || !strings.Contains(a.Show, "leave the sign and get the lease") {
 		t.Error("it gets the old list with it, or the user hears nothing of it:", a)
@@ -200,6 +203,26 @@ func TestLosesSight(t *testing.T) {
 	}
 	if a := st.call("start", Call{}); !strings.Contains(a.Tell, "Open by March") || strings.Contains(a.Tell, "shade") {
 		t.Error("what they want is lost over it, or the reproach outlives what it was about:", a.Tell)
+	}
+}
+
+// An answer that names nothing the session is at has not answered. And what only another session forbids is not held against it in
+// their name.
+func TestEachThingInHand(t *testing.T) {
+	evs := []Event{{Kind: "user", Text: "Cater the fair, nothing fried"}, {Kind: "peer", From: "kitchen", Text: "No cake this year"}}
+	hand := func(against, course string) string {
+		return `{"job":"Cater the fair","in_hand":[{"what":"Ordering rice","course":"on its way"},{"what":"Baking","against":"` + against + `","course":"` + course + `"}],"say":"Cake?"}`
+	}
+	for reply, off := range map[string]bool{hand("", "on its way"): false, hand("nothing fried", "against them"): true, hand("no cake this year", "lost sight"): true, hand("", "正在进行"): false, hand("", "nearly there"): false} {
+		b, err := Brief{}.steered(reply, evs)
+		if err != nil || bool(b.Leave) == off || strings.Contains(strings.ToLower(b.Off.String()), "no cake") {
+			t.Errorf("%s: %v, let go %v, it reads %q", reply, err, b.Leave, b.Off)
+		}
+	}
+	for _, reply := range []string{`{"job":"Cater the fair","in_hand":[]}`, `{"job":"Cater the fair","in_hand":[{"what":"Baking"}]}`, `{"job":"Cater the fair","course":"on its way"}`} {
+		if _, err := (Brief{}).steered(reply, evs); err == nil {
+			t.Error("this passes for an answer:", reply)
+		}
 	}
 }
 

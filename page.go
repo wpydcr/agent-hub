@@ -318,7 +318,7 @@ func claudeHome() string {
 // of the project and of this computer, what sessions noted down, and the words agent-hub keeps.
 func ownFiles(root string) (list []string) {
 	cc, cx := claudeHome(), codexHome()
-	try := []string{filepath.Join(root, "AGENTS.md"), filepath.Join(root, "CLAUDE.md"), filepath.Join(cc, "CLAUDE.md"), filepath.Join(cx, "AGENTS.md"), wordsFile()}
+	try := []string{filepath.Join(root, "AGENTS.md"), filepath.Join(root, "CLAUDE.md"), filepath.Join(cc, "CLAUDE.md"), filepath.Join(cx, "AGENTS.md"), wordsFile(), hereFile(root)}
 	notes, _ := filepath.Glob(filepath.Join(cc, "projects", ccFolder(root), "memory", "*.md"))
 	for _, p := range append(try, notes...) {
 		if exists(p) {

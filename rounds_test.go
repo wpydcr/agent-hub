@@ -14,9 +14,10 @@ import (
 // How often it looks, holds and wakes. Each of these went on without an end in somebody's real work.
 
 func (st *stage) says(moments map[string]string) { // a different answer for each kind of question
-	st.h.ask = func(ctx context.Context, _, _, _, in string) (string, error) {
-		st.calls.Add(1)
-		st.asked.Store(in)
+	st.h.ask = func(ctx context.Context, _ State, _, _, in string) (string, error) {
+		if st.asked.Store(in); !strings.HasPrefix(in, othersPrompt[:60]) { // that is the second half of a look
+			st.calls.Add(1)
+		}
 		select {
 		case <-time.After(st.delay):
 		case <-ctx.Done():
@@ -27,6 +28,8 @@ func (st *stage) says(moments map[string]string) { // a different answer for eac
 			return moments["letter"], nil
 		case strings.HasPrefix(in, coursePrompt[:60]):
 			return firstOf(moments["course"], onItsWay), nil
+		case strings.HasPrefix(in, othersPrompt[:60]):
+			return firstOf(moments["others"], `{"do":[]}`), nil
 		case strings.Contains(in, "The session has stopped") || strings.Contains(in, "about to ask them"):
 			return moments["stop"], nil
 		}
@@ -37,11 +40,11 @@ func (st *stage) says(moments map[string]string) { // a different answer for eac
 // timed counts the looks that the clock brings, and only those.
 func (st *stage) timed() *atomic.Int32 {
 	n, ask := new(atomic.Int32), st.h.ask
-	st.h.ask = func(ctx context.Context, exe, model, effort, in string) (string, error) {
-		if strings.Contains(in, "The session is still working. It has not handed anything to the user.") {
+	st.h.ask = func(ctx context.Context, s State, model, effort, in string) (string, error) {
+		if !strings.HasPrefix(in, othersPrompt[:60]) && strings.Contains(in, "The session is still working. It has not handed anything to the user.") {
 			n.Add(1)
 		}
-		return ask(ctx, exe, model, effort, in)
+		return ask(ctx, s, model, effort, in)
 	}
 	return n
 }
@@ -57,7 +60,7 @@ func (st *stage) rings() {
 }
 
 // A timer gets it going once an hour, for a few minutes each time. That adds up: after ten minutes of work somebody looks at what it
-// does, and again after ten more. The hours between do not count.
+// does, and again after ten more. The hours between do not count. The map hears of it as often, and not each time it has run a check.
 func TestShortTurns(t *testing.T) {
 	for _, codex := range []bool{false, true} {
 		for each, want := range map[time.Duration]int32{3 * time.Minute: 2, time.Minute: 0} {
@@ -73,6 +76,7 @@ func TestShortTurns(t *testing.T) {
 				t.Fatal("it was not let go, so this tries nothing")
 			}
 			looks := st.timed()
+			st.grown.Store(0)
 			for range 8 {
 				st.later(time.Hour)
 				st.rings()
@@ -83,8 +87,8 @@ func TestShortTurns(t *testing.T) {
 				st.call("stop", Call{Text: "One more has said no. We go on as planned."})
 				st.busy.Wait()
 			}
-			if n := looks.Load(); n != want {
-				t.Errorf("on Codex %v, at work eight times for %v: looked at %d times, want %d", codex, each, n, want)
+			if n, maps := looks.Load(), st.grown.Load(); n != want || maps != want {
+				t.Errorf("on Codex %v, at work eight times for %v: looked at %d times and %d times on the map, want %d", codex, each, n, maps, want)
 			}
 		}
 	}
@@ -100,10 +104,7 @@ func TestDoneStaysDone(t *testing.T) {
 	st.write("todo.md")
 	st.call("stop", Call{Text: "We are in, the first patient came at nine."})
 	st.calls.Store(0)
-	st.grown.Store(0)
-	for i := range 3 { // the map was brought up to date just now, two hours ago, and by the last round
-		grew := time.Now().Add(-time.Duration(i%2) * 2 * time.Hour)
-		change("claude", "s1", func(s *State) { s.Grew = grew })
+	for range 3 {
 		st.call("news", Call{Text: "<task-notification> the movers have left"})
 		st.busy.Wait()
 		st.call("before", Call{Tool: "Bash", Input: cxObject{"command": "rm -r boxes"}})
@@ -111,9 +112,6 @@ func TestDoneStaysDone(t *testing.T) {
 	}
 	if st.calls.Load() != 3 {
 		t.Error("three small questions about three notes would do, it asked", st.calls.Load())
-	}
-	if st.grown.Load() != 1 {
-		t.Error("what it does after that gets on the map once an hour, not never and not each time:", st.grown.Load())
 	}
 	st.call("news", Call{User: true, Text: "Now the waiting room."})
 	st.busy.Wait()
@@ -134,6 +132,47 @@ func TestDoneStaysDone(t *testing.T) {
 	st.calls.Store(0)
 	if st.call("stop", Call{Text: "You are welcome."}); st.calls.Load() != 0 {
 		t.Error("a word of thanks answered, and it was looked at:", st.calls.Load())
+	}
+}
+
+// To be let go is not to be done. It waits for something that runs, or something is missing that only they can bring. Then it goes on,
+// stops again and leaves something to them: somebody looks at that, however it got going.
+func TestGoesOnAfterItWasLetGo(t *testing.T) {
+	const lacks = `{"bar": [{"must": "The guests have a room", "there": "no"}], "leave": true}`
+	oven := []Job{{What: "the oven timer"}}
+	for name, c := range map[string]struct {
+		says        string
+		runs, still []Job
+		does        bool
+		want        int32
+	}{
+		"it ran out, and it went on":   {`{"leave": true}`, oven, nil, true, 1},
+		"it ran out, and it says so":   {`{"leave": true}`, oven, nil, false, 1},
+		"it runs, and it went on":      {`{"leave": true}`, oven, oven, true, 1},
+		"it runs, and nothing is new":  {`{"leave": true}`, oven, oven, false, 0},
+		"something was missing":        {lacks, nil, nil, true, 1},
+		"all there, and it cleared up": {`{"leave": true}`, nil, nil, true, 0},
+	} {
+		st := onStage(t)
+		st.says(map[string]string{"news": dinnerBrief, "stop": c.says, "letter": `{"changes": false}`})
+		st.call("news", Call{User: true, Text: "The dinner: no nuts, in anything"})
+		st.write("menu.md")
+		st.call("batch", Call{})
+		if st.call("stop", Call{Text: "It is in the oven.", Running: c.runs}); !st.state().Done {
+			t.Fatal(name, "- it was not let go, so this tries nothing")
+		}
+		st.call("news", Call{Text: "<task-notification> forty minutes are over"})
+		st.busy.Wait()
+		if c.does {
+			st.call("before", Call{Tool: "Bash", Input: cxObject{"command": "cat replies.txt"}})
+			st.call("batch", Call{})
+		}
+		st.busy.Wait()
+		change("claude", "s1", func(s *State) { s.Brief.Bar = []Demand{{Must: "The guests have a room", There: "no"}} }) // else it does nothing but answer
+		st.calls.Store(0)
+		if st.call("stop", Call{Text: "Shall I lay the table?", Running: c.still}); st.calls.Load() != c.want {
+			t.Errorf("%s: looked at %d times, want %d", name, st.calls.Load(), c.want)
+		}
 	}
 }
 
@@ -254,7 +293,7 @@ func TestStopsDuringTheLook(t *testing.T) {
 	st.call("batch", Call{})
 	st.h.stop = 12 * time.Second // on a busy computer
 	ask, looking := st.h.ask, make(chan bool, 9)
-	st.h.ask = func(ctx context.Context, exe, model, effort, in string) (string, error) {
+	st.h.ask = func(ctx context.Context, s State, model, effort, in string) (string, error) {
 		if strings.Contains(in, "The session is still working") {
 			looking <- true
 			select { // nobody needs it any more once the session has stopped
@@ -262,7 +301,7 @@ func TestStopsDuringTheLook(t *testing.T) {
 			case <-time.After(2 * st.h.stop):
 			}
 		}
-		return ask(ctx, exe, model, effort, in)
+		return ask(ctx, s, model, effort, in)
 	}
 	st.later(time.Hour)
 	st.write("todo.md")
@@ -505,9 +544,9 @@ func TestGoesOnMeanwhile(t *testing.T) {
 	st.write("todo.md")
 	st.ran("ls", "todo.md")
 	ask := st.h.ask
-	st.h.ask = func(ctx context.Context, exe, model, effort, in string) (string, error) {
+	st.h.ask = func(ctx context.Context, s State, model, effort, in string) (string, error) {
 		change("claude", "s1", func(s *State) { s.acts() })
-		return ask(ctx, exe, model, effort, in)
+		return ask(ctx, s, model, effort, in)
 	}
 	if st.call("stop", Call{Text: "We are in."}); st.state().Done {
 		t.Error("it counts as done, with something in it that nobody has looked at")

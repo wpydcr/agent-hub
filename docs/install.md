@@ -59,10 +59,10 @@ When you give a session something to do, one line from agent-hub tells you how i
 
 ## What it does on your computer
 
-- It calls Claude or Codex in the background, with the account and the model your session uses. Nothing goes anywhere else. Keys and passwords are blotted out first, as far as something shows what they are: a word such as “password” beside them, or their own look.
+- It calls Claude or Codex in the background, with the account and the model your session uses. You sign in nowhere else for it: in Claude Code the session itself makes the call. Only versions before 2.1.286 cannot, and there it takes the login of the command line. Nothing goes anywhere else. Keys and passwords are blotted out first, as far as something shows what they are: a word such as “password” beside them, or their own look.
 - It lets a session start helpers without asking you. What a helper then wants to do still goes by your permission settings.
 - Once in each tool it sets the point at which sessions compact themselves to about 400,000 tokens: `autoCompactWindow` in `~/.claude/settings.json`, `model_auto_compact_token_limit` in `~/.codex/config.toml`. Codex never waits longer than nine tenths of the window, and some models have one of 272,000. So when nobody has set `model_context_window` there and you use OpenAI's own models, it is set to 500,000; Codex cuts that down to what the model can take. With some of them a request above 272,000 tokens uses up more of your plan. It tells you when it does all this and what was there before. Change any of it as you like; it never sets them again, and they stay when you remove agent-hub.
-- It keeps its own state in `~/.agent-hub`, and the tree of a project in `.agent-hub/` in that project's folder. The tree stays out of git unless you add it.
+- It keeps its own state, and what you said that holds for longer, in `~/.agent-hub`, and the tree of a project in `.agent-hub/` in that project's folder. The tree stays out of git unless you add it.
 
 ## The commands
 

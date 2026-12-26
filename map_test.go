@@ -71,7 +71,7 @@ func TestOldFindingsStay(t *testing.T) {
 		t.Fatal("there is room for all of it, so this tries nothing")
 	}
 	saw := ""
-	h := host{name: "claude", ask: func(_ context.Context, _, _, _, input string) (string, error) {
+	h := host{name: "claude", ask: func(_ context.Context, _ State, _, _, input string) (string, error) {
 		_, saw, _ = strings.Cut(input, "# The map now")
 		return `{"ops":[{"do":"tried","id":"A4","what":"north mill flour, still so","result":"flat loaves","why":"too little gluten"}]}`, nil
 	}}

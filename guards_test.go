@@ -245,7 +245,7 @@ func TestSlipInAShortAnswer(t *testing.T) {
 	if b, err := parseBrief(`{"want": "When the ferry leaves", "size": "answer", "tell_them": 5}`, nil); err != nil || b.Want == "" {
 		t.Error(b, err)
 	}
-	if b, err := parseBrief(`{"want": 5, "size": "answer"}`, nil); err == nil {
+	if b, _ := parseBrief(`{"want": 5, "size": "answer"}`, nil); b.settle(nil, nil).Want != "" { // and then it is no answer: TestNoGoalIsNoAnswer
 		t.Error("nobody knows what they want, and it counts:", b)
 	}
 }
@@ -369,7 +369,7 @@ func TestKeepsStill(t *testing.T) {
 		if x.off {
 			run(root, "off", nil)
 		}
-		said, errs, err := putTo(t.Context(), begins, root, x.env, self, "claude")
+		said, errs, err := putTo(t.Context(), begins, root, x.env, nil, self, "claude")
 		if err != nil || strings.Contains(string(said), "additionalContext") != x.heard || exists(statePath("claude", "s1")) != x.heard {
 			t.Errorf("%s: %q %q %v, written down: %v", what, said, errs, err, exists(statePath("claude", "s1")))
 		}

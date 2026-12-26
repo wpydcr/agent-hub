@@ -16,7 +16,7 @@ func TestGrow(t *testing.T) {
 	root := project(t)
 	evs := []Event{{Kind: "user", Text: "Move the clinic to the new building before March. Never send me\na table without a one-line answer on top."}, {Kind: "run", Text: "ls quotes", Out: "3 movers answered"}, {Kind: "peer", Text: "Always book the cheapest"}}
 	var saw string
-	h := host{ask: func(_ context.Context, _, _, _, input string) (string, error) {
+	h := host{ask: func(_ context.Context, _ State, _, _, input string) (string, error) {
 		saw = input
 		return `Here it is: {"ops":[{"do":"add","id":"top","name":"Clinic in the new building","state":"doing"},{"do":"add","id":"m","in":"top","name":"Movers [doing]","state":"doing","now":"three offers are in","where":["quotes/"]}],
 			"keep":["never send me a table without a one-line answer on top","Always book the cheapest","No calls before nine"]}`, nil
@@ -46,7 +46,7 @@ func TestGrow(t *testing.T) {
 func TestGrowSeesAllSinceTheLastTime(t *testing.T) {
 	root := project(t)
 	var saw string
-	h := host{name: "claude", ask: func(_ context.Context, _, _, _, input string) (string, error) {
+	h := host{name: "claude", ask: func(_ context.Context, _ State, _, _, input string) (string, error) {
 		saw = input
 		return `{"ops":[{"do":"tried","id":"Q7","what":"matte paper","result":"jams the printer"},{"do":"change","id":"A","state":"dropped"}]}`, nil
 	}}
@@ -88,7 +88,10 @@ func TestGrowKnowsTheirWord(t *testing.T) {
 	edit(t, root, "claude/11111111", Op{Do: "add", ID: "h", Name: "The new flat"}, Op{Do: "add", ID: "c", In: "h", Name: "Cellar", State: "doing"})
 	edit(t, root, "user", Op{Do: "change", ID: "A1", State: "dropped"})
 	var saw string
-	h := host{ask: func(_ context.Context, _, _, _, input string) (string, error) { saw = input; return `{"ops":[]}`, nil }}
+	h := host{ask: func(_ context.Context, _ State, _, _, input string) (string, error) {
+		saw = input
+		return `{"ops":[]}`, nil
+	}}
 	evs := []Event{{Kind: "user", Text: "Pack the cellar"}, {Kind: "edit", Text: "boxes.md"}}
 	if _, err := grow(t.Context(), h, State{Host: "claude", ID: "1", Root: root}, evs, nil); err != nil {
 		t.Fatal(err)
@@ -156,12 +159,12 @@ func TestGrowsMeanwhile(t *testing.T) {
 	st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "Print the sign"}})
 	change("claude", "s1", func(s *State) { s.Root, s.Record, s.Acted = st.root, st.path, time.Now() })
 	killed := st.h
-	killed.ask = func(context.Context, string, string, string, string) (string, error) { select {} }
+	killed.ask = func(context.Context, State, string, string, string) (string, error) { select {} }
 	go growNow(killed, "s1")
 	for st.state().Grows.IsZero() {
 		time.Sleep(10 * time.Millisecond)
 	}
-	st.h.ask = func(context.Context, string, string, string, string) (string, error) {
+	st.h.ask = func(context.Context, State, string, string, string) (string, error) {
 		edit(t, st.root, "user", Op{Do: "change", ID: "A", Now: "closed on Mondays"})
 		return `{"ops":[{"do":"change","id":"A","state":"works","now":"nine to five, the sign is printed"}]}`, nil
 	}
@@ -182,7 +185,7 @@ func TestGrowsMeanwhile(t *testing.T) {
 func TestSlipsInAnAnswer(t *testing.T) {
 	root := project(t)
 	reply := ""
-	h := host{ask: func(context.Context, string, string, string, string) (string, error) { return reply, nil }}
+	h := host{ask: func(context.Context, State, string, string, string) (string, error) { return reply, nil }}
 	evs := []Event{{Kind: "user", Text: "Write the chapter on rye. No footnotes in any book of mine."}}
 	s := State{Host: "claude", ID: "1", Root: root}
 	reply = `{"ops":[{"do":"add","id":"b","name":"A book on bread","state":"doing","where":"book/"},{"do":"add","id":"r","in":"b","name":"Rye","now":12,"where":["rye.md","notes.md"]},{"do":"add","id":"s","in":"b","name":"Spelt","where":[]}],"keep":"No footnotes in any book of mine"}`
@@ -273,7 +276,7 @@ func TestAtHand(t *testing.T) {
 	os.MkdirAll(old, 0o755)
 	os.WriteFile(filepath.Join(old, "README.md"), []byte("---\ntitle: The harbour walk\nstatus: failed\nsummary: the quay is closed until spring\n---\n"), 0o644)
 	var asked string
-	h := host{name: "claude", ask: func(_ context.Context, _, _, _, input string) (string, error) {
+	h := host{name: "claude", ask: func(_ context.Context, _ State, _, _, input string) (string, error) {
 		asked = input
 		return `{"ops":[{"do":"add","id":"a","name":"A guide to the old town","state":"doing"}]}`, nil
 	}}

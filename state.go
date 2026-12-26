@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -120,7 +122,8 @@ type State struct {
 	Beat   time.Time // the thinker is alive
 	Looked time.Time // the outsider last had its say
 	Saw    time.Time // it last looked at what the session does, and not only at what had come in
-	Done   bool      // it found nothing missing when the session stopped, and nobody has wanted anything else since
+	Done   bool      // it let the session go when that had stopped, and it has not gone on since with what was open
+	Lacks  []Demand  // what was not there when it did: they had told it to stop, or it cannot get on without them
 
 	News []News // arrived and not thought about yet
 	Seq  int    // number of the last one
@@ -128,6 +131,8 @@ type State struct {
 	Brief  Brief                // in force
 	N      int                  // its number; every new brief gets the next one
 	Given  int                  // number of the last one handed to the session
+	Put    bool                 // it has been asked to tell them how it understands the job
+	Quiet  bool                 // it came of a letter or a report and stops nothing: it goes beside the next action, which is not refused for it
 	Unread bool                 // it was handed something while it was still writing out other actions
 	At     time.Time            // when that was
 	Mark   int64                // how far the record went then
@@ -135,7 +140,8 @@ type State struct {
 	Woken  int                  // times it was sent back since anybody gave it work, or it was found to be fine
 	Woke   time.Time            // the last time
 	Waited time.Time            // when it was last sent back to wait for its helpers
-	Hung   map[string]time.Time // when it was told that a helper writes nothing any more
+	Hung   map[string]time.Time // when it was told what nobody else tells it: that a helper or a session it launched is silent, by the file; "timer", "report": that it has to see to one
+	Rang   time.Time            // when the timer last got it going that is there for those it launched
 	Asked  time.Time            // when a question to the user was last held back
 	Kept   int                  // how often that was, since they last spoke
 	Busy   time.Duration        // how long it has been at work since somebody last looked at what it does
@@ -151,7 +157,7 @@ type State struct {
 	Why   string    // why the last one failed
 	Lines []string  // for the user, from hooks that cannot show anything
 
-	Shown map[string]int `json:"ShownAt"` // nodes it was given since its memory was last cut down, with the number of entries each had; older versions have a list under Shown
+	Shown map[string]int `json:"ShownAt"` // what it was given since its memory was last cut down: nodes, with the number of entries each had, and sums of lines from briefs; older versions have a list under Shown
 
 	died string // the error that its last turn ended with, when it has been silent since; others fills it in
 }
@@ -202,6 +208,21 @@ func (s *State) known(room int) (text string) {
 	return text
 }
 
+// tells puts the brief in force into a text for the session, without what that has read since its memory was last cut down. When the brief
+// does not get into the text whole, or the host may cut what is longer than room bytes, nothing of it counts as read.
+func (s *State) tells(all bool, room int, put func(brief string) string) string {
+	read := maps.Clone(s.Shown)
+	if read == nil {
+		read = map[string]int{}
+	}
+	brief := s.Brief.text(read, all)
+	text := put(brief)
+	if strings.Contains(text, brief) && len(text) <= room {
+		s.Shown = read
+	}
+	return text
+}
+
 // since is what others have found out about the nodes that it was given, after that. Notes and what the user writes get to it anyway.
 func (s *State) since(t Tree) (list []string) {
 	for _, id := range s.Nodes {
@@ -239,12 +260,14 @@ func (s *State) turnsTo(root string) string {
 func (s *State) recall(evs []Event) {
 	var old []Words
 	for _, e := range evs {
+		if !e.human() || e.Text == "" || time.Since(e.At) >= saidAge || len(s.Said) > 0 && !e.At.Before(s.Said[0].At) {
+			continue
+		}
 		w := Words{e.At, typed(e.Text)}
 		if e.Kind != "user" {
 			w.Text = e.reply()
 		}
-		if e.human() && e.Text != "" && time.Since(e.At) < saidAge && (len(s.Said) == 0 || e.At.Before(s.Said[0].At)) &&
-			!slices.ContainsFunc(s.Said, func(x Words) bool { return x.Text == w.Text }) {
+		if !slices.ContainsFunc(s.Said, func(x Words) bool { return x.Text == w.Text }) {
 			old = append(old, w)
 		}
 	}
@@ -282,7 +305,8 @@ func (s *State) turn(order bool) {
 
 func (s *State) acts() {
 	s.Acted = time.Now()
-	s.Done = s.Done && !s.fresh() // what was all there was what they had wanted before
+	// It goes on. What was all there was what they had wanted before; and with something missing or still running it was let go, not done.
+	s.Done = s.Done && !s.fresh() && len(s.Lacks) == 0 && len(s.Open) == 0
 }
 
 // fresh tells whether the user has spoken in this turn.
@@ -334,6 +358,13 @@ func (s *State) told(agent string) {
 		s.Told = map[string]time.Time{}
 	}
 	s.Told[agent] = time.Now()
+}
+
+func (s *State) hung(told map[string]time.Time) {
+	if s.Hung == nil {
+		s.Hung = map[string]time.Time{}
+	}
+	maps.Copy(s.Hung, told)
 }
 
 func (s *State) woken() {
@@ -410,19 +441,25 @@ func change(host, id string, f func(*State)) (s State, err error) {
 		if err != nil {
 			return err
 		}
-		s.parse(b)
-		s.Host, s.ID = host, id
+		err = s.parse(b)
+		if s.Host, s.ID = host, id; err != nil {
+			note(s.name() + ": what was written down about it makes no sense and is begun afresh: " + err.Error())
+		}
 		f(&s)
 		if b, err = json.Marshal(s); err != nil {
 			return err
 		}
 		b = fmt.Appendf(nil, "{\"Sum\":%q,%s\n", sum(b[1:]), b[1:])
-		if _, err = fh.WriteAt(b, 0); err != nil {
-			return err
-		}
-		return fh.Truncate(int64(len(b)))
+		return put(fh, b)
 	})
 	return s, err
+}
+
+var put = func(fh *os.File, b []byte) error {
+	if _, err := fh.WriteAt(b, 0); err != nil {
+		return err
+	}
+	return fh.Truncate(int64(len(b)))
 }
 
 const month = 30 * 24 * time.Hour // arbitrary
@@ -463,7 +500,10 @@ func (s State) around(evs []Event) (lines []string) {
 		in State
 	}
 	var all []words
-	gone := cleared(ccSources(s.Record))
+	var gone []string
+	if s.Host != codex.name { // nobody clears a conversation there, and to look for that takes going through all of the record
+		gone = cleared(ccSources(s.Record))
+	}
 	for _, c := range recent() {
 		if c.ID == s.ID || s.Up != "" && c.Record == s.Up || slices.Contains(gone, c.ID) || !(c.Root != "" && samePath(c.Root, s.Root) || s.Up != "" && c.Up == s.Up ||
 			slices.ContainsFunc(evs, func(e Event) bool { return e.Kind == "peer" && e.From == c.ID })) {
@@ -504,13 +544,7 @@ func (s State) below() (lines []string, quiet time.Time) {
 		if at.After(quiet) {
 			quiet = at
 		}
-		busy := 0
-		for _, g := range all {
-			if c.launched(g) && g.works() && time.Since(g.Active) < hangs {
-				busy++
-			}
-		}
-		if busy > 0 && !at.IsZero() {
+		if busy := c.leads(all); busy > 0 && !at.IsZero() {
 			how += "; still at work under it: " + plural(busy, "session")
 		}
 		if lines = append(lines, how); len(lines) == 12 { // arbitrary
@@ -520,27 +554,92 @@ func (s State) below() (lines []string, quiet time.Time) {
 	return lines, quiet
 }
 
-// above tells how the session that launched it is doing, with all that is not there yet: this one may have to go on for it.
-// And which others that one has launched and that are not done: somebody may have been at the same piece of work before it,
-// or be at it now.
-func (s State) above() (lines []string) {
-	if s.Up == "" {
-		return nil
+// leads counts the sessions at work that it has launched.
+func (s State) leads(all []State) (n int) {
+	for _, c := range all {
+		if s.launched(c) && c.works() && time.Since(c.Active) < hangs {
+			n++
+		}
 	}
-	for _, c := range family() {
-		if c.ID == s.ID {
+	return n
+}
+
+// sentOut are the sessions that it launched and has to hear of. One that the user is talking to, or has stopped, is in their hands.
+func (s State) sentOut() []State {
+	return slices.DeleteFunc(family(), func(c State) bool {
+		return !s.launched(c) || c.Cut || c.fresh() || time.Since(c.Active) > saidAge
+	})
+}
+
+// unheard is what nobody has told a session of those it launched: that one has stopped, broke off or shows no sign any more, each time
+// once. Whoever has just stopped may still be heard of by itself. wrote says when each last wrote to it, busy how many are fine.
+// The computer was last asleep from off to on: whoever fell silent then has time until the next look.
+func (s State) unheard(kids []State, wrote map[string]time.Time, off, on time.Time) (news []string, told map[string]time.Time, busy int) {
+	told = map[string]time.Time{}
+	for _, k := range kids {
+		if k = readState(statePath(k.Host, k.ID)); k.Cut || k.fresh() {
 			continue
 		}
-		if c.launched(s) {
-			c.Record = s.Up // the host may have put it away since
-			_, how := c.stands(owedMax)
-			lines = append([]string{"The one that launched it: " + how}, lines...)
-		} else if c.Up != "" && samePath(c.Up, s.Up) && !c.Done && len(lines) < 6 { // arbitrary
-			_, how := c.stands(3) // arbitrary
-			lines = append(lines, "Launched by that one too: "+how)
+		if time.Since(k.Active) < hangs {
+			busy++
+			continue
+		}
+		quiet, how := k.stands(3) // arbitrary
+		switch {
+		case quiet.IsZero(), k.works() && quiet.After(off) && time.Since(on) < hangs:
+			busy++
+		case !quiet.After(s.Hung[k.Record]), !k.works() && wrote[k.ID].After(k.Began):
+		case !k.works() && (len(k.Open) > 0 || k.leads(recent()) > 0): // what it waits for gets it going again
+			busy++
+		default:
+			news, told[k.Record] = append(news, how), time.Now()
 		}
 	}
-	return lines
+	return news, told, busy
+}
+
+// above tells how the session that launched it is doing, with all that is not there yet: this one may have to go on for it.
+// And which others that one has launched and that are not done: somebody may have been at the same piece of work before it,
+// or be at it now. Work is handed on from one session to the next, so this goes up as far as the ones above have stopped: what
+// they have launched has nobody else to look after it. quiet is when one of those last stopped.
+func (s State) above() (lines []string, quiet time.Time) {
+	all, more := family(), 0
+	for of, up := s, "The one that launched it: "; of.Up != "" && len(lines) < 60; up = "The one before that: " { // two may name each other
+		var over State
+		for _, c := range all {
+			if c.launched(of) && c.ID != of.ID && c.ID != s.ID {
+				over = c
+			}
+		}
+		at := time.Time{}
+		if over.ID != "" {
+			over.Record = of.Up // the host may have put it away since
+			stopped, how := over.stands(owedMax)
+			at, lines = stopped, append(lines, up+how)
+		}
+		for _, c := range all {
+			if c.ID == s.ID || c.ID == of.ID || c.Up == "" || !samePath(c.Up, of.Up) || c.Done && len(c.Lacks) == 0 {
+				continue
+			}
+			ended, how := c.stands(3) // arbitrary
+			if !at.IsZero() && ended.After(quiet) {
+				quiet = ended
+			}
+			if len(lines) >= 12 { // arbitrary
+				more++
+				continue
+			}
+			lines = append(lines, "Launched by that one too: "+how)
+		}
+		if at.IsZero() {
+			break
+		}
+		of = over
+	}
+	if more > 0 {
+		lines = append(lines, "and "+plural(more, "session")+" more, launched by those")
+	}
+	return lines, quiet
 }
 
 // family is every session that may have launched another or been launched, the last active first.
@@ -563,7 +662,7 @@ func (s *State) inherit(earlier []string, up string) {
 	from := func(path string) (b Brief) {
 		for _, c := range all {
 			if c.ID != s.ID && c.N > 0 && strings.Contains(filepath.Base(path), c.ID) {
-				b.Owed, b.Holds = c.Brief.open(), slices.DeleteFunc(c.Brief.Holds, func(h Hold) bool { return h.By != "" })
+				b.Goal, b.Want, b.Owed, b.Holds = c.Brief.Goal, c.Brief.Want, c.Brief.open(), slices.DeleteFunc(c.Brief.Holds, func(h Hold) bool { return h.By != "" })
 			}
 		}
 		return b
@@ -579,6 +678,9 @@ func (s *State) inherit(earlier []string, up string) {
 		}
 	}
 	s.Brief.Owed, s.Brief.Holds = b.Owed, b.Holds
+	if s.Brief.Goal = b.Goal; b.Goal != nil {
+		s.Brief.Want = b.Want
+	}
 }
 
 // stands says how a session is doing, seen from outside, with the first few of the things that are not there yet. quiet is
@@ -624,6 +726,8 @@ func (s State) stands(few int) (quiet time.Time, how string) {
 		how = "waits for its helpers"
 	case !s.Ended.IsZero() && !s.Waits:
 		quiet, how = s.Ended, "stopped "+ago(s.Ended)
+	case time.Since(s.Active) > hangs && time.Since(s.Active) < callMax && hosts[s.Host].inCall(s.Record, from):
+		how = "at work, waiting for a call to come back for " + span(time.Since(s.Active))
 	case time.Since(s.Active) > hangs:
 		quiet, how = s.Active.Add(hangs), "no sign of it for "+span(time.Since(s.Active))+", and it has not said that it stopped"
 	default:
@@ -632,10 +736,14 @@ func (s State) stands(few int) (quiet time.Time, how string) {
 	if how = s.name() + " (" + about + "): " + how; did.Kind != "" {
 		how += "; its last step: " + did.Kind + " " + short(veil(did.title()), 100, 40)
 	}
-	if open := s.Brief.open(); s.Done {
+	open, still := s.Brief.open(), "; not there yet: "
+	if s.Done {
+		open, still = s.Lacks, "; let go when it stopped, with this not seen to be there: "
+	}
+	if s.Done && len(open) == 0 {
 		how += "; nothing missing when it stopped"
 	} else if len(open) > 0 {
-		how += "; not there yet: "
+		how += still
 		for i, d := range open[:min(few, len(open))] {
 			how += map[bool]string{true: "", false: "; "}[i == 0] + d.Must
 		}
@@ -649,8 +757,15 @@ func (s State) stands(few int) (quiet time.Time, how string) {
 	return quiet, how
 }
 
-// ponytail: compares case-insensitively everywhere; two Linux projects that differ only in case would merge.
-func samePath(a, b string) bool { return strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) }
+// pathKey is the same for all ways to write a path. On Linux a capital makes another folder.
+func pathKey(p string) string {
+	if p = filepath.Clean(p); runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		p = strings.ToLower(p)
+	}
+	return p
+}
+
+func samePath(a, b string) bool { return pathKey(a) == pathKey(b) }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 

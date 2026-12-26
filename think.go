@@ -15,12 +15,15 @@ import (
 //go:embed prompts/arrived.md
 var arrivedPrompt string
 
+//go:embed prompts/others.md
+var othersPrompt string
+
 //go:embed prompts/course.md
 var coursePrompt string
 
-// All arbitrary. An answer took 7 to 40 seconds in trials.
+// All arbitrary. Of 91 answers on Claude Code half took 17 seconds and the longest 39; on Codex 45 to 48 have been seen.
 const (
-	secondAfter = 30 * time.Second // nothing back by then: ask again, the first good answer counts
+	secondAfter = time.Minute // nothing back by then: ask again, the first good answer counts. Sooner pays twice and helps nobody: who waits is let go before
 	answerMax   = 90 * time.Second
 	routineMax  = 25 * time.Second
 	pastMax     = 12
@@ -102,7 +105,7 @@ func thinkOnce(ctx context.Context, h host, s State) {
 		switch {
 		case s.waiting("stop", "ask"):
 			moment = atStop
-		case s.N > 0:
+		case s.Brief.Goal != nil: // without one there is nothing to measure against: it gets settled first, however late
 			moment = atTimer
 		default:
 			moment = atLate
@@ -130,7 +133,8 @@ func thinkOnce(ctx context.Context, h host, s State) {
 	}
 	s.Up, s.Root = firstOf(up, s.Up), workedOn(evs, s.Root)
 	below, _ := s.below()
-	m := Material{Events: evs, Below: below, Above: s.above(), Parent: parent, Kept: keptWords(), Dir: firstOf(s.Dir, s.Root), Open: s.Open, Silent: h.silent, Woken: s.Woken,
+	above, _ := s.above()
+	m := Material{Events: evs, Below: below, Above: above, Parent: parent, Kept: keptWords(), Here: saidHere(s.Root), Dir: firstOf(s.Dir, s.Root), Open: s.Open, Silent: h.silent, Woken: s.Woken, Goal: s.Brief.Goal,
 		Stands: s.Brief.standing(), Past: s.Past, Near: s.around(evs), Asks: s.waiting("ask"), Looked: s.Saw}
 	t, all := readTree(s.Root), others(s)
 	if m.Wrote = t.wrote(); len(t) > 0 {
@@ -141,8 +145,11 @@ func thinkOnce(ctx context.Context, h host, s State) {
 	}
 	root := s.Root
 	if s.N > 0 && !s.waiting("user") {
-		b := s.Brief // the rest of it stands in the list
+		b := s.Brief // the rest of it stands in the list, and the goal above everything
 		b.Bar, b.Owed, b.Holds = nil, nil, nil
+		if b.Goal != nil {
+			b.Goal, b.Want = nil, ""
+		}
 		m.Brief = b.String()
 	}
 	if moment == atTimer { // by their words: the list that was made of them only ever gets longer, and whoever goes down it finds enough to do
@@ -156,20 +163,57 @@ func thinkOnce(ctx context.Context, h host, s State) {
 		err = errors.New("there is nothing in the session's record")
 	}
 	if err == nil {
-		prompt, understand := thinkPrompt, parseBrief
+		prompt, understand := thinkPrompt, func(reply string, evs []Event) (Brief, error) {
+			b, err := parseBrief(reply, evs)
+			if err != nil || bool(b.Leave) {
+				return b, err
+			}
+			return b.settle(s.Brief.Goal, evs), nil
+		}
 		if moment == atTimer {
 			prompt, understand = coursePrompt, s.Brief.steered
 		}
 		read := func(reply string) (err error) {
-			b, err = understand(reply, slices.Concat(evs, parent, m.Wrote))
+			b, err = understand(reply, slices.Concat(evs, parent, m.Wrote, m.Here))
 			return err
 		}
-		err = ask(ctx, h, s, "medium", prompt+m.text(moment), read, func() bool { return overtaken(readState(statePath(s.Host, s.ID)).News) })
+		old := func() bool { return overtaken(readState(statePath(s.Host, s.ID)).News) }
+		err = ask(ctx, h, s, "medium", prompt+m.text(moment), read, old)
+		if err == nil && moment == atTimer && bool(b.Leave) {
+			no := ask(ctx, h, s, "medium", othersPrompt+m.text(moment)+b.Off.found(), func(reply string) (err error) {
+				b, err = b.shared(reply)
+				return err
+			}, old)
+			if errors.Is(no, errStale) {
+				err = no
+			} else if no != nil { // it is on its way, and that much is known
+				note(s.name() + " what others could do: " + no.Error())
+			}
+		}
 	}
 	if errors.Is(err, errStale) {
 		return // start over with everything
 	}
-	b = b.at(moment)
+	b = b.at(moment, s.waiting("user"))
+	muted := ""
+	if h.mute && err == nil && !bool(b.Leave) && (moment == atStop || b.Off != nil && !b.Off.on()) {
+		muted = "the session does not hear this: "
+		if moment == atStop {
+			muted += b.Tell + " "
+		}
+		b.Leave, b.Do = true, nil
+	}
+	if moment == atNews && s.Brief.Goal != nil { // the work has begun: see itsParts
+		b.Do = nil
+	}
+	for i := range b.Do {
+		if b.Do[i].Who != "own session" {
+			continue
+		}
+		if b.Do[i].With = h.opens(s.Record); b.Do[i].With == "" { // it cannot open one
+			b.Do[i].Who = "helper"
+		}
+	}
 	came := b.came(s.Brief)
 	b = b.carry(s.Brief)
 	became, stale, spoke, next := "nothing to change", false, s.waiting("user"), ""
@@ -177,20 +221,23 @@ func thinkOnce(ctx context.Context, h host, s State) {
 		next = " | they would say: " + b.Next
 	}
 	if b.Off != nil {
-		became = b.Off.Course + ": " + b.Off.At
+		became = names(b.Off.Hand, func(h Hand) string { return h.Course + ": " + h.What })
+		if len(b.Do) > 0 {
+			became += " | for others: " + names(b.Do, func(p Piece) string { return p.Result })
+		}
 	}
 	given := task(evs)
 	ordered := spoke || given != nil && slices.ContainsFunc(evs, func(e Event) bool { return e.Kind == "peer" && e.From == given.From && e.At.After(s.Looked) })
 	over := bool(b.Leave) && s.waiting("stop") && !s.Waits // a question that is fine to ask leaves the work where it was, and helpers may still bring something
 	defer func() {
-		note(fmt.Sprintf("%s %s: %s after %s, %s%s", s.name(), moment, plural(len(s.News), "thing"), span(time.Since(began)), became, next))
+		note(fmt.Sprintf("%s %s: %s after %s, %s%s", s.name(), moment, plural(len(s.News), "thing"), span(time.Since(began)), muted+became, next))
 	}()
 	change(h.name, s.ID, func(s *State) {
 		if stale = overtaken(s.News); stale {
 			became = errStale.Error()
 			return
 		}
-		s.Why, s.Up, s.Root = "", firstOf(up, s.Up), root
+		s.Up, s.Root = firstOf(up, s.Up), root
 		s.recall(evs)
 		s.Left = append(s.Left, s.since(t)...)
 		if err != nil {
@@ -209,6 +256,9 @@ func thinkOnce(ctx context.Context, h host, s State) {
 		}
 		switch {
 		case !bool(b.Leave):
+			same := s.Brief.Goal == nil && b.Goal == nil || s.Brief.Goal != nil && b.Goal != nil && s.Brief.Goal.Job == b.Goal.Job
+			s.Quiet = moment == atNews && !ordered && b.Drop == "" && (s.Given == s.N || s.Quiet) && same && b.Goal != nil
+			s.Put = s.Put && (same || s.Brief.Goal == nil) // of another job they have not heard how it understands it
 			if s.N++; moment != atStop && s.Given == s.N-1 && b.Off == nil && b.String() == s.Brief.String() && len(s.Left) == 0 {
 				s.Given = s.N // word for word what it has read already
 			}
@@ -225,9 +275,10 @@ func thinkOnce(ctx context.Context, h host, s State) {
 			}
 			became = fmt.Sprintf("brief %d: %s", s.N, b.Tell)
 		case over && !s.Acted.After(began): // on Codex a goal can get it going again while somebody reads
-			s.Given, s.Done, s.Woken = s.N, true, 0 // all is there, so what it was not told yet has no use any more
+			s.Given, s.Done, s.Woken = s.N, true, 0 // it is let go, so what it was not told yet has no use any more
+			s.Lacks = missing(b.Bar)
 		}
-		s.Fails = 0
+		s.Fails, s.Why = 0, ""
 	})
 	if stale {
 		return
@@ -411,7 +462,7 @@ func ask(ctx context.Context, h host, s State, effort, input string, good func(s
 	start := func() {
 		if asked < 2 {
 			asked, open = asked+1, open+1
-			go func(model string) { t, err := h.ask(ctx, s.Exe, model, effort, veil(input)); got <- reply{t, err} }(s.Model)
+			go func(model string) { t, err := h.ask(ctx, s, model, effort, veil(input)); got <- reply{t, err} }(s.Model)
 		}
 	}
 	start()

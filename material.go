@@ -37,6 +37,8 @@ type Material struct {
 	Events []Event  // the whole conversation, oldest first
 	Parent []Event  // the session that launched this one
 	Kept   []string // the user's words from other work that still count
+	Here   []Event  // what they said in earlier sessions on this project
+	Goal   *Goal    // settled when they gave the work
 	Brief  string   // the brief in force; left empty when the user spoke, their words get a fresh look
 	Stands []string // what was missing by it and the limits in it, numbered
 	Past   []string // what came of the last looks
@@ -411,13 +413,25 @@ func repeats(evs []Event) (lines []string) {
 	return lines
 }
 
-// A file named in the user's words is part of what they said.
+// A file named in the user's words is part of what they said. Whether something is a file is on the disk, not in how it ends; without
+// a dot it is a word like others.
 // ponytail: a path with spaces is cut short and not found.
-var namedFile = regexp.MustCompile(`(?i)(?:[a-z]:[\\/])?[^\s"'<>|*?:，。；：！？（）、“”‘’]+\.(?:md|txt|tex|csv|json|ya?ml|html?)\b`)
+var (
+	namedFile = regexp.MustCompile(`(?i)(?:[a-z]:[\\/])?[^\s"'<>|*?:，。；：！？（）、“”‘’]+\.[a-z0-9]+\b`)
+	wroteFile = regexp.MustCompile(`(?i)(?:[a-z]:[\\/])?[^\s"'<>|*?:，。；：！？（）、“”‘’]+\.(?:md|txt|tex|csv|json|ya?ml|html?)\b`) // in a command
+)
 
 func handed(evs []Event, dir string) (lines []string) {
-	seen := map[string]bool{}
 	same := func(p string) string { return strings.ToLower(strings.ReplaceAll(p, `\`, "/")) }
+	seen, read := map[string]string{}, map[string]string{} // what is in it: by what they call it, and by each way to end its path
+	for _, e := range evs {
+		if e.Kind != "read" || e.Out == "" {
+			continue
+		}
+		for p, more := same(e.Text), true; more; _, p, more = strings.Cut(p, "/") {
+			read[p] = firstOf(read[p], e.Out)
+		}
+	}
 	left := 4 * readMax // arbitrary; what they named last counts most
 	for i := len(evs) - 1; i >= 0; i-- {
 		if !evs[i].human() {
@@ -425,20 +439,18 @@ func handed(evs []Event, dir string) (lines []string) {
 		}
 		var here []string
 		for _, at := range namedFile.FindAllStringIndex(evs[i].Text, -1) {
-			p := evs[i].Text[at[0]:at[1]]
-			// "seefacts.txt" without a space in between happens in scripts that do not use any
-			p = firstOf(strings.TrimLeftFunc(p, func(r rune) bool { return r > 0x2e80 }), p)
-			if seen[same(p)] || left <= 0 {
-				continue
+			p, t, old := "", "", false
+			// "plan.py,v2" may be one file, or one and something behind it. Arbitrary: no path is longer than that
+			for whole := namedFile.FindString(head(evs[i].Text[at[0]:at[1]], 500)); t == "" && whole != "" && left > 0; whole = namedFile.FindString(whole[:strings.LastIndex(whole, ".")]) {
+				at[1] = at[0] + len(whole)
+				// "seefacts.txt" without a space in between happens in scripts that do not use any
+				p = firstOf(strings.TrimLeftFunc(whole, func(r rune) bool { return r > 0x2e80 }), whole)
+				if t, old = seen[same(p)]; !old {
+					t = firstOf(beginning(dir, p, readMax), read[strings.TrimLeft(same(p), "/")])
+					seen[same(p)] = t
+				}
 			}
-			seen[same(p)] = true
-			t := beginning(dir, p, readMax)
-			if j := slices.IndexFunc(evs, func(x Event) bool {
-				return x.Kind == "read" && x.Out != "" && strings.HasSuffix("/"+same(x.Text), "/"+strings.TrimLeft(same(p), "/"))
-			}); t == "" && j >= 0 {
-				t = evs[j].Out
-			}
-			if t == "" {
+			if t == "" || old {
 				continue
 			}
 			before, after := clause.Split(evs[i].Text[:at[0]], -1), clause.Split(evs[i].Text[at[1]:], 2)
@@ -468,7 +480,7 @@ func made(evs []Event, dir, shown string) (lines []string) {
 	for i := len(evs) - 1; i >= 0; i-- {
 		files := []string{evs[i].Text}
 		if evs[i].Kind == "run" || evs[i].Kind == "use" {
-			files = slices.DeleteFunc(namedFile.FindAllString(evs[i].Text, -1), func(p string) bool {
+			files = slices.DeleteFunc(wroteFile.FindAllString(evs[i].Text, -1), func(p string) bool {
 				st, err := os.Stat(at(dir, p))
 				return err != nil || !st.ModTime().After(evs[0].At)
 			})
@@ -495,9 +507,15 @@ func made(evs []Event, dir, shown string) (lines []string) {
 	return lines
 }
 
+// elsewhere is an address on the web, or text with escaped line ends in it. Windows would take seconds to look for a computer of that name.
+var elsewhere = regexp.MustCompile(`^(//|\\\\.*\\\\)`)
+
 // at is where a file is that somebody has named; empty when nobody can tell.
 func at(dir, p string) string {
-	if filepath.IsAbs(p) || dir == "" {
+	switch {
+	case elsewhere.MatchString(p):
+		return ""
+	case filepath.IsAbs(p) || dir == "":
 		return p
 	}
 	return filepath.Join(dir, p)
@@ -520,7 +538,13 @@ func beginning(dir, p string, limit int) string {
 // Tried on real moments, the outsider was right about what the user wants and often wrong about how to
 // get there: it turned three of five sessions that were doing fine off their way. So it says how to go on
 // only when a session has stopped. When they themselves have just stopped or corrected it, that is passed on.
+const noGoal = " No goal stands yet: a brief has to hold `goal`."
+
 const itsOwnWay = "It knows the way better than you do: leave out "
+
+// itsParts: what can go on side by side is worth the most when the work begins. Later on, asked for that too, the outsider passed over
+// what they had just told it to stop; then the look every ten minutes finds what could go out.
+const itsParts = " Into do goes only what can go on side by side from the start, some of it with others."
 
 const gaveOut = "What it gave others to do since they last spoke, in its own words (the latest three)"
 
@@ -550,9 +574,15 @@ func mail(evs []Event, kind string, long, front, end int) (lines []string) {
 func (m Material) text(moment string) string {
 	var b strings.Builder
 	sec := func(title string, lines ...string) {
+		if title == "Now" && m.Goal == nil && m.Since == nil && moment != atTimer { // the question says to leave it out when one stands
+			lines[0] += noGoal
+		}
 		if len(lines) > 0 {
 			b.WriteString("# " + title + "\n" + strings.Join(lines, "\n") + "\n\n")
 		}
+	}
+	if m.Goal != nil {
+		sec("The goal, settled from their words up to "+clock(m.Goal.Set)+" and before anybody was in the middle of it (only words of theirs after that change it)", m.Goal.String())
 	}
 	at, said := words(m.Events, wordsMax)
 	if len(said) == 0 {
@@ -580,9 +610,14 @@ func (m Material) text(moment string) string {
 	sec("What they said lately in other sessions, which may bear on this one", m.Near...)
 	var wrote []string
 	for _, e := range m.Wrote {
-		wrote = append(wrote, clock(e.At)+" "+short(e.Text, 300, 0))
+		wrote = append(wrote, clock(e.At)+" "+e.Note+": "+short(e.Text, 300, 0))
 	}
 	sec("What they wrote on the project's map", fit(wrote, 3000, 0, 3)...) // arbitrary
+	var here []string
+	for _, e := range m.Here {
+		here = append(here, strings.TrimSpace(e.Note+" "+e.Text))
+	}
+	sec("What they said about this project in earlier sessions, copied then (it holds in this one too, they do not say it again; where two differ the later one holds, and what they say in this session above both)", fit(here, hereMax, 5, 10)...)
 	sec("What they said in other work and never took back", m.Kept...)
 	letters, given, newest := m.Events, task(m.Events), -1
 	for i, e := range m.Events {
@@ -641,7 +676,11 @@ func (m Material) text(moment string) string {
 			sec("What has just arrived: reports from helpers", mail(since, "report", 4, 1500, 700)...)
 			sec(gaveOut, passed(since)...)
 			sec("What the session has told them since they last spoke", told(since, toldMax/3)...)
-			sec("Now", "The session is still working and has not acted on this yet. "+itsOwnWay+"drop, show and do.")
+			parts := "drop, show and do."
+			if m.Goal == nil { // nobody has looked at the work yet: this is what gives it
+				parts = "drop and show." + itsParts
+			}
+			sec("Now", "The session is still working and has not acted on this yet. "+itsOwnWay+parts)
 			return b.String()
 		}
 		last := "(none, this is the first message)"
@@ -652,7 +691,11 @@ func (m Material) text(moment string) string {
 		}
 		sec("What the helpers reported before that", mail(m.Events[:from], "report", 3, 500, 200)...)
 		sec("The session's last reply before their last message", last)
-		sec("Now", "They have just sent the last message. The session has not acted on it yet. "+itsOwnWay+"show and do, and put into drop only what they have just told it to stop or to take back.")
+		parts, only := "show and do, and put into drop only", ""
+		if m.Goal == nil {
+			parts, only = "show, and put into drop only", itsParts
+		}
+		sec("Now", "They have just sent the last message. The session has not acted on it yet. "+itsOwnWay+parts+" what they have just told it to stop or to take back."+only)
 		return b.String()
 	}
 
@@ -691,6 +734,7 @@ func (m Material) text(moment string) string {
 			break
 		}
 	}
+	sec("How it told them it would go about the goal when it began (its words, not theirs, and they could have put it right)", route(m.Events[:from], m.Goal)...)
 	sec("What it has told them since they last spoke (oldest first; the app folds up what it says on its way, and they may not have seen that)", told(since, toldMax)...)
 	if moment == atStop {
 		sec("What the host's own checks refused to the session, not the user (in the host's words: how the user gets asked)", barred(since)...)
@@ -744,6 +788,8 @@ func (m Material) wakes(given *Event) string {
 	}
 	switch {
 	case given == nil:
+	case given.From == byProgram:
+		s += " It was launched from a command line: whoever did that gets this last reply as the answer, and nothing has to be sent."
 	case sent.IsZero():
 		s += " The session that launched it sees nothing of this reply, and nothing was ever sent to it."
 	case sent.Before(did):
@@ -904,6 +950,23 @@ func barred(evs []Event) (lines []string) {
 				l += "\n" + short(e.Out, readMax, 0)
 			}
 			lines = append([]string{l}, lines...)
+		}
+	}
+	return lines
+}
+
+// route is what the session said first when it had been given the goal: how it would do it and where. Once they have spoken again, that is
+// no longer among what it told them since.
+func route(evs []Event, g *Goal) (lines []string) {
+	for _, e := range evs {
+		if g == nil || !e.At.After(g.Set) {
+			continue
+		}
+		if e.human() || len(lines) == 3 { // arbitrary: it may have to look first
+			break
+		}
+		if e.Kind == "say" {
+			lines = append(lines, short(e.Text, 300, 0))
 		}
 	}
 	return lines

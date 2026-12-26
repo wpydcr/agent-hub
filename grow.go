@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -24,29 +25,39 @@ const (
 	cardsMax    = 6000
 	cardMax     = 2400
 	keptMax     = 60
-	growMax     = 3 * time.Minute // a call that hangs never comes back; the next stop tries again
+	growMax     = 3 * time.Minute // a call that hangs never comes back; it is tried again later
 )
 
 // grow writes on the tree what a stretch of work came to. The outsider reads the record and says what
 // changed; nobody has to remember to do it.
 func grow(ctx context.Context, h host, s State, evs, parent []Event) (touched []string, err error) {
 	t, all := readTree(s.Root), append(others(s), s)
-	input := growPrompt + Material{Events: evs, Parent: parent, Kept: keptWords(), Wrote: t.wrote(), Since: &s.Grew}.text(atStop) + "\n# The map now, kept in " + treeDir(s.Root) + "\n" + t.forOutsider(s, all)
+	old, done := older(s)
+	input := growPrompt + Material{Events: evs, Parent: parent, Kept: keptWords(), Here: saidHere(s.Root), Wrote: t.wrote(), Since: &s.Grew}.text(atStop) + "\n# The map now, kept in " + treeDir(s.Root) + "\n" + t.forOutsider(s, all)
 	if len(t) == 0 {
 		input += "\n\n# What the project had before there was a map\n" + firstOf(atHand(s.Root), "(nothing)")
 	}
-	reply, err := h.ask(ctx, s.Exe, s.Model, "low", veil(input))
+	if old != nil {
+		input += asOlder(old)
+	}
+	reply, err := h.ask(ctx, s, s.Model, "low", veil(input))
 	if err != nil {
 		return nil, err
 	}
 	var out struct {
 		Ops  []Op
 		Keep many[string]
+		Here many[string] `json:"keep_here"`
 	}
 	if err := object(reply, &out); err != nil || out.Ops == nil {
 		return nil, cmp.Or(err, errors.New("no list of changes in: "+tail(reply, 200)))
 	}
-	keepWords(out.Keep, evs)
+	said := slices.Concat(old, evs)
+	keepWords(out.Keep, said)
+	if canHost(s.Root) {
+		keepIn(hereFile(s.Root), hereHead, out.Here, slices.Concat(old, only(evs, s.Root)))
+	}
+	done()
 	if len(out.Ops) == 0 {
 		return nil, nil
 	}
@@ -128,18 +139,19 @@ func atHand(root string) string {
 	return b.String()
 }
 
-// growNow is what the background process does after a session has stopped with something done.
+// growNow is what the background process does after a session has stopped with something done, or with a goal set.
 func growNow(h host, id string) {
 	mine, began := false, time.Now()
 	s, err := change(h.name, id, func(s *State) {
-		if mine = s.Acted.After(s.Grew) && began.Sub(s.Grows) > growMax+time.Minute; mine { // it may have been killed the last time
+		// They may only have talked, and what it is all about must not get lost.
+		gave := s.Brief.Goal != nil && s.Brief.Size != "answer" && s.Brief.Goal.Set.After(s.Grew)
+		if mine = (gave || s.Acted.After(s.Grew)) && began.Sub(s.Grows) > growMax+time.Minute; mine { // it may have been killed the last time
 			s.Grows = began
 		}
 	})
 	if err != nil || !mine {
 		return
 	}
-	defer change(h.name, id, func(s *State) { s.Grows = time.Time{} })
 	evs, parent, err := readWhole(h.read, h.origin, s.Record)
 	if err != nil || len(evs) == 0 {
 		return
@@ -153,8 +165,8 @@ func growNow(h host, id string) {
 	ids, err := grow(ctx, h, s, evs, parent)
 	note(fmt.Sprintf("%s tree: %v after %s, %v", s.name(), ids, span(time.Since(began)), err))
 	change(h.name, id, func(now *State) {
-		if now.Root = s.Root; err == nil {
-			now.Grew = began
+		if now.Root = s.Root; err == nil { // else Grows stays: nobody tries again before that is old
+			now.Grew, now.Grows = began, time.Time{}
 		}
 		for _, id := range ids {
 			now.on(id)
@@ -165,13 +177,21 @@ func growNow(h host, id string) {
 // workedOn is the project most of the edited files belong to since the user last spoke. A session may be
 // opened in one place and work in another.
 func workedOn(evs []Event, root string) string {
-	count, best := map[string]int{}, root
+	count, of, best := map[string]int{}, map[string]string{}, root
 	for _, e := range evs {
 		if e.human() {
 			clear(count)
 		}
 		if e.Kind == "edit" && filepath.IsAbs(e.Text) {
-			if r := projectRoot(filepath.Dir(e.Text)); r != "" && canHost(r) {
+			dir := filepath.Dir(e.Text)
+			r, known := of[dir]
+			if !known { // the same few folders thousands of times
+				if r = projectRoot(dir); !canHost(r) {
+					r = ""
+				}
+				of[dir] = r
+			}
+			if r != "" {
 				count[r]++
 			}
 		}
@@ -245,67 +265,97 @@ func squeeze(s string) string {
 // What the user said that holds for any work of theirs. Copied, never reworded. The file is theirs: the
 // program only ever adds a line at the end. It keeps its own record of those, so that one they have taken
 // out does not come back.
-func wordsFile() string  { return filepath.Join(filepath.Dir(liveDir()), "words.md") }
-func copiedFile() string { return filepath.Join(filepath.Dir(liveDir()), "words-copied.txt") }
+func wordsFile() string { return filepath.Join(filepath.Dir(liveDir()), "words.md") }
 
-const wordsHead = "What you said that holds for all your work. Copied word for word by agent-hub; delete or edit any line."
+func copied(file string) string { return strings.TrimSuffix(file, ".md") + "-copied.txt" }
 
-// keptWords are all the lines they wrote or changed there, and the latest copies.
-func keptWords() (list []string) {
-	b, _ := slurp(wordsFile())
-	ours, _ := slurp(copiedFile())
-	copies := 0
-	for _, l := range slices.Backward(strings.Split(strings.ReplaceAll(string(b), "\ufeff", ""), "\n")) {
-		l = strings.TrimSpace(l)
-		if l == "" || l == wordsHead {
-			continue
-		}
-		if strings.Contains("\n"+string(ours), "\n"+l+"\n") {
-			if copies++; copies > keptMax {
-				continue
-			}
-		}
-		list = append(list, l)
-	}
-	slices.Reverse(list)
-	return list
+const (
+	wordsNote = "Copied word for word by agent-hub; delete or edit any line."
+	wordsHead = "What you said that holds for all your work. " + wordsNote
+)
+
+// A line of ours begins with the day they said it.
+var dated = regexp.MustCompile(`^- (\d{4}-\d\d-\d\d) `)
+
+func keptWords() []string { return keptIn(wordsFile(), wordsHead) }
+func keepWords(quotes []string, evs []Event) error {
+	return keepIn(wordsFile(), wordsHead, quotes, evs)
 }
 
-func keepWords(quotes []string, evs []Event) error {
-	quotes = slices.DeleteFunc(quotes, func(q string) bool {
-		_, by, ok := whose(q, evs)
-		return !ok || by != "" // only their own words
-	})
-	if len(quotes) == 0 {
+// keptIn are all the lines they wrote or changed there, and the latest copies: those they said last, whenever they were copied.
+func keptIn(file, title string) (list []string) {
+	b, _ := slurp(file)
+	ours, _ := slurp(copied(file))
+	var copies []string
+	for l := range strings.SplitSeq(strings.ReplaceAll(string(b), "\ufeff", ""), "\n") {
+		if l = strings.TrimSpace(l); l == "" || l == title {
+			continue
+		}
+		if list = append(list, l); strings.Contains("\n"+string(ours), "\n"+l+"\n") {
+			copies = append(copies, l)
+		}
+	}
+	slices.SortStableFunc(copies, func(a, b string) int { return strings.Compare(dated.FindString(a), dated.FindString(b)) })
+	copies = copies[:max(0, len(copies)-keptMax)]
+	return slices.DeleteFunc(list, func(l string) bool { return slices.Contains(copies, l) })
+}
+
+func keepIn(file, title string, quotes []string, evs []Event) error {
+	var theirOwn, days []string
+	for _, q := range quotes {
+		if as, by, ok := whose(q, evs); ok && by == "" { // only their own words
+			theirOwn, days = append(theirOwn, as), append(days, dayOf(q, evs))
+		}
+	}
+	if len(theirOwn) == 0 {
 		return nil
 	}
-	return locked(wordsFile()+".lock", func() error {
-		b, e1 := slurp(wordsFile())
-		ours, e2 := slurp(copiedFile())
+	return locked(file+".lock", func() error {
+		b, e1 := slurp(file)
+		ours, e2 := slurp(copied(file))
 		if err := errors.Join(e1, e2); err != nil {
 			return err
 		}
 		text, added := string(b), ""
-		theirs := strings.ReplaceAll(text, wordsHead, "")
+		theirs := strings.ReplaceAll(text, title, "")
 		if len(ours) == 0 { // older versions kept no record: what is there is what they copied
 			ours = []byte(theirs)
 		}
-		for _, q := range quotes {
+		for i, q := range theirOwn {
 			if !strings.Contains(squeeze(string(ours)+theirs+added), squeeze(q)) {
-				added += "- " + time.Now().Format("2006-01-02") + " " + oneLine(q) + "\n"
+				added += "- " + days[i] + " " + oneLine(q) + "\n"
 			}
 		}
 		switch {
 		case added == "":
 			return nil
 		case text == "":
-			text = wordsHead + "\n\n"
+			text = title + "\n\n"
 		case !strings.HasSuffix(text, "\n"):
 			text += "\n"
 		}
-		if err := replaceFile(wordsFile(), []byte(text+added)); err != nil {
+		if err := replaceFile(file, []byte(text+added)); err != nil {
 			return err
 		}
-		return replaceFile(copiedFile(), []byte(string(ours)+"\n"+added))
+		return replaceFile(copied(file), []byte(string(ours)+"\n"+added))
 	})
+}
+
+// dayOf is when they said something, the last time if they said it more than once.
+func dayOf(quote string, evs []Event) string {
+	at := time.Now()
+	for _, piece := range append([]string{quote}, gaps.Split(quote, -1)...) {
+		for _, e := range slices.Backward(evs) {
+			if !e.human() {
+				continue
+			}
+			if _, to := find(e.Text, piece); to > 0 {
+				if !e.At.IsZero() {
+					at = e.At
+				}
+				return at.Local().Format("2006-01-02")
+			}
+		}
+	}
+	return at.Format("2006-01-02")
 }

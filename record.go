@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // Event is one entry read from either host's raw session record. Copy only, no judgement here.
@@ -163,8 +166,13 @@ const (
 )
 
 func tail(s string, n int) string {
-	r := []rune(strings.TrimSpace(s))
-	return string(r[max(0, len(r)-n):])
+	s = strings.TrimSpace(s)
+	from := len(s)
+	for ; n > 0 && from > 0; n-- { // from the end: the results of commands can be long
+		_, size := utf8.DecodeLastRuneInString(s[:from])
+		from -= size
+	}
+	return string([]rune(s[from:]))
 }
 
 func head(s string, n int) string {
@@ -197,6 +205,47 @@ func eachLine(path string, from int64, f func([]byte)) (int64, error) {
 	}
 }
 
+// inTurn takes the rows of a record apart on a few processors at once, and hands them on one by one in the order they stand in. Of the
+// time that a long record takes, nearly all goes into taking its rows apart. Little of it is held at a time: several sessions may be
+// read at once, and with more or larger pieces it is hardly faster and takes half as much memory again.
+func inTurn[T any](rows func(line func([]byte)), apart func([]byte) (T, bool), use func(T)) {
+	turn, through := make(chan chan []T, 4), make(chan bool) // arbitrary
+	go func() {
+		for c := range turn {
+			for _, r := range <-c {
+				use(r)
+			}
+		}
+		close(through)
+	}()
+	var lines [][]byte
+	size := 0
+	pass := func() {
+		c, some := make(chan []T, 1), lines
+		turn <- c
+		go func() {
+			var out []T
+			for _, l := range some {
+				if r, ok := apart(l); ok {
+					out = append(out, r)
+				}
+			}
+			c <- out
+		}()
+		lines, size = nil, 0
+	}
+	rows(func(l []byte) {
+		if lines = append(lines, l); size+len(l) > 1<<16 { // arbitrary
+			pass()
+		} else {
+			size += len(l)
+		}
+	})
+	pass()
+	close(turn)
+	<-through
+}
+
 type ccOrigin struct {
 	Kind, From, Name   string
 	Body               string // without what the host wraps around it
@@ -226,6 +275,9 @@ type ccLine struct {
 		Origin ccOrigin
 	}
 	ToolUseResult json.RawMessage
+
+	blocks []ccBlock // of Message
+	over   bool      // the row says no more than that a turn has ended
 }
 
 type ccBlock struct {
@@ -291,7 +343,7 @@ func ccCall(b ccBlock, at time.Time) []Event {
 	case b.Name == "Edit" || b.Name == "Write" || b.Name == "MultiEdit" || b.Name == "NotebookEdit":
 		e.Kind, e.Text, e.Diff = "edit", str("file_path", "notebook_path"), signed("-", str("old_string"))+signed("+", str("new_string", "content", "new_source"))
 	case b.Name == "Bash" || b.Name == "PowerShell":
-		e.Kind, e.Text, e.Note = "run", str("command"), str("description")
+		e.Kind, e.Text, e.Note = "run", unpacked(str("command")), str("description")
 	case b.Name == "Read":
 		e.Kind, e.Text = "read", str("file_path")
 	case slices.Contains(ccSends, b.Name), b.Name == "SendMessage", b.Name == "mcp__ccd_session_mgmt__send_message": // work or words for another agent or session
@@ -309,6 +361,47 @@ func ccCall(b ccBlock, at time.Time) []Event {
 	return []Event{e}
 }
 
+// PowerShell takes a script in base64 after -EncodedCommand, two bytes for each character, and so do programs that hand scripts on to it.
+// Then this is all the record has: whoever reads it sees no command at all, and a key by the looks of it.
+// shortcut: scripts packed in other ways stay as they are; add one when it hides much of what sessions do.
+// Only after the names that say it is a script: a password can be packed the same way.
+var packed = regexp.MustCompile(`((?:^|\s)-(?i:e(?:c|n(?:c(?:oded?(?:command|script)?)?)?)?)[\s:'"]+)([A-Za-z0-9+/]{8,}={0,2})`)
+
+// unpacked puts such a script in front of the command that it was handed to, which is there in brief.
+func unpacked(cmd string) string {
+	var in []string
+	by := packed.ReplaceAllStringFunc(cmd, func(s string) string {
+		m := packed.FindStringSubmatch(s)
+		b, err := base64.StdEncoding.DecodeString(m[2])
+		if err != nil || len(b)%2 != 0 {
+			return s
+		}
+		var text []uint16
+		plain := 0
+		for i := 0; i < len(b); i += 2 {
+			c := uint16(b[i]) | uint16(b[i+1])<<8
+			if text = append(text, c); c == '\n' || c >= ' ' && c <= '~' {
+				plain++
+			}
+		}
+		if 4*plain < len(text) { // arbitrary: in a script there is more, in a key or a picture hardly any
+			return s
+		}
+		in = append(in, unpacked(strings.TrimPrefix(string(utf16.Decode(text)), "\ufeff"))) // one can be in another
+		return m[1] + "…"
+	})
+	if in == nil {
+		return cmd
+	}
+	for _, l := range strings.Split(chained.ReplaceAllString(by, "$1\n"), "\n") {
+		if strings.Contains(l, "…") { // what it was handed to is the same each time; what stands beside it is not
+			l = strings.Join(strings.Fields(trim(l, 80)), " ")
+		}
+		in = append(in, l)
+	}
+	return strings.Join(in, "\n")
+}
+
 // ended notes that a turn is over: what the session said last is its reply. What it says on its way an app folds up, and they
 // may never see it.
 func ended(evs []Event) {
@@ -320,6 +413,22 @@ func ended(evs []Event) {
 
 // The app's word that something in the background has ended.
 var ccBack = regexp.MustCompile(`(?s)<tool-use-id>([^<]+)</tool-use-id>.*?<status>([^<]+)</status>`)
+
+func ccInOut(row []byte) (made, back []string, turn bool) {
+	var l ccLine
+	if json.Unmarshal(row, &l) != nil || l.IsSidechain {
+		return nil, nil, false
+	}
+	for _, b := range ccBlocks(l.Message.Content) {
+		switch b.Type {
+		case "tool_use":
+			made = append(made, b.ID)
+		case "tool_result":
+			back = append(back, b.ToolUseID)
+		}
+	}
+	return made, back, l.Type == "user" && len(back) == 0 && !l.IsMeta
+}
 
 func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 	calls := map[string][]int{} // call id -> places in evs
@@ -335,17 +444,23 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 		}
 	}
 	var plan list
-	next, err = eachLine(path, from, func(line []byte) {
+	apart := func(line []byte) (l ccLine, ok bool) {
 		// cheap filter first: most bytes in a record belong to other entry types
 		if bytes.Contains(line, []byte(`"subtype":"stop_hook_summary"`)) || bytes.Contains(line, []byte(`"subtype":"turn_duration"`)) {
-			ended(evs)
-			return
+			return ccLine{over: true}, true
 		}
 		if !bytes.Contains(line, []byte(`"user"`)) && !bytes.Contains(line, []byte(`"assistant"`)) && !bytes.Contains(line, []byte(`"queued_command"`)) {
-			return
+			return l, false
 		}
-		var l ccLine
 		if json.Unmarshal(line, &l) != nil || l.IsSidechain {
+			return l, false
+		}
+		l.blocks = ccBlocks(l.Message.Content)
+		return l, true
+	}
+	inTurn(func(line func([]byte)) { next, err = eachLine(path, from, line) }, apart, func(l ccLine) {
+		if l.over {
+			ended(evs)
 			return
 		}
 		add := func(kind, text string) *Event {
@@ -369,7 +484,7 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 			if l.IsApiErrorMessage {
 				said = "error"
 			}
-			for _, b := range ccBlocks(l.Message.Content) {
+			for _, b := range l.blocks {
 				if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
 					add(said, strings.TrimSpace(b.Text))
 				} else if b.Type == "tool_use" {
@@ -391,7 +506,7 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 				return
 			}
 			results, given := false, ccAnswers(l)
-			for _, b := range ccBlocks(l.Message.Content) {
+			for _, b := range l.blocks {
 				if b.Type != "tool_result" {
 					continue
 				}
@@ -697,6 +812,11 @@ func claudeTranscript(sibling, id string) string {
 	return ""
 }
 
+func ccRecords() []string {
+	files, _ := filepath.Glob(filepath.Join(claudeHome(), "projects", "*", "*.jsonl"))
+	return files
+}
+
 // ccModel is the model that a session runs on, by the end of its record. The name in a request is one that the service takes. Older
 // versions of the host write down the answers only.
 func ccModel(path string) string {
@@ -717,31 +837,41 @@ func ccModel(path string) string {
 	return firstOf(asked, answered)
 }
 
+const highest = 5 // arbitrary: so many sessions above one are looked at
+
 type reader func(path string, from int64) ([]Event, int64, error)
 
 // readWhole returns every event of a conversation, earlier records of it first.
 // parent holds the events of the session that launched it, if any, and before these what the user said to those
 // that launched that one: work gets handed on from session to session, and they say a thing once.
 func readWhole(from reader, origin func(string, []Event) ([]string, string), path string) (evs, parent []Event, err error) {
-	return lineage(from, origin, path, 5) // arbitrary
+	return lineage(from, origin, path, highest)
 }
 
 func lineage(from reader, origin func(string, []Event) ([]string, string), path string, high int) (evs, parent []Event, err error) {
 	read := func(path string, at int64) ([]Event, int64, error) {
 		evs, next, err := from(path, at)
+		if high < highest { // of those above only what was said counts, to them and by them
+			evs = slices.DeleteFunc(evs, func(e Event) bool { return !e.arrived() && e.Kind != "goal" })
+		}
 		hide(evs)
 		sameEnds(evs)
 		return evs, next, err
 	}
-	evs, _, err = read(path, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-	earlier, up := origin(path, evs)
+	earlier, up := origin(path, nil)
+	var both sync.WaitGroup
 	if up != "" && high > 0 && !slices.Contains(earlier, up) {
-		var above []Event
-		parent, above, _ = lineage(from, origin, up, high-1)
-		parent = append(slices.DeleteFunc(above, func(e Event) bool { return !e.human() }), parent...)
+		both.Add(1)
+		go func() { // the one above may be as long as this one
+			defer both.Done()
+			var above []Event
+			parent, above, _ = lineage(from, origin, up, high-1)
+			parent = append(slices.DeleteFunc(above, func(e Event) bool { return !e.human() }), parent...)
+		}()
+	}
+	evs, _, err = read(path, 0)
+	if both.Wait(); err != nil {
+		return nil, nil, err
 	}
 	if len(earlier) == 0 {
 		return evs, parent, nil

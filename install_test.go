@@ -33,7 +33,23 @@ func init() {
 			time.Sleep(answers)
 			os.WriteFile(done, nil, 0o600) // nobody stopped it: the user has paid for this answer
 		}
-		fmt.Println(`{"result": "twelve"}`)
+		fmt.Println(`{"result": "twelve", "type": "turn.completed", "item": {"type": "agent_message", "text": "twelve"}}`) // for either host
+		os.Exit(0)
+	case "no claude": // the command line has something against it
+		fmt.Printf(`{"is_error": true, "result": %q}`, os.Getenv("AGENT_HUB_SAYS"))
+		os.Exit(1)
+	case "a slow end": // Codex: the answer is there, and the program goes on for a while
+		fmt.Println(`{"type":"item.completed","item":{"type":"error","message":"a skill is broken"}}`)
+		if os.Getenv("AGENT_HUB_FAILS") == "" {
+			fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"twelve"}}` + "\n" + `{"type":"turn.completed"}`)
+		} else {
+			fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"half"}}`)
+			if os.Getenv("AGENT_HUB_FAILS") == "ends" {
+				os.Exit(0)
+			}
+			fmt.Println(`{"type":"turn.failed","error":{"message":"the quota is used up"}}`)
+		}
+		time.Sleep(5 * time.Second)
 		os.Exit(0)
 	case "a hook":
 		os.Args = []string{"agent-hub", "hook", os.Args[1]}
@@ -42,7 +58,7 @@ func init() {
 	case "agent-hub":
 		os.Setenv("AGENT_HUB_PLAY", "a model")
 		ctx, stop := context.WithCancel(context.Background())
-		go hosts[os.Args[2]].ask(ctx, os.Args[1], "", "low", "How many tents?")
+		go hosts[os.Args[2]].ask(ctx, State{Exe: os.Args[1]}, "", "low", "How many tents?")
 		for !exists(begun) {
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -394,7 +410,7 @@ func npmScript(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, text := "asks", "#!/bin/sh\n'"+self+"' \"$@\" &\ntrap \"kill $!\" TERM\nwait $!\n"
+	name, text := "asks", "#!/bin/sh\n'"+self+"' \"$@\" &\nwait $!\n" // which passes no signal on
 	if runtime.GOOS == "windows" {
 		name, text = "asks.cmd", "@\""+self+"\" %*\r\n"
 	}
@@ -408,7 +424,7 @@ func npmScript(t *testing.T) string {
 // A call leaves nothing behind: no folder, and nothing that goes on after it was given up, also when the program
 // ends right then.
 func TestAskLeavesNothing(t *testing.T) {
-	for name, want := range map[string]string{"codex": `{"result": "twelve"}`, "claude": "twelve"} {
+	for name, want := range map[string]string{"codex": "twelve", "claude": "twelve"} {
 		t.Run(name, func(t *testing.T) { leavesNothing(t, name, want) })
 	}
 }
@@ -426,7 +442,7 @@ func leavesNothing(t *testing.T, name, want string) {
 		}
 	}
 	t.Setenv("AGENT_HUB_PLAY", "a model")
-	if s, err := ask(t.Context(), exe, "", "low", "How many tents?"); err != nil || s != want {
+	if s, err := ask(t.Context(), State{Exe: exe}, "", "low", "How many tents?"); err != nil || s != want {
 		t.Errorf("%q %v", s, err)
 	}
 	empty("answered")
@@ -446,7 +462,7 @@ func leavesNothing(t *testing.T, name, want string) {
 		}
 		stop()
 	}()
-	if s, err := ask(ctx, exe, "", "low", "How many tents?"); err == nil {
+	if s, err := ask(ctx, State{Exe: exe}, "", "low", "How many tents?"); err == nil {
 		t.Errorf("%q %v", s, err)
 	}
 	empty("given up")

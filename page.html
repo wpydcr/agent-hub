@@ -57,7 +57,7 @@ function top() { const r = kids(''); return r.length === 1 && kids(r[0].ID).leng
 function part(f) { try { app.append(...[f()].flat().filter(Boolean)) } catch (e) { app.append($('p', { class: 'why' }, 'This part of the page could not be shown: ' + e.message)) } }
 function draw() {
   const y = scrollY, box = document.querySelector('.tree'), x = box ? box.scrollLeft : 0
-  if (!D.Root) return app.replaceChildren($('p', { class: 'say' }, 'Nothing here yet. Work with Claude Code or Codex as you always do: once a session has brought something about, its project shows up here by itself.'), $('p', { class: 'say' }, heard()))
+  if (!D.Root) return app.replaceChildren($('p', { class: 'say' }, 'Nothing here yet. Work with Claude Code or Codex as you always do: once a session has brought something about, its project shows up here by itself. A session opened right in your home folder, on the desktop, in Documents or in Downloads shows up only when it works on a project elsewhere: give the work a folder of its own.'), $('p', { class: 'say' }, heard()))
   const [head, tabs] = top(), name = r => r.split(/[\\/]/).filter(Boolean).pop()
   if (!tabs.some(n => n.ID === tab)) tab = tabs.length ? tabs[0].ID : ''
   app.replaceChildren($('header', {},

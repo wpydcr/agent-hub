@@ -7,7 +7,7 @@ agent-hub is for everybody who uses Claude Code or Codex, whatever the work is: 
 - **The record** (`record.go`, `codex_record.go`, `material.go`, `veil.go`): who said what, what was done, what came of it. Copied by a program, never retold.
 - **The outsider** (`think.go`, `brief.go`, `prompts/`): one call to a model that has not followed the session. It says what the user wants, what of it is there and what they set. The way there is the session's own, until it has stopped.
 - **The gate** (`gate.go`): the next action, a question to the user, the stop. It does not think.
-- **The tree** (`tree.go`, `grow.go`, `page.go`): the parts of the result, where each stands, what was tried, notes between sessions.
+- **The tree** (`tree.go`, `grow.go`, `past.go`, `page.go`): the parts of the result, where each stands, what was tried, notes between sessions, and what the user has said about the project before.
 
 Whatever differs between the two hosts is in `claude.go` and `codex*.go`. Nothing else knows which one it runs in.
 

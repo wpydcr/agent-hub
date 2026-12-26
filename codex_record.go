@@ -54,8 +54,11 @@ type cxRow struct {
 			ID  string `json:"thread_id"`
 			End int64  `json:"end_byte_offset"`
 		} `json:"history_base"`
-		Forked string `json:"forked_from_id"`
+		Forked string          `json:"forked_from_id"`
+		Source json.RawMessage // who opened it
 	}
+
+	of, said string // the call that this is the result of, by the beginning of the row, and the text of Output
 }
 type cxPart struct{ Type, Text string }
 type cxArgs struct {
@@ -63,6 +66,9 @@ type cxArgs struct {
 	Task                                                               string `json:"task_name"`
 	Thread                                                             string `json:"thread_id"`
 }
+
+// byProgram stands where a command line gave the work: nobody can be written to there, it reads the last reply.
+const byProgram = "a program"
 
 func (a cxArgs) said() string { return firstOf(a.Message, a.Prompt, a.Input) }
 
@@ -74,10 +80,9 @@ func cxDecode(line []byte, r *cxRow) bool {
 	return err == nil || errors.As(err, &shape)
 }
 
-// cxSkips tells by the beginning of a row that there is nothing in it for us: what the model thought, counts, the results of calls
-// that are nothing by themselves. In long records that is 70 to 90 percent of all. A row that does not begin the way the host
-// writes it is taken apart like any other.
-func cxSkips(line []byte, idle func(call string) bool) bool {
+// cxSkips tells by the beginning of a row that there is nothing in it for us: what the model thought, counts, copies. A row that does
+// not begin the way the host writes it is taken apart like any other. of is the call that a row has the result of.
+func cxSkips(line []byte) (skip bool, of string) {
 	line = line[:min(len(line), 500)] // arbitrary: in real rows all of it is in the first 400
 	after := func(key string) string {
 		_, v, _ := bytes.Cut(line, []byte(key))
@@ -86,17 +91,17 @@ func cxSkips(line []byte, idle func(call string) bool) bool {
 	}
 	switch after(`"payload":{"type":"`) {
 	case "":
-		return slices.Contains([]string{"session_meta", "turn_context", "world_state", "token_usage_record"}, after(`"type":"`))
+		return slices.Contains([]string{"session_meta", "turn_context", "world_state", "token_usage_record"}, after(`"type":"`)), ""
 	case "reasoning", "token_count", "additional_tools", "thread_settings_applied":
-		return true
+		return true, ""
 	case "message":
-		return bytes.Contains(line, []byte(`"role":"developer"`))
+		return bytes.Contains(line, []byte(`"role":"developer"`)), ""
 	case "item_completed":
-		return slices.Contains([]string{"Reasoning", "AgentMessage", "UserMessage"}, after(`"item":{"type":"`)) // copies for display
+		return slices.Contains([]string{"Reasoning", "AgentMessage", "UserMessage"}, after(`"item":{"type":"`)), "" // copies for display
 	case "function_call_output", "custom_tool_call_output":
-		return idle(after(`"call_id":"`))
+		return false, after(`"call_id":"`)
 	}
-	return false
+	return false, ""
 }
 
 // A command is a string, or [shell, flag, script]. The script is what we want.
@@ -107,10 +112,11 @@ func cxScript(raw json.RawMessage) string {
 	}
 	var a []string
 	json.Unmarshal(raw, &a)
-	if len(a) == 3 && strings.HasPrefix(a[1], "-") {
+	all := strings.Join(a, " ")
+	if len(a) == 3 && strings.HasPrefix(a[1], "-") && !packed.MatchString(all) { // there the flag says that it is one
 		return a[2]
 	}
-	return strings.Join(a, " ")
+	return all
 }
 
 // cxEdits makes an event of each file in a change. They are keyed by path, or a list of objects with a path.
@@ -150,8 +156,8 @@ const cxGone = "(deleted)"
 // Words from another thread arrive in a fixed envelope that names the sender.
 var cxLetter = regexp.MustCompile(`(?s)^\s*<codex_delegation>\s*<source_thread_id>([^<]+)</source_thread_id>.*?<input>(.*)</input>`)
 
-func cxDelegated(raw json.RawMessage) (from, text string, ok bool) {
-	m := cxLetter.FindStringSubmatch(cxText(raw))
+func cxDelegated(raw string) (from, text string, ok bool) {
+	m := cxLetter.FindStringSubmatch(raw)
 	if m == nil {
 		return "", "", false
 	}
@@ -229,7 +235,7 @@ func cxAction(r cxRow) []Event {
 	json.Unmarshal([]byte(p.Arguments), &arg)
 	switch p.Name {
 	case "exec_command", "shell_command":
-		e.Kind, e.Text = "run", firstOf(arg.Cmd, arg.Command)
+		e.Kind, e.Text = "run", unpacked(firstOf(arg.Cmd, arg.Command))
 	case "view_image":
 		e.Kind, e.Text = "read", arg.Path
 	case "request_user_input", "request_user_input_async":
@@ -279,14 +285,75 @@ func cxDelivered(path string, from int64) (yes bool) {
 	return yes
 }
 
+func cxInOut(row []byte) (made, back []string, turn bool) {
+	var r cxRow
+	if skip, _ := cxSkips(row); skip || !cxDecode(row, &r) {
+		return nil, nil, false
+	}
+	switch p := r.Payload; p.Type {
+	case "function_call", "custom_tool_call":
+		made = []string{p.Call}
+	case "function_call_output", "custom_tool_call_output":
+		back = []string{p.Call}
+	case "task_started", "task_complete", "turn_aborted":
+		turn = true
+	}
+	return made, back, turn
+}
+
 func readCodex(path string, from int64) (evs []Event, next int64, err error) {
+	all, row := cxMakes(path, from)
+	inTurn(func(line func([]byte)) {
+		if from == 0 {
+			for l := range cxEarlier(path) {
+				line(l)
+			}
+		}
+		if filepath.Ext(path) == ".zst" { // the session that sent this one out; nobody goes on reading there
+			for l := range cxLines(path, math.MaxInt64) {
+				line(l)
+			}
+			return
+		}
+		next, err = eachLine(path, from, line)
+	}, cxApart, row)
+	return all(), next, err
+}
+
+// cxApart takes one row apart, if there may be something in it for us.
+func cxApart(line []byte) (r cxRow, ok bool) {
+	skip, of := cxSkips(line)
+	if skip {
+		return r, false
+	}
+	const cut = `"type":"compacted"` // behind it stands all that the model gets to see from then on, up to 2 MB: it is in the record already
+	if b, _, ok := bytes.Cut(line[:min(len(line), 200)], []byte(cut+`,"payload":{`)); ok {
+		line = append(slices.Clone(b), cut+"}"...)
+	}
+	ok = cxDecode(line, &r)
+	p := &r.Payload
+	if r.of, r.said = of, cxText(p.Output); p.Item.Type == "McpToolCall" {
+		p.Item.Output = cxText(p.Item.Result.Content)
+	}
+	return r, ok
+}
+
+// cxMakes makes events of the rows that it is given one after the other.
+func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
+	var evs []Event
 	calls := map[string][]int{}
 	seen := map[string]bool{}
 	names := map[string]string{} // call id -> tool
 	var initiator, turn, aim string
+	program := string(cxFirst(path).Payload.Source) == `"exec"` // the host calls its command line typed by the user
 	var plan list
 	addCalls := func(id string, actions []Event) {
-		if id != "" && len(calls[id]) > 0 {
+		if at := calls[id]; id != "" && len(at) > 0 {
+			// The host may write a call down twice: its name when it is made, and what it was given once it is through.
+			if old := evs[at[0]]; len(at) == 1 && len(actions) == 1 && old.Kind == "tool" {
+				evs[at[0]] = actions[0]
+				evs[at[0]].At, evs[at[0]].OK, evs[at[0]].Out = old.At, old.OK, old.Out
+			}
 			return
 		}
 		for _, e := range actions {
@@ -307,9 +374,8 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 		}
 	}
 	idle := func(call string) bool { c := calls[call]; return len(c) > 0 && evs[c[0]].Kind == "tool" }
-	row := func(line []byte) {
-		var r cxRow
-		if cxSkips(line, idle) || !cxDecode(line, &r) {
+	return func() []Event { return evs }, func(r cxRow) {
+		if idle(r.of) { // the result of a call that is nothing by itself
 			return
 		}
 		p := r.Payload
@@ -349,7 +415,7 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 				e.ID = it.ID
 				switch it.Type {
 				case "CommandExecution":
-					e.Kind, e.Text = "run", cxScript(it.Command)
+					e.Kind, e.Text = "run", unpacked(cxScript(it.Command))
 					addCalls(it.ID, []Event{e})
 				case "FileChange":
 					addCalls(it.ID, cxEdits(e, it.Changes))
@@ -358,7 +424,6 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 					var arg cxArgs
 					json.Unmarshal(it.Arguments, &in)
 					json.Unmarshal(it.Arguments, &arg)
-					it.Output = cxText(it.Result.Content)
 					if e.Kind, e.Text = "tool", it.Tool; it.Tool == "create_thread" || it.Tool == "send_message_to_thread" {
 						e.Kind, e.Text, e.Note, e.To = "dispatch", arg.said(), arg.Title, firstOf(arg.ThreadID, arg.Thread)
 					} else {
@@ -432,6 +497,9 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 						e.From = initiator
 						evs = append(evs, e)
 						initiator = ""
+					} else if program {
+						e.Kind, e.From = "peer", byProgram
+						evs = append(evs, e)
 					} else {
 						e.Kind = "user"
 						for _, a := range cxInput(e) {
@@ -469,11 +537,11 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 			case "function_call_output", "custom_tool_call_output":
 				if p.Call == "" { // nobody called: the app has put it there
 					if p.Name == "goal_objective" {
-						goal(cxText(p.Output), "")
-					} else if who, text, ok := cxDelegated(p.Output); ok {
+						goal(r.said, "")
+					} else if who, text, ok := cxDelegated(r.said); ok {
 						e.Kind, e.From, e.Text = "peer", who, text
 						evs = append(evs, e)
-					} else if m := cxTimer.FindStringSubmatch(cxText(p.Output)); m != nil {
+					} else if m := cxTimer.FindStringSubmatch(r.said); m != nil {
 						e.Kind, e.From, e.Text = "timer", "a timer", strings.TrimSpace(m[1]+m[2])
 						if from == 0 && !slices.ContainsFunc(evs, Event.arrived) {
 							e.Kind = "peer" // it opened the session, so this is the task
@@ -482,7 +550,7 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 					}
 					return
 				}
-				text := cxText(p.Output)
+				text := r.said
 				switch names[p.Call] {
 				case "spawn_agent": // a name when the helper has begun, otherwise a sentence that says why not
 					ok := json.Valid([]byte(text))
@@ -514,32 +582,46 @@ func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 			}
 		}
 	}
-	if from == 0 {
-		cxEarlier(path, nil, row)
-	}
-	if filepath.Ext(path) == ".zst" { // the session that sent this one out; nobody goes on reading there
-		for line := range cxLines(path, math.MaxInt64) {
-			row(line)
-		}
-		return
-	}
-	next, err = eachLine(path, from, row)
-	return
 }
 
 // When the user goes back in a session, or forks it, the host goes on in a new file. The first row of that names
 // the file before it and how much of it still counts: what comes after was taken back.
-func cxEarlier(path string, done []string, row func([]byte)) {
-	base := cxFirst(path).Payload.Base
-	files := cxFiles(path, base.ID)
-	i := slices.IndexFunc(files, func(f string) bool { return strings.Contains(f, base.ID+".jsonl") })
-	if done = append(done, filepath.Base(path)); i < 0 || slices.Contains(done, filepath.Base(files[i])) {
-		return
+func cxEarlier(path string) iter.Seq[[]byte] {
+	var before []iter.Seq[[]byte]
+	for done := []string(nil); ; {
+		base := cxFirst(path).Payload.Base
+		files := cxFiles(path, base.ID)
+		i := slices.IndexFunc(files, func(f string) bool { return strings.Contains(f, base.ID+".jsonl") })
+		if done = append(done, filepath.Base(path)); i < 0 || slices.Contains(done, filepath.Base(files[i])) {
+			break
+		}
+		path = files[i]
+		before = append(before, cxLines(path, base.End))
 	}
-	cxEarlier(files[i], done, row)
-	for line := range cxLines(files[i], base.End) {
-		row(line)
+	return func(yield func([]byte) bool) {
+		for _, lines := range slices.Backward(before) {
+			for l := range lines {
+				if !yield(l) {
+					return
+				}
+			}
+		}
 	}
+}
+
+// cxBegins reads a record up to the first thing that has reached the session.
+func cxBegins(path string) []Event {
+	all, row := cxMakes(path, 0)
+	for _, lines := range []iter.Seq[[]byte]{cxEarlier(path), cxLines(path, math.MaxInt64)} {
+		for l := range lines {
+			if r, ok := cxApart(l); ok {
+				if row(r); slices.ContainsFunc(all(), Event.arrived) {
+					return all()
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // cxFirst is the row that says what a file is.
@@ -571,7 +653,7 @@ func cxLines(path string, end int64) iter.Seq[[]byte] {
 		if filepath.Ext(path) == ".zst" {
 			src = cxUnpack(fh)
 		}
-		r := bufio.NewReaderSize(io.LimitReader(src, end), 1<<20)
+		r := bufio.NewReaderSize(io.LimitReader(src, end), 1<<16) // often only the first row is wanted, of thousands of files
 		for err == nil {
 			var line []byte
 			if line, err = r.ReadBytes('\n'); !yield(line) {
@@ -615,6 +697,9 @@ func (p cxPacked) ReadAt(b []byte, at int64) (int, error) {
 // A thread opened by another thread starts with a letter that names the sender. If the user spoke
 // first, nobody else opened it. Forked history is part of this record.
 func originCodex(path string, evs []Event) (earlier []string, parent string) {
+	if evs == nil {
+		evs = cxBegins(path)
+	}
 	i := slices.IndexFunc(evs, Event.arrived)
 	if i < 0 || evs[i].Kind != "peer" {
 		return nil, ""
@@ -659,3 +744,20 @@ func cxFiles(sibling, id string) (files []string) {
 	slices.SortFunc(files, func(a, b string) int { return strings.Compare(filepath.Base(a), filepath.Base(b)) })
 	return files
 }
+
+// cxRecords has the last file of each thread: it goes on from the ones before it, without what was taken back in there.
+func cxRecords() (files []string) {
+	last := map[string]string{}
+	for _, dir := range []string{"sessions/*/*/*", "archived_sessions"} {
+		all, _ := filepath.Glob(filepath.Join(codexHome(), dir, "rollout-*.jsonl*"))
+		for _, f := range all {
+			id := cxThread.FindString(filepath.Base(f))
+			if e := filepath.Ext(f); id != "" && (e == ".jsonl" || e == ".zst") && filepath.Base(f) > filepath.Base(last[id]) {
+				last[id] = f
+			}
+		}
+	}
+	return slices.Collect(maps.Values(last))
+}
+
+var cxThread = regexp.MustCompile(`[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}`)

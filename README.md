@@ -50,11 +50,13 @@ We looked for other causes in our own session logs. A thinking budget twenty tim
 
 | When | What happens |
 |---|---|
-| Something arrives | It is thought through in the background, which mostly takes 10 to 20 seconds. Meanwhile only the built-in tools for looking go on; all else waits, commands too, 50 seconds at most, 25 on Codex. |
-| It has been at it for ten minutes | The outsider asks one thing: is what the session does now still the job you gave it? If it has become another one, goes round in circles or does what you ruled out, the next action is held once, and the session reads what the job was and what it is doing instead. |
+| You give it work | What you want, what that ends in and what is not part of it is settled from your words. One line tells you what the job is and when it is over; put it right if it is wrong. When the job has parts that do not wait for each other, the session is told which ones to give to others, and to whom. Everything after that is measured against it. |
+| You say something | It is thought through in the background, which mostly takes 10 to 20 seconds. Meanwhile only the built-in tools for looking go on; all else waits, commands too, each action 50 seconds at most, 25 on Codex. |
+| It has been at it for ten minutes | The outsider takes the things the session has in hand one by one and asks of each: is this still the job you gave it? When one of them has become another job, goes round in circles or does what you ruled out, the next action is held once, and the session reads which one to come off and what of the job nobody is at. When all of it is the job, but the session does alone and one after the other what others could do at the same time, it reads once what to give away: to a helper, or to a session of its own. |
 | Its memory was cut down | What you want and the limits you set are put in front of it again |
 | A helper starts | It gets your words as you typed them, not as somebody passed them on, and what you say while it is at work |
 | A helper has been silent for ten minutes | The session that waits for it is woken (Claude Code) |
+| A session has opened others for parts of the job | Those report by themselves. When one breaks off, hangs or stops without a word, the one that opened it is woken, once: on Claude Code after ten minutes, in the Codex app when an hourly timer rings that the session sets in the app. While all is well, nobody hears anything |
 | It wants to ask you something | Only what nobody else can know gets through to you |
 | It stops | You have the answer at once (on Codex after up to 45 seconds). Behind it the result is held against what you asked for, and the session goes on by itself if something is missing. |
 | You press stop | It stays stopped |
@@ -106,7 +108,7 @@ One program, nothing else to install, for Windows (x64), macOS (Apple Silicon) a
 
 **Before you install**, three things it does without asking:
 
-- It calls Claude or Codex in the background with your own account, with a large model 10 to 20 cents for a whole look and 2 to 3 for the small question about a report. Going by the records of two weeks of our own work, that is 2 to 6% on top, nearly all of it long sessions. The smaller the job, the larger the share: 10 to 35% when it is a matter of a few messages.
+- It calls Claude or Codex in the background with your own account and the sign-in you have there already, with a large model 10 to 20 cents for a whole look and 2 to 3 for the small question about a report. While a session works for long, the look every ten minutes asks a second question, about what others could do, for 10 to 17 cents more. Going by the records of two weeks of our own work, that is 2 to 6% on top, nearly all of it long sessions. The smaller the job, the larger the share: 10 to 35% when it is a matter of a few messages.
 - It lets sessions start helpers. What a helper then does still goes by your permission settings.
 - It sets, once in each tool, that sessions compact themselves at about 400,000 tokens. In Codex that takes a larger window than some models have by default, and there a request above 272,000 tokens uses up more of your plan. [Change it](docs/install.md#what-it-does-on-your-computer) as you like.
 
@@ -119,12 +121,14 @@ Say `agent-hub off` to a session and everything stops.
 We tried it on moments from real sessions that it had not been built on. The right answer was what the user really wrote next.
 
 - **When a session stops too early, it catches one in three.** At 72 stops it sent back 9 of the 25 that should have gone back, and 6 of the 47 that were fine. Helpers with the same model stood in for the outsider there. In the few cases where we asked the outsider itself, it sent back more, rightly and wrongly.
-- **When a session loses its way, one look misses it more often than not.** Ten looks were at moments when the user then broke in because the session was off its way: three saw it. Of seven looks where all was well, one raised a false alarm. A session that drifts for hours gets such a look every ten minutes.
+- **When a session loses its way, one look sees it two times in three.** That is from six moments at which the session was off its way, each looked at twice. Of 24 looks where all was well, two raised a false alarm. A session that drifts for hours gets such a look every ten minutes.
+- **A big job is split up now, and that is not cheaper.** With a made-up job of six independent parts, sessions had done all of it by themselves; with agent-hub they sent parts out, every time. For a job of under ten minutes that took longer and cost more than twice as much. It is meant for work that goes on for hours, to keep the session's memory for the whole. Whether it does, we have not measured yet.
 - **When something arrives, it is good at what you want and bad at how to get there.** When we let it tell sessions what to do next, it set right only 1½ of the 6 that were going wrong (one of them halfway), and it led 2 of the 3 that were doing fine off their way. So it no longer does. It says what you want and what is missing; the way is the session's own. Whether that half makes your days better, we do not know yet. `agent-hub open` shows how many of your messages had to correct a session. If that number does not go down, throw agent-hub out.
 - It is a model too. It can misunderstand you, and then it leads the session astray. That is why you see its line.
-- What another program types into the input box counts as typed by you.
+- What another program types into the input box counts as typed by you. A task given to Codex on its command line does not.
 - It goes by the record and does not look things up. A wrong figure in an answer gets past it, unless something in the record shows the right one.
-- It cannot wake a Codex session that has stopped. If a long line of work has to go on while you are away, have the session set a timer: each time it rings, the checks at the stop begin afresh.
+- It cannot wake a Codex session that has stopped. For sessions that this one has opened, it has it set a timer in the app, and delete it when none is at work any more. For any other long line of work, have the session set one: each time it rings, the checks at the stop begin afresh.
+- On Codex it only writes down for now what it finds at a stop or while the work goes on, and does not interrupt: the model there has begun to call sessions off work that was theirs to do. It still says at the start what you want.
 - When your quota is used up, the session goes on without it. A line tells you so at its next change.
 
 ## When to skip it

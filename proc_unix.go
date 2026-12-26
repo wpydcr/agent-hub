@@ -20,6 +20,11 @@ func tryLock(f *os.File) error {
 
 func quiet(*exec.Cmd) {}
 
+// together puts a program and all it starts into one group, so that stopAll reaches those too that its script tells nothing.
+func together(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
+
+func stopAll(pid int) error { return syscall.Kill(-pid, syscall.SIGTERM) }
+
 // startDetached starts a program that outlives this one.
 func startDetached(exe string, args ...string) error {
 	c := exec.Command(exe, args...)

@@ -10,6 +10,7 @@ You see the user's words, what a session did and what came of it, copied by a pr
 - `tried` is for what the next one must not find out again: what was done, what came of it, why. Not a diary. When an older entry is wrong, add one that says which and what is true. What sessions are no longer shown and still holds, say again in one.
 - `note` is for somebody else: something found here that another part needs, or a question to whoever works there.
 - What the session says it did is only its word. Write down as a result what a command, a file, a report or the user showed. Nothing changed: no entries.
+- An older session, when the material has one, is from before the map. What failed in it goes under `tried`, unless it stands there. It changes no `state` and no `now`: what the map says is newer. A part comes from it only when it still belongs to the finished thing.
 - What they wrote on the map themselves, and how they said it has to be divided or written, goes before all this, unless later facts show that it has changed. If they want nothing written in the folder it is kept in, change nothing.
 
 Reply with one JSON object and nothing else. Every text under 25 words.
@@ -19,9 +20,10 @@ Reply with one JSON object and nothing else. Every text under 25 words.
  {"do": "change", "id": "", "name": "", "in": "", "why": "", "state": "", "now": "", "where": []},
  {"do": "tried", "id": "", "what": "", "result": "", "why": ""},
  {"do": "note", "id": "", "text": ""}],
+ "keep_here": ["their exact words, copied, that a new session on this project has to know"],
  "keep": ["their exact words, copied, that would hold in any other work of theirs too"]}
 
-In `change`, give only the fields that change. `keep` is for lasting things only: how they want to be answered, what they never want again. Most of the time it is empty.
+In `change`, give only the fields that change. `keep_here` spares them saying it again when a new session begins on this project, weeks from now: what the whole of it is for and has to become, how every part of it has to be, what they have ruled out for good, which way of working on it they want. One sentence of theirs for each, whole enough to be understood alone. Not what is over when the piece of work at hand is done, not what stands among their words about this project already, not what later words of theirs have changed. `keep` is for lasting things only: how they want to be answered, what they never want again. Most of the time both are empty.
 
 Material:
 

@@ -323,3 +323,67 @@ func TestHelperGetsTheEnd(t *testing.T) {
 		st.busy.Wait()
 	}
 }
+
+// They told it to stop half way, or it cannot get on without them. It is let go, and whoever looks after it must not read that
+// all is there.
+func TestLetGoIsNotDone(t *testing.T) {
+	for name, c := range map[string]struct {
+		reply    string
+		has, not string
+	}{
+		"half a move":   {`{"leave": true, "bar": [{"must": "A new lease", "there": "seen"}, {"must": "The movers are booked", "there": "no"}]}`, "The movers are booked", "nothing missing"},
+		"a full pantry": {`{"leave": true, "bar": [{"must": "Rice for forty", "there": "seen"}]}`, "nothing missing", "Rice"},
+		"no list":       {`{"leave": true}`, "nothing missing", "not seen"},
+	} {
+		st := onStage(t)
+		st.reply.Store(goalBrief("Get it all ready", "ready"))
+		st.types("Get it all ready")
+		st.write("list.md")
+		st.busy.Wait()
+		st.write("list.md")
+		st.reply.Store(c.reply)
+		if a := st.call("stop", Call{Text: "That is as far as I get."}); a.Wake != "" {
+			t.Fatalf("%s: not let go: %s", name, a.Wake)
+		}
+		if _, how := st.state().stands(3); !strings.Contains(how, c.has) || strings.Contains(how, c.not) {
+			t.Errorf("%s: %s", name, how)
+		}
+	}
+}
+
+// The one that looks after the move hands over to another, and that one to a third. What the first has launched stops with nothing
+// there. Whoever looks after it now has to be looked at again when it stops, and the outsider has to see the one that stopped. A
+// session that was launched by one still at work leaves the others to that one.
+func TestTakenOver(t *testing.T) {
+	st := onStage(t)
+	file := func(id string) string { return filepath.Join(st.root, id+".jsonl") }
+	ago := func(d time.Duration) time.Time { return time.Now().Add(-d) }
+	st.h.origin = func(string, []Event) ([]string, string) { return nil, file("second") }
+	put := func(id, up string, ended time.Time, lacks ...Demand) {
+		change("claude", id, func(s *State) {
+			s.Record, s.Active, s.Ended, s.N, s.Brief = file(id), ago(time.Minute), ended, 1, Brief{Want: "The part of " + id}
+			if s.Done, s.Lacks = !ended.IsZero(), lacks; up != "" {
+				s.Up = file(up)
+			}
+		})
+	}
+	put("first", "", ago(3*time.Hour))
+	put("second", "first", ago(2*time.Hour))
+	put("lamps", "first", ago(time.Hour), Demand{Must: "Every room is lit", There: "no"})
+	put("walls", "first", ago(time.Hour))
+	st.reply.Store(moveBrief)
+	st.call("news", Call{Text: "Take over from me"})
+	st.busy.Wait()
+	in := section(st.asked.Load().(string), "The session that launched it")
+	if !strings.Contains(in, "The one before that: ") || !strings.Contains(in, "Every room is lit") || strings.Contains(in, "The part of walls") {
+		t.Error("it does not see what nobody looks after any more:", in)
+	}
+	s := st.state()
+	if _, quiet := s.above(); quiet.IsZero() {
+		t.Error("one of those has stopped, and that is no news for whoever looks after it now")
+	}
+	put("second", "first", time.Time{})
+	if lines, quiet := s.above(); !quiet.IsZero() || strings.Contains(strings.Join(lines, "\n"), "Every room is lit") {
+		t.Error("the one that launched it is at work and looks after them itself:", lines)
+	}
+}

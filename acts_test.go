@@ -346,3 +346,31 @@ func TestEachLeavesATrace(t *testing.T) {
 		}
 	}
 }
+
+// A tool called directly stands in the record twice under one id: first its name alone, and once it is through what it was
+// given. With the first of them alone the outsider reads that nothing was done. What says more already stays.
+func TestCalledDirectly(t *testing.T) {
+	call := func(name, args string) string {
+		return asJSON(cxObject{"type": "response_item", "payload": cxObject{"type": "function_call", "call_id": "c", "name": name, "arguments": args}})
+	}
+	done := func(tool string, args cxObject) string {
+		return asJSON(cxObject{"type": "event_msg", "payload": cxObject{"type": "item_completed", "item": cxObject{"type": "McpToolCall", "id": "c", "tool": tool, "arguments": args}}})
+	}
+	out := asJSON(cxObject{"type": "response_item", "payload": cxObject{"type": "function_call_output", "call_id": "c", "output": "Table for nine, 19:30"}})
+	for name, c := range map[string]struct {
+		rows []string
+		kind string
+		text string
+	}{
+		"the result last":     {[]string{call("book_table", `{"guests":9}`), done("book_table", cxObject{"guests": 9}), out}, "use", "9"},
+		"the result first":    {[]string{call("book_table", `{"guests":9}`), out, done("book_table", cxObject{"guests": 9})}, "use", "9"},
+		"a letter it sent":    {[]string{call("mcp__app", `{}`), done("send_message_to_thread", cxObject{"threadId": "t2", "prompt": "Ring the florist"}), out}, "dispatch", "Ring the florist"},
+		"known already":       {[]string{call("exec_command", `{"cmd":"cat menu.txt"}`), done("exec_command", cxObject{"cmd": "x"}), out}, "run", "cat menu.txt"},
+		"nothing more to say": {[]string{call("book_table", `{}`), out}, "tool", "book_table"},
+	} {
+		evs := cxRead(t, cxSample(t, c.rows...))
+		if len(evs) != 1 || evs[0].Kind != c.kind || !strings.Contains(evs[0].Text, c.text) || !strings.Contains(evs[0].Out, "Table for nine") {
+			t.Errorf("%s: %+v", name, evs)
+		}
+	}
+}

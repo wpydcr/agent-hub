@@ -431,7 +431,12 @@ func TestCodexKind(t *testing.T) {
 		{"apply_patch", cxObject{"command": "*** Begin Patch\n*** Update File: order.csv\n@@\n-1\n+2\n*** End Patch"}, "change", "order.csv"},
 		{"collaborationspawn_agent", cxObject{"message": "count the cellar"}, "send", "count the cellar"},
 		{"spawn_agent", cxObject{"message": "count the cellar"}, "send", "count the cellar"},
-		{"mcp__threads__create_thread", cxObject{"prompt": "count the cellar"}, "send", "count the cellar"},
+		{"mcp__codex_app__create_thread", cxObject{"prompt": "count the cellar"}, "send", "count the cellar"},
+		{"mcp__mail__create_thread", cxObject{"prompt": "count the cellar"}, "run", ""}, // somebody else's, whatever it is called
+		{"mcp__codex_apps__mail_create_thread", cxObject{"prompt": "count the cellar"}, "run", ""},
+		{"mcp__mail__spawn_agent", cxObject{"message": "count the cellar"}, "run", ""},
+		{"mcp__forms__request_user_input", cxObject{"questions": []any{}}, "run", ""},
+		{"mcp__crm__update_goal", cxObject{"status": "blocked"}, "run", ""},
 		{"request_user_input", cxObject{"questions": []any{}}, "question", ""},
 		{"request_user_input_async", cxObject{"questions": []any{cxObject{"title": "Red or white?"}}}, "question", "Red or white?"},
 		{"update_goal", cxObject{"status": "blocked"}, "question", "blocked"},

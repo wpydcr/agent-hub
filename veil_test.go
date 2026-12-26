@@ -23,6 +23,12 @@ func TestVeil(t *testing.T) {
 		"账号密码：admin01 Rose4711，先登录再改首页":                                       "Rose4711",
 		"账号/密码：mia / tulip7":                                                  "tulip7",
 		"账号密码：\nmia\ntulip7":                                                  "tulip7",
+		"账号密码：qwe482913":                                                      "qwe482913",
+		"账号密码：qwe qwe482913":                                                  "qwe482913",
+		"账号密码都是 qwe482913":                                                    "qwe482913",
+		"账号：qwe482913 密码：qwe482913":                                           "qwe482913",
+		"login and password: qwe482913":                                       "qwe482913",
+		"用户名密码 qwe482913，登进去看":                                                "qwe482913",
 		"密码改成 tulip7 了":                                                       "tulip7",
 		"密码（后台）：tulip":                                                        "tulip",
 		"密码123456":                                                            "123456",
@@ -57,6 +63,8 @@ func TestVeil(t *testing.T) {
 		"The password is wrong when I log in. Fix the page by 2031-04-05, not later.",
 		"Password rules: minimum 12 characters, one digit.\nPasswords:\n- must be long",
 		"密码登录的页面要简单一点，忘记密码的入口放在右边。至少 8 位，错误 5 次锁定 1800 秒，密钥长度至少 2048 位",
+		"密码要改得长一点，账号密码登录的页面分成 page1 和 page2",
+		"Build the password reset page, then the page for login and password. Both are required.",
 		"token 上限 400000，API key 方案用 example-large-5-6，把令牌用量降到 200000 以下",
 		"key: Ctrl+Shift+F12, key: PageDown, cookies: no nuts, 200 g flour",
 		"PASSWORD=<your password>\nTOKEN=${TOKEN}\npassword: ${DB_PASSWORD}",
@@ -159,10 +167,10 @@ func TestNoSecretInALetter(t *testing.T) {
 	st := onCodex(t)
 	st.reply.Store(dinnerBrief)
 	ask, seen := st.h.ask, ""
-	st.h.ask = func(ctx context.Context, exe, model, effort, in string) (string, error) {
+	st.h.ask = func(ctx context.Context, s State, model, effort, in string) (string, error) {
 		b, _ := slurp(statePath("claude", "s1"))
 		seen = string(b)
-		return ask(ctx, exe, model, effort, in)
+		return ask(ctx, s, model, effort, in)
 	}
 	st.call("start", Call{})
 	st.letter("Plan the wedding dinner. The cellar's password: basil99")

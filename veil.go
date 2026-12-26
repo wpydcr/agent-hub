@@ -33,6 +33,9 @@ var secrets = []struct {
 	{regexp.MustCompile(`://[^\s:/@]+:([^\s/@]+)@`), long},
 	// curl -u mia:tulip7
 	{regexp.MustCompile(`(?:\s-u|--user)[ =]["']?[^\s:]+:(` + char + `+)`), long},
+	// sqlcmd -P tulip, mysql -ptulip: programs that have a letter for it
+	{regexp.MustCompile(`\b(?:(?i:sqlcmd|osql|bcp)\b[^\n;|&]*?\s-P|(?i:sshpass|7za?|rar|mysql\w*|mariadb\w*)\b[^\n;|&]*?\s-p)\s*["']?(` + char + `+)`), long},
+	{regexp.MustCompile(`(?i:ConvertTo-SecureString)\s+(?:-(?i:String)\s+)?["']([^"'\n]+)["']`), long},
 	// "password": "my tulip"
 	{regexp.MustCompile(named + `[\w-]*` + keyOf + is + `(?:"([^"\n]+)"|“([^”\n]+)”)`), long},
 	// password for the till: tulip

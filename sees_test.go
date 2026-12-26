@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 )
 
 // What the outsider gets to see. Each of these was missing when it judged somebody's real work.
@@ -202,6 +204,81 @@ func TestMadeByCommand(t *testing.T) {
 	}
 }
 
+// packs is what a program does that hands a script on to PowerShell.
+func packs(script string) string {
+	var b []byte
+	for _, c := range utf16.Encode([]rune(script)) {
+		b = append(b, byte(c), byte(c>>8))
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+// Everything it runs goes through a program that takes scripts packed. What the script does is there to be read, in both hosts,
+// and a secret in it is not.
+func TestPackedScript(t *testing.T) {
+	wrap := func(script string) string {
+		return ". 'C:\\Shop\\run.ps1' -Session 'till' -EncodedScript '" + packs(script) + "'; exit $code"
+	}
+	hosts := map[string]func(any) []Event{
+		"codex": func(cmd any) []Event {
+			st := onCodex(t)
+			st.line(cxObject{"type": "event_msg", "timestamp": now(), "payload": cxObject{"type": "item_completed", "item": cxObject{"type": "CommandExecution", "id": "x1", "command": cmd, "status": "completed", "exit_code": 0, "aggregated_output": "ok"}}})
+			evs, _, _ := readWhole(codex.read, codex.origin, st.path)
+			return evs
+		},
+		"codex call": func(cmd any) []Event {
+			st := onCodex(t)
+			arg, _ := json.Marshal(cxObject{"cmd": cmd})
+			st.line(cxObject{"type": "response_item", "timestamp": now(), "payload": cxObject{"type": "function_call", "name": "exec_command", "call_id": "x1", "arguments": string(arg)}})
+			evs, _, _ := readWhole(codex.read, codex.origin, st.path)
+			return evs
+		},
+		"claude": func(cmd any) []Event {
+			in := map[string]any{"command": cmd}
+			return ccCall(ccBlock{Name: "PowerShell", Input: in}, time.Now())
+		},
+	}
+	key := "Zk4v9Qm2Lx8Rt6Wp1Ns7Yb3HcAbCdEf12Gh5Jk8Mn3Pq7St0Uv4Wx9Yz6Ba1Dc5e" // as many letters as a packed script could have
+	for name, c := range map[string]struct {
+		cmd         any
+		shows, not  string
+		onlyInCodex bool
+	}{
+		"a film":            {cmd: wrap("Set-Location film\npython cut.py scene4.mov"), shows: "python cut.py scene4.mov"},
+		"other letters":     {cmd: wrap("Get-Content 搬家清单.md\nCopy-Item 搬家清单.md D:/new-city"), shows: "Copy-Item 搬家清单.md"},
+		"beside it":         {cmd: wrap("Get-Content menu.csv") + "; Remove-Item guests.csv", shows: "Remove-Item guests.csv"},
+		"PowerShell's own":  {cmd: "powershell -NoProfile -enc " + packs("Get-Content report.md -Tail 5"), shows: "Get-Content report.md -Tail 5"},
+		"in three":          {cmd: []string{"powershell", "-EncodedCommand", packs("Get-Content report.md -Tail 5")}, shows: "Get-Content report.md -Tail 5", onlyInCodex: true},
+		"a password in it":  {cmd: wrap("$password = 'tulip-7'\n./publish.ps1 menu.html"), shows: "publish.ps1 menu.html", not: "tulip-7"},
+		"a key":             {cmd: "./pay.exe -extra " + key, shows: "pay.exe -extra " + leftOut, not: key[:20]},
+		"a letter for it":   {cmd: wrap("sqlcmd -S till -U mia -P tulip-7 -Q 'SELECT 1'"), shows: "SELECT 1", not: "tulip-7"},
+		"stuck to it":       {cmd: wrap("mysqldump -u mia -ptulip-7 shop > shop.sql"), shows: "shop.sql", not: "tulip-7"},
+		"after the port":    {cmd: wrap("plink -P 2222 -pw tulip-7 mia@till reboot"), shows: "mia@till reboot", not: "tulip-7"},
+		"made secure":       {cmd: wrap("$p = ConvertTo-SecureString 'tulip-7' -AsPlainText -Force; ./door.ps1"), shows: "door.ps1", not: "tulip-7"},
+		"a packed password": {cmd: "./pay.exe -EncodedPassword " + packs("my tulip dress is red"), shows: "pay.exe", not: "tulip"},
+		"password in three": {cmd: []string{"pay.exe", "-password", packs("my tulip dress is red")}, shows: leftOut, not: "tulip", onlyInCodex: true},
+		"one in another":    {cmd: wrap("powershell -EncodedCommand " + packs("Remove-Item guests.csv")), shows: "Remove-Item guests.csv"},
+		"short":             {cmd: wrap("del cv.doc"), shows: "del cv.doc"},
+		"among others":      {cmd: "Set-Location D:/Shop/spring/menus\n$ErrorActionPreference = 'Stop'\n" + wrap("Get-Date") + "\nCopy-Item draft.csv backup.csv\nRemove-Item guests.csv\nCopy-Item final.csv published.csv\nWrite-Output 'Finished'", shows: "Remove-Item guests.csv"},
+		"packed, no script": {cmd: "./pay.exe --password " + packs("my tulip dress is red"), shows: "pay.exe", not: "tulip"},
+		"nothing packed":    {cmd: "python make.py guests.csv -o menu.csv", shows: "python make.py guests.csv -o menu.csv"},
+	} {
+		for host, read := range hosts {
+			if c.onlyInCodex && host != "codex" {
+				continue
+			}
+			evs := append([]Event{{Kind: "user", At: time.Now(), Text: "Go on"}}, read(c.cmd)...)
+			in := veil(Material{Events: evs}.text(atTimer))
+			if !strings.Contains(in, c.shows) {
+				t.Errorf("%s, %s: nobody sees what it ran: %s", host, name, section(in, "The session's latest actions"))
+			}
+			if c.not != "" && strings.Contains(in, c.not) {
+				t.Errorf("%s, %s: it goes out: %s", host, name, section(in, "The session's latest actions"))
+			}
+		}
+	}
+}
+
 // It has stopped without a word, or is about to ask: they do not have a reply in front of them.
 func TestWhatIsInFrontOfThem(t *testing.T) {
 	evs := []Event{{Kind: "say", Text: "Hello"}, {Kind: "user", Text: "Is the oven on?"}, {Kind: "run", Text: "oven --status"}}
@@ -249,7 +326,7 @@ func TestHeldTextIsKept(t *testing.T) {
 	st, n := onStage(t), 0
 	hold := func(tool string, in cxObject) string {
 		n++
-		st.reply.Store(strings.Replace(moveBrief, "new building", fmt.Sprintf("building %d", n), 1))
+		st.reply.Store(strings.Replace(moveBrief, `"must":"Open by March"`, fmt.Sprintf(`"must":"Open by March, take %d"`, n), 1))
 		st.call("news", Call{User: true, Text: "We have to open by March."})
 		a := st.call("before", Call{Tool: tool, Input: in})
 		if a.Deny == "" {
@@ -563,7 +640,7 @@ func TestFirstChangeElsewhere(t *testing.T) {
 	}
 	edit(t, shed, "claude/11111111", Op{Do: "add", Name: "The ladder", State: "broken", Now: "a rung is missing"})
 	change("claude", "s1", func(s *State) { s.Maps = s.Maps[:1] })
-	st.reply.Store(strings.Replace(moveBrief, "in the new building", "in the shed", 1))
+	st.reply.Store(strings.Replace(moveBrief, `"must":"Open by March"`, `"must":"A sign for the shed"`, 1))
 	st.call("news", Call{User: true, Text: "And one for the shed."})
 	if d := file(shed); !strings.Contains(d, "What they want") || !strings.Contains(d, "a rung is missing") {
 		t.Error("held back twice in a row, once for each thing it has to know:", d)

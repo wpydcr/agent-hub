@@ -1,13 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,12 +16,13 @@ import (
 
 // Codex's side of the hooks.
 var codex = host{
-	name: "codex", call: codexCall, answer: codexAnswer, read: readCodex, origin: originCodex, ask: askCodex, kind: codexKind,
+	name: "codex", call: codexCall, answer: codexAnswer, read: readCodex, records: cxRecords, origin: originCodex, calls: cxInOut, ask: askCodex, kind: codexKind, opens: cxOpens,
 	exe: func() string {
 		p, _ := exec.LookPath("codex")
 		return firstOf(ancestor("codex"), p)
 	},
-	silent: true, wait: "wait_agent", delivered: cxDelivered, self: func() string { exe, _ := os.Executable(); return cxRun(exe) }, shows: "news before stop",
+	mute:   true, // the model has begun to answer otherwise. To the same questions, word for word, it called sessions off work that was theirs to do in 14 looks of 16, before that in 5 of 40. Take this out when that is over.
+	silent: true, wait: "wait_agent", reports: "send_message_to_thread", alarm: cxAlarm, delivered: cxDelivered, self: func() string { exe, _ := os.Executable(); return cxRun(exe) }, shows: "news before stop",
 	room: 4500,             // arbitrary: it puts what is longer than about 2,500 tokens into a file and shows the ends
 	hold: 25 * time.Second, // in code mode the model takes control back after about 30
 	stop: 45 * time.Second, // the outsider needs 10 to 40; what the user types meanwhile has to queue
@@ -42,11 +43,14 @@ func codexCall(raw []byte) (Call, error) {
 		Input   json.RawMessage `json:"tool_input"`
 		Last    string          `json:"last_assistant_message"`
 	}
-	if err := json.Unmarshal(raw, &in); err != nil {
+	if err := readCall(raw, &in); err != nil {
 		return Call{}, err
 	}
 	c := Call{Session: in.Session, Agent: in.Agent, Dir: in.Dir, Record: in.Record, Model: in.Model, Tool: in.Tool}
 	json.Unmarshal(in.Input, &c.Input)
+	if in.Record == "" { // a thread that is not kept: the app opens one to suggest what they may type next. Nobody works in it
+		c.Session = ""
+	}
 	switch in.Event {
 	case "SessionStart":
 		c.Event = "start"
@@ -118,6 +122,37 @@ var (
 	cxAsks  = regexp.MustCompile(`request_user_input(_async)?$`) // the app has the second
 )
 
+// cxOpens: only the desktop app can open a thread. The first row says what has opened this one.
+func cxOpens(record string) string {
+	f, err := os.Open(record)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var row struct{ Payload struct{ Originator string } }
+	if json.NewDecoder(f).Decode(&row) != nil || row.Payload.Originator != "Codex Desktop" {
+		return ""
+	}
+	return "create_thread"
+}
+
+// cxAlarm: only a timer of the app gets a thread going again. An hour, because those it launched report by themselves and this is for one
+// that cannot: of 479 rings of a timer of 15 minutes that an older version asked for, 15 led to a word to one of them. The app keeps each
+// timer in a file of its own.
+func cxAlarm(s State) string {
+	if cxOpens(s.Record) == "" {
+		return ""
+	}
+	files, _ := filepath.Glob(filepath.Join(codexHome(), "automations", "*", "automation.toml"))
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		if t := string(b); strings.Contains(t, s.ID) && strings.Contains(t, `status = "ACTIVE"`) && strings.Contains(t, forThem) {
+			return ""
+		}
+	}
+	return "Set a timer with `automation_update`: a heartbeat on this thread, every 60 minutes, with this prompt, word for word and nothing else: " + forThem + "\nThey report to you themselves, so do not look in on them. Then stop. There is nothing to tell the user about this."
+}
+
 // The host's own tools that only look, as a hook is told of them: the name space and the name, with nothing in between. Read off the
 // hooks of 0.167, 0.172, 0.179 and 0.180, but webrun, which needs a login, in the source. No hook runs for write_stdin or wait.
 // Nobody has seen wait_agent and list_agents without a name space; older versions may have them so.
@@ -129,6 +164,8 @@ func codexKind(c Call) (what, target string) {
 	b, _ := json.Marshal(c.Input)
 	var arg cxArgs
 	json.Unmarshal(b, &arg)
+	server, added := strings.CutPrefix(c.Tool, "mcp__") // one that the user has added may call its tools anything; codex_app is the app itself
+	added = added && !strings.HasPrefix(server, "codex_app__")
 	switch {
 	case c.Tool == "Bash":
 		return "run", arg.Command
@@ -140,9 +177,9 @@ func codexKind(c Call) (what, target string) {
 			}
 		}
 		return "change", strings.Join(files, "\n")
-	case cxSends.MatchString(c.Tool):
+	case !added && cxSends.MatchString(c.Tool):
 		return "send", arg.said()
-	case cxAsks.MatchString(c.Tool), cxGoal.MatchString(c.Tool) && c.Input["status"] == "blocked":
+	case !added && cxAsks.MatchString(c.Tool), !added && cxGoal.MatchString(c.Tool) && c.Input["status"] == "blocked":
 		return "question", firstOf(inquiry(c.Input), string(b)) // reporting a goal as blocked hands the work back to the user, like a question
 	case strings.HasPrefix(c.Tool, "mcp__"), listTool.MatchString(c.Tool):
 		return "run", c.Tool
@@ -153,9 +190,10 @@ func codexKind(c Call) (what, target string) {
 }
 
 // Keep the user's own provider: on an error the material is not sent anywhere else. The prompt goes
-// through stdin only. Run outside the project so its rules, old sessions and our own hooks stay out.
-func askCodex(ctx context.Context, exe, model, effort, prompt string) (string, error) {
-	args := []string{"exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--disable", "hooks", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "apps", "--disable", "goals", "--disable", "shell_tool", "-c", "web_search=\"disabled\"", "-c", "mcp_servers={}", "-c", "approval_policy=\"never\"", "-c", "model_reasoning_effort=\"" + effort + "\""}
+// through stdin only. Run outside the project so its rules, old sessions and our own hooks stay out, and so do the rules the user
+// has for all sessions: those are for whoever does the work.
+func askCodex(ctx context.Context, s State, model, effort, prompt string) (string, error) {
+	args := []string{"exec", "--json", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--disable", "hooks", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "apps", "--disable", "goals", "--disable", "shell_tool", "-c", "project_doc_max_bytes=0", "-c", "web_search=\"disabled\"", "-c", "mcp_servers={}", "-c", "approval_policy=\"never\"", "-c", "model_reasoning_effort=\"" + effort + "\""}
 	if model != "" {
 		if strings.ContainsAny(model, " \r\n\t\"'&|<>^%!") || strings.HasPrefix(model, "-") {
 			return "", errors.New("invalid model name")
@@ -164,8 +202,25 @@ func askCodex(ctx context.Context, exe, model, effort, prompt string) (string, e
 	}
 	os.MkdirAll(liveDir(), 0o755)
 	// Not in a folder made for the call: Windows deletes none that a program still runs in.
-	b, _, err := putTo(ctx, "Work only from the text below. Do not use tools, contact anyone or delegate. Reply with the final answer only.\n\n"+prompt,
-		liveDir(), nil, firstOf(exe, "codex"), append(args, "-")...)
+	said, why, over := "", "", false
+	last := func(line []byte) bool {
+		var row struct {
+			Type  string
+			Item  struct{ Type, Text string }
+			Error struct{ Message string }
+		}
+		json.Unmarshal(line, &row)
+		if row.Item.Type == "agent_message" {
+			said = row.Item.Text
+		}
+		if row.Type == "turn.failed" {
+			said, why = "", head(oneLine(row.Error.Message), 200)
+		}
+		over = over || row.Type == "turn.completed" || row.Type == "turn.failed"
+		return over
+	}
+	_, _, err := putTo(ctx, "Work only from the text below. Do not use tools, contact anyone or delegate. Reply with the final answer only.\n\n"+prompt,
+		liveDir(), nil, last, firstOf(s.Exe, "codex"), append(args, "-")...)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -176,8 +231,8 @@ func askCodex(ctx context.Context, exe, model, effort, prompt string) (string, e
 		}
 		return "", err
 	}
-	if len(bytes.TrimSpace(b)) == 0 {
-		return "", errors.New("codex exec returned nothing")
+	if said = strings.TrimSpace(said); said == "" || !over {
+		return "", errors.New("codex exec returned nothing " + why)
 	}
-	return strings.TrimSpace(string(b)), nil
+	return said, nil
 }

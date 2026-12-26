@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,7 +18,7 @@ import (
 
 // Claude Code's side of the hooks.
 var claude = host{
-	name: "claude", call: claudeCall, answer: claudeAnswer, read: readClaude, origin: originClaude, ask: askClaude, kind: claudeKind,
+	name: "claude", call: claudeCall, answer: claudeAnswer, read: readClaude, records: ccRecords, origin: originClaude, calls: ccInOut, ask: askClaude, draw: drawClaude, kind: claudeKind, opens: ccOpens,
 	exe: func() string {
 		p, _ := exec.LookPath("claude")
 		return firstOf(ancestor("claude"), os.Getenv("CLAUDE_CODE_EXECPATH"), p)
@@ -47,7 +49,7 @@ func claudeCall(raw []byte) (Call, error) {
 		Last       string                                                    `json:"last_assistant_message"`
 		Background []struct{ ID, Type, Status, Description, Command string } `json:"background_tasks"`
 	}
-	if err := json.Unmarshal(raw, &in); err != nil {
+	if err := readCall(raw, &in); err != nil {
 		return Call{}, err
 	}
 	c := Call{Session: in.Session, Agent: in.Agent, Dir: in.Dir, Record: in.Record, Model: strings.TrimSuffix(in.Model, "[1m]"), Tool: in.Tool, Input: in.Input}
@@ -112,6 +114,16 @@ func claudeAnswer(c Call, a Answer) (stdout []byte, stderr string, exit int) {
 // mcp__<its name>__<the tool>.
 var ccSends = []string{"Agent", "Task", "mcp__ccd_session__start_session", "mcp__ccd_session__hand_off_to_session"}
 
+// ccOpens: the desktop app has that tool, a session in a terminal has not. Each row says where the session runs.
+func ccOpens(record string) (tool string) {
+	eachLine(record, max(0, nearEnd(record)-1), func(b []byte) {
+		if bytes.Contains(b, []byte(`"entrypoint":"claude-desktop"`)) {
+			tool = "start_session"
+		}
+	})
+	return tool
+}
+
 // Those that only look. Whoever loads a skill has begun to work, and whoever stops a helper has changed something.
 var ccReads = []string{"Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch", "ToolSearch", "ListAgents", "TaskList", "TaskGet", "TaskOutput", "ReadNotifications", "SearchPlugins", "SearchSkills"}
 
@@ -134,9 +146,25 @@ func claudeKind(c Call) (what, target string) {
 	return "change", firstOf(str("file_path"), str("notebook_path"), c.Tool)
 }
 
-// askClaude calls the outsider with the user's own login. No tools, no plugins, no settings, nothing
-// kept: it sees the material and nothing else. Prompts are never the same twice, so caching only costs.
-func askClaude(ctx context.Context, exe, model, effort, input string) (string, error) {
+// askClaude has the session itself ask. Where nothing in it does that, the command line has to, and that needs a login of its own.
+// No tools, no plugins, no settings, nothing kept: it sees the material and nothing else. Prompts are never the same twice, so
+// caching only costs.
+func askClaude(ctx context.Context, s State, model, effort, input string) (string, error) {
+	text, there, err := askSession(ctx, s.ID, model, effort, input)
+	if there {
+		return text, err
+	}
+	text, other := askProgram(ctx, s.Exe, model, effort, input)
+	if other == nil {
+		return text, nil
+	}
+	if note("claude -p: " + other.Error()); s.Exe != "" && !strings.Contains(other.Error(), "/login") {
+		return "", other
+	}
+	return "", err // they read this, and signing in a second time is not what is wanted of them
+}
+
+func askProgram(ctx context.Context, exe, model, effort, input string) (string, error) {
 	if exe == "" {
 		return "", errors.New("the claude program was not found")
 	}
@@ -145,7 +173,7 @@ func askClaude(ctx context.Context, exe, model, effort, input string) (string, e
 	if model != "" { // the first message can come before the host has told us; the account's own default will do
 		args = append(args, "--model", model)
 	}
-	b, errs, err := putTo(ctx, input, os.TempDir(), []string{"DISABLE_PROMPT_CACHING=1", "CLAUDECODE="}, exe, args...)
+	b, errs, err := putTo(ctx, input, os.TempDir(), []string{"DISABLE_PROMPT_CACHING=1", "CLAUDECODE="}, nil, exe, args...)
 	var out struct {
 		Result  string
 		IsError bool    `json:"is_error"`
@@ -159,4 +187,88 @@ func askClaude(ctx context.Context, exe, model, effort, input string) (string, e
 	}
 	note(fmt.Sprintf("claude -p %s %s: %s, $%.3f, %d tokens written", model, effort, span(time.Since(began)), out.Cost, out.Usage.Out))
 	return out.Result, nil
+}
+
+// A session answers questions itself: hooks/ask.js runs inside Claude Code and looks into this folder once a second. Both sides
+// know the session by its id, so neither has to be told anything by the other. "<id>-here" says that somebody looks.
+func asksDir() string { return filepath.Join(filepath.Dir(liveDir()), "asks") }
+
+// drawClaude leaves a line for the user there as well: the desktop app folds up what a hook shows, and hooks/ask.js can write it where it
+// is seen. Where nobody looks nothing is left behind, and all of them go with the old questions.
+func drawClaude(session, line string) {
+	name := filepath.Join(asksDir(), fmt.Sprintf("%s-%d-%d", session, time.Now().UnixNano(), os.Getpid()))
+	if exists(filepath.Join(asksDir(), session+"-here")) && os.WriteFile(name+".new", []byte(veil(line)), 0o600) == nil {
+		os.Rename(name+".new", name+".line")
+	}
+}
+
+const marksAge = 24 * time.Hour // arbitrary: whoever still looks puts the mark back
+
+var (
+	claimMax = 10 * time.Second // arbitrary: whoever looks once a second has seen it by then, also on a slow computer
+	markWait = 2 * time.Second  // arbitrary: a session that has just begun, or was cleared, puts its mark there within a second
+)
+
+// askSession lets the session put the question to the model, with its own sign-in. there is false when nobody in it takes the
+// question, and err says why.
+func askSession(ctx context.Context, session, model, effort, input string) (text string, there bool, err error) {
+	calls.Add(1)
+	defer calls.Done()
+	dir := asksDir()
+	os.MkdirAll(dir, 0o700)
+	os.Chmod(dir, 0o700) // the session may have made it, for everybody to read
+	old, _ := filepath.Glob(filepath.Join(dir, "*"))
+	for _, f := range old { // whoever asked was killed
+		age := growMax
+		if strings.HasSuffix(f, "-here") {
+			age = marksAge
+		}
+		if st, err := os.Stat(f); err == nil && time.Since(st.ModTime()) > age {
+			os.Remove(f)
+		}
+	}
+	began := time.Now()
+	mark := filepath.Join(dir, session+"-here")
+	name := filepath.Join(dir, fmt.Sprintf("%s-%d-%d", session, os.Getpid(), began.UnixNano()))
+	b, _ := json.Marshal(map[string]string{"model": model, "effort": effort, "prompt": input})
+	defer patient(time.Second, func() error { return os.Remove(name + ".said") }) // arbitrary: whoever wrote it may still have it open
+	defer os.Remove(name + ".ask")                                                // when this is gone, the session stops what it has begun
+	if err := os.WriteFile(name+".new", b, 0o600); err != nil {
+		return "", false, err
+	}
+	if err := os.Rename(name+".new", name+".ask"); err != nil {
+		os.Remove(name + ".new")
+		return "", false, err
+	}
+	var out struct {
+		Text, Reason, Error, Model string
+		Usage                      struct {
+			Out int `json:"output_tokens"`
+		}
+	}
+	for {
+		b, err := os.ReadFile(name + ".said")
+		there = there || err == nil
+		if json.Unmarshal(b, &out) == nil {
+			break // before that it is empty, or half written
+		}
+		switch waited := time.Since(began); {
+		case there:
+		case waited > claimMax:
+			os.Remove(mark) // it may be from before: the session goes on in an older version
+			return "", false, fmt.Errorf("the session did not get to asking Claude within %s, as can happen when the computer is short of memory. The next check tries again. Updating or signing in would not help", span(claimMax))
+		case waited > markWait && !exists(mark):
+			return "", false, errors.New("nothing in this session asks Claude for it. That takes Claude Code 2.1.286 or later, so an older one has to be updated. In a newer one either your organization has switched it off, or the plugin was not loaded in full, and a new session puts that right. Signing in once more is not needed")
+		}
+		select {
+		case <-ctx.Done():
+			return "", true, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	if strings.TrimSpace(out.Text) == "" {
+		return "", true, errors.New(strings.TrimSpace(fmt.Sprintf("the session asked and got no answer: %s %s", cmp.Or(out.Reason, "it was empty"), out.Error)))
+	}
+	note(fmt.Sprintf("the session asked %s %s: %s, %d tokens written", firstOf(out.Model, model), effort, span(time.Since(began)), out.Usage.Out))
+	return out.Text, true, nil
 }
