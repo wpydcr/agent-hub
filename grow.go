@@ -165,7 +165,7 @@ func growNow(h host, id string) {
 // workedOn is the project most of the edited files belong to since the user last spoke. A session may be
 // opened in one place and work in another.
 func workedOn(evs []Event, root string) string {
-	count, best := map[string]int{}, root
+	count, best := map[string]int{}, firstOf(projectRoot(root), root) // another clone may have got a tree since
 	for _, e := range evs {
 		if e.human() {
 			clear(count)

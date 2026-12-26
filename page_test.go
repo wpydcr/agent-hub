@@ -437,6 +437,58 @@ func TestStuckSession(t *testing.T) {
 	}
 }
 
+// They type into a session that fails at every turn. Nobody tells them there that it will hardly get over it: they are shown
+// one line. The session gets nothing to read of it, and it costs no question.
+func TestTheyTypeIntoAStuckSession(t *testing.T) {
+	const no, late = "Audio input is not supported", "Overloaded, try again later"
+	they := func(text string) any {
+		return cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": text}}
+	}
+	it := func(text string, failed bool) any {
+		return cxObject{"type": "assistant", "timestamp": now(), "isApiErrorMessage": failed, "message": cxObject{"content": []any{cxObject{"type": "text", "text": text}}}}
+	}
+	for what, c := range map[string]struct {
+		rows  []any
+		by    bool // the user typed what has arrived now
+		stuck string
+	}{
+		"twice the same":     {[]any{they("Write down the speeches"), it(no, true), they("Go on"), it(no, true)}, true, no},
+		"any other error":    {[]any{they("Write down the speeches"), it(late, true), they("Go on"), it(late, true)}, true, late},
+		"a guest has mailed": {[]any{they("Write down the speeches"), it(no, true), they("Go on"), it(no, true)}, false, ""},
+		"once":               {[]any{they("Write down the speeches"), it("Here is the first one.", false), they("Go on"), it(no, true)}, true, ""},
+		"two different ones": {[]any{they("Write down the speeches"), it(no, true), they("Go on"), it(late, true)}, true, ""},
+		"it only says so":    {[]any{they("What does it say?"), it(no, false), they("Once more"), it(no, false)}, true, ""},
+		"it got over it":     {[]any{they("Write down the speeches"), it(no, true), they("Go on"), it(no, true), they("Without the sound"), it("Here they are.", false)}, true, ""},
+	} {
+		st := onStage(t)
+		st.h.settle = func() string { return "Compacting is set up." }
+		for _, r := range c.rows {
+			st.line(r)
+		}
+		a := st.call("news", Call{User: c.by, Text: "Are you still there?"})
+		st.busy.Wait()
+		if shown := strings.Contains(a.Show, "“"+c.stuck+"”"); shown != (c.stuck != "") || !strings.HasPrefix(a.Show, "Compacting is set up.") || strings.Count(a.Show, "\n") != map[bool]int{true: 1}[shown] {
+			t.Errorf("%s: they see %q", what, a.Show)
+		}
+		if out, _, _ := claudeAnswer(Call{Event: "news"}, a); a.Tell+a.Deny+a.Wake != "" || c.stuck != "" && strings.Count(string(out), c.stuck) != 1 {
+			t.Errorf("%s: the session reads it: %+v %s", what, a, out)
+		}
+		if n := st.calls.Load(); n != 1 {
+			t.Errorf("%s: %d questions for one message", what, n)
+		}
+	}
+
+	st := onCodex(t)
+	st.h.name = "codex"
+	fail := cxObject{"type": "event_msg", "payload": cxObject{"type": "task_complete", "turn_id": "x", "error": cxObject{"message": late}}}
+	for _, r := range []any{cxSaid(time.Now(), "Seat the guests"), fail, cxSaid(time.Now(), "Go on"), fail} {
+		st.line(r)
+	}
+	if a := st.call("news", Call{User: true, Text: "Hello?"}); !strings.Contains(a.Show, "“"+late+"”") {
+		t.Errorf("on Codex nobody tells them: %+v", a)
+	}
+}
+
 // No hook runs in one session, and another one on this computer is heard.
 func TestDeafBesideOthers(t *testing.T) {
 	root, cc := project(t), t.TempDir()

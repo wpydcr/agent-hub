@@ -227,12 +227,23 @@ func (s *State) turnsTo(root string) string {
 		return ""
 	}
 	s.Maps = append(s.Maps, root)
-	t := readTree(root)
+	t, rules := readTree(root), s.rules(root)
 	if len(t) == 0 {
-		return ""
+		return rules
 	}
 	s.Root = root
-	return "\n# The project you are at work on\n" + t.overview(append(others(*s), *s), 3000) // arbitrary
+	title := firstOf(rules, "\n# The project\n")
+	return title + t.overview(append(others(*s), *s), 3000-len([]rune(title))) // arbitrary
+}
+
+// rules is the title over a project that has rules of its own, for a session that was opened somewhere else: no host has read
+// them out to it.
+func (s State) rules(root string) string {
+	own := slices.DeleteFunc([]string{"AGENTS.md", "CLAUDE.md"}, func(f string) bool { return !exists(filepath.Join(root, f)) })
+	if len(own) == 0 || samePath(firstOf(projectRoot(s.Dir), s.Dir), root) {
+		return ""
+	}
+	return "\n# " + root + ": read its " + strings.Join(own, " and ") + " first\n"
 }
 
 // recall adds what they had said before anybody listened: the program may have come in when the work was half done.
@@ -655,8 +666,10 @@ func samePath(a, b string) bool { return strings.EqualFold(filepath.Clean(a), fi
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // projectRoot is the nearest folder upwards that has .agent-hub, otherwise the root of the git repository.
-// A linked git worktree counts as the main one, so that every copy shares one tree. The search ends at
-// the home folder: the .agent-hub in there is the program's own.
+// Every copy of a repository shares one tree: a linked git worktree counts as the main one, and a clone that has no tree goes
+// by that of another clone. The search ends at the home folder: the .agent-hub in there is the program's own.
+// ponytail: that tree goes when its folder is deleted. Two clones that each have a tree keep them apart, nobody merges them;
+// once one of the two .agent-hub folders is put away, both go by the other.
 func projectRoot(dir string) string {
 	repo := ""
 	for d := filepath.Clean(dir); canHost(d); d = filepath.Dir(d) {
@@ -675,7 +688,40 @@ func projectRoot(dir string) string {
 			return d
 		}
 	}
+	if from := remote(repo); repo != "" && from != "" {
+		for _, r := range projects() {
+			in := []string{r}
+			if !exists(filepath.Join(r, ".git")) { // the other clone lies in there, beside other things
+				in, _ = filepath.Glob(filepath.Join(r, "*"))
+			}
+			if slices.ContainsFunc(in, func(d string) bool { return strings.EqualFold(remote(d), from) }) {
+				return r
+			}
+		}
+	}
 	return repo
+}
+
+// An address is written https://host/path, ssh://host/path or host:path. Who asks, the port and .git at the end do not make
+// it another place.
+var (
+	origin  = regexp.MustCompile(`(?m)^\[remote "origin"\][^\[]*?^\s*url\s*=\s*"?([^"\r\n]+)`)
+	address = regexp.MustCompile(`^(?:[^/:]+://(?:[^/]*@)?([^/:]+)(?::\d+)?|(?:[^/:]*@)?([^/:]{2,}):)/*(.+?)(?:\.git)?/*$`)
+)
+
+// remote is where the repository in a folder was cloned from, in one spelling. A password can stand in there: this is for
+// comparing, and nobody writes it down.
+func remote(repo string) string {
+	b, _ := os.ReadFile(filepath.Join(repo, ".git", "config"))
+	m := origin.FindStringSubmatch(string(b))
+	if m == nil {
+		return ""
+	}
+	at := strings.ReplaceAll(strings.TrimSpace(m[1]), `\\`, "/") // git doubles a backslash
+	if !address.MatchString(at) && !filepath.IsAbs(at) {
+		return "" // ../book.git is another one for every folder
+	}
+	return address.ReplaceAllString(at, "$1$2/$3")
 }
 
 // canHost says whether a tree may be created here on its own. Home, desktop, downloads and temp are

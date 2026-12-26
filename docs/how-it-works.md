@@ -36,6 +36,7 @@ What a session refuses for reasons of safety, or because a permission was denied
 | The session wants to ask you something | The outsider sees the question first. What can be settled without you goes back to the session, and you get a line with the question. After five of them in a row the next one goes through. |
 | The session stops | Claude Code: you have the answer at once, the check runs behind it and wakes the session if something is missing. Codex: the turn stays open for up to 45 seconds. Each new reply is looked at. When the session has done nothing since it was sent back, and nothing new has reached it, it stays stopped and you get one line about what is missing. After five times in a row it stays stopped as well, until you, a timer or the session that launched it gives it something to do. A server or command still running in the background does not put the check off; the outsider is told about it. When you only asked something and it ran nothing to answer, nobody has to look, unless work from before is still owed to you. |
 | You press stop | It stays stopped. |
+| You type into a session whose last two turns ended with the same error | You are shown that error, and that a new session may get past it. The session gets nothing to read of it. |
 
 Between two looks no single action is judged: a broken limit can go unnoticed for ten minutes. What cannot be taken back, such as sending or paying, is for the host's own permission check; agent-hub does not guard it.
 
@@ -48,6 +49,10 @@ After a session has stopped, and once an hour while it goes on, the outsider bri
 The outsider names the parts that the work at hand is about. What is known about them, what was tried and what somebody left there, reaches the session together with what you want, before it acts. The helpers it starts get it too.
 
 Notes hang on the parts, and everybody sees new ones in the overview for three days. When a session leaves one, it reaches the sessions at work on that part like any other message: the outsider weighs it first. When you write something there, a note or a change, it counts as said by you.
+
+All copies of a repository share one tree: its worktrees, and clones with the same `origin`, however the address is written. The tree lies in the copy that had one first, and is gone when you delete that folder. Clones that each have a tree of their own keep them apart, until you put one of the two `.agent-hub` folders away. An empty `.agent-hub` folder keeps a clone apart, too.
+
+A session that was opened somewhere else gets the overview before its first change in a project, and is told to read the `AGENTS.md` and `CLAUDE.md` there: the host does not read them out to it.
 
 ## Your words outlast a project
 

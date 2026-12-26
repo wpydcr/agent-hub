@@ -298,6 +298,67 @@ func TestWorksElsewhere(t *testing.T) {
 	}
 }
 
+// The exhibition has rules of its own, and so has the shed, of which there is no map yet. A host reads them out to a session
+// that is opened there and to no other. This one is told where they are before its first change there, not a second time, again
+// when its memory was cut down, and so are its helpers. It has not got more to read for that.
+func TestRulesElsewhere(t *testing.T) {
+	st := onStage(t)
+	st.reply.Store(moveBrief)
+	hall, shed, yard := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, d := range []string{hall, shed, yard} {
+		os.MkdirAll(filepath.Join(d, ".git"), 0o755)
+	}
+	for _, f := range []string{filepath.Join(st.root, "AGENTS.md"), filepath.Join(hall, "AGENTS.md"), filepath.Join(hall, "CLAUDE.md"), filepath.Join(shed, "CLAUDE.md")} {
+		os.WriteFile(f, []byte("All signs are matt."), 0o644)
+	}
+	edit(t, st.root, "claude/11111111", Op{Do: "add", Name: "The tools"})
+	edit(t, hall, "claude/11111111", Op{Do: "add", Name: "The signs in the hall", State: "doing"})
+	file := func(dir string) string {
+		defer st.call("batch", Call{})
+		return st.call("before", Call{Tool: "Write", Input: cxObject{"file_path": filepath.Join(dir, "sign.md")}}).Deny
+	}
+	if s := st.call("start", Call{}).Tell; !strings.Contains(s, "# The project\n") || strings.Contains(s, ".md first") {
+		t.Error("the host has read out the rules of the place it was opened in:", s)
+	}
+	st.call("news", Call{User: true, Text: "Print the signs."})
+	home, there, inHall := file(st.root), shed+": read its CLAUDE.md first\n", hall+": read its AGENTS.md and CLAUDE.md first\n"
+	if !strings.Contains(home, "What they want") || strings.Contains(home, ".md first") {
+		t.Error("the same at its first change:", home)
+	}
+	if d := file(shed); !strings.Contains(d, "# "+there) {
+		t.Error("nobody tells it that the shed has rules:", d)
+	}
+	if d := file(shed) + file(yard) + file(st.root); d != "" {
+		t.Error("told twice, or held back where there is nothing to be told:", d)
+	}
+	if d := file(hall); !strings.Contains(d, "# "+inHall+"A The signs in the hall [doing]") {
+		t.Error("the map of the hall, and not a word about its rules:", d)
+	}
+	if d := file(hall); d != "" {
+		t.Error("told twice:", d)
+	}
+	edit(t, yard, "claude/11111111", Op{Do: "add", Name: "The gate"})
+	if s := (&State{Dir: st.root}).turnsTo(yard); s != "\n# The project\nA The gate\n" {
+		t.Errorf("the yard has no rules: %q", s)
+	}
+	if s := st.call("start", Call{}).Tell; !strings.Contains(s, "# "+inHall+"A The signs in the hall [doing]") {
+		t.Error("its memory was cut down, and the rules went with it:", s)
+	}
+	if s := st.call("helper", Call{Agent: "a1"}).Tell; !strings.Contains(s, strings.TrimSpace(inHall)) || !strings.Contains(s, "The signs in the hall [doing]") {
+		t.Error("its helper works there too:", s)
+	}
+
+	var signs []Op
+	for i := range 300 {
+		signs = append(signs, Op{Do: "add", In: "A", Name: fmt.Sprint("The sign over door ", i)})
+	}
+	edit(t, hall, "claude/11111111", signs...)
+	s := State{Dir: st.root}
+	if text := s.turnsTo(hall); !strings.Contains(text, inHall) || len([]rune(text)) > 3000 {
+		t.Error("the line comes on top of the rest:", len([]rune(text)))
+	}
+}
+
 // Whether it does any good to send a session back shows in the log.
 func TestWakeLeavesATrace(t *testing.T) {
 	st := onStage(t)

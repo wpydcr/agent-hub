@@ -325,6 +325,129 @@ func TestShared(t *testing.T) {
 	}
 }
 
+// cloned makes of a folder what git makes of it when it clones a repository.
+func cloned(t *testing.T, dir, from string) string {
+	t.Helper()
+	config := "[core]\n\tbare = false\n"
+	if from != "" {
+		config += "[remote \"printer\"]\n\turl = https://example.org/printer/proofs.git\n[remote \"origin\"]\n\turl = " + from +
+			"\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\tpushurl = ssh://git@example.org/printer/proofs.git\n[branch \"main\"]\n\tremote = origin\n"
+	}
+	os.MkdirAll(filepath.Join(dir, ".git"), 0o755)
+	if err := os.WriteFile(filepath.Join(dir, ".git", "config"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// Two people write one cookbook, each in a clone of their own. However the address is written, it is one book with one map.
+// What was cloned from somewhere else is another book, and so is what was cloned from nowhere.
+func TestClones(t *testing.T) {
+	book, shelf := "https://example.org/lena/cookbook.git", filepath.Join(t.TempDir(), "C# and more", "cookbook.git")
+	for _, c := range []struct {
+		ours, theirs string
+		same         bool
+	}{
+		{book, "https://example.org/lena/cookbook", true},
+		{book, "https://tom@example.org/lena/cookbook/", true},
+		{book, "https://tom:4pies@home^2@example.org:8443/lena/cookbook.git", true},
+		{book, "git@example.org:lena/cookbook.git", true},
+		{book, "example.org:/lena/cookbook", true},
+		{"git@example.org:lena/cookbook.git", "ssh://git@Example.org:2222/Lena/Cookbook.git", true},
+		{`"` + strings.ReplaceAll(shelf, `\`, `\\`) + `"`, `"` + filepath.ToSlash(shelf) + `"`, true}, // git doubles a backslash
+		{book, "https://example.org/tom/cookbook.git", false},                                         // a fork
+		{book, "https://example.net/lena/cookbook.git", false},
+		{book, "https://example.org/lena/cookbook-for-two.git", false},
+		{"git@example.org:2031/cookbook.git", "git@example.org:2032/cookbook.git", false}, // two years, no ports
+		{"D:/books/cookbook.git", "E:/books/cookbook.git", false},
+		{"../cookbook.git", "../cookbook.git", false}, // what lies beside the one does not lie beside the other
+		{"", "", false},
+	} {
+		ours, theirs := cloned(t, project(t), c.ours), cloned(t, t.TempDir(), c.theirs)
+		edit(t, ours, "claude/11111111", Op{Do: "add", Name: "Cookbook"})
+		want := map[bool]string{true: ours, false: theirs}[c.same]
+		if got := projectRoot(filepath.Join(theirs, "soups")); got != want {
+			t.Errorf("%s and %s: got %s, want %s", c.ours, c.theirs, got, want)
+		}
+	}
+}
+
+// The clone can lie inside the project, beside the photographs. And where each clone has a map, none is lost.
+func TestWhichCloneHasTheMap(t *testing.T) {
+	const book, knives = "git@example.org:lena/cookbook.git", "https://example.org/tom/knives.git"
+	add := func(root, name string) { edit(t, root, "claude/11111111", Op{Do: "add", Name: name}) }
+	is := func(what, dir, want string) {
+		t.Helper()
+		if got := projectRoot(dir); got != want {
+			t.Errorf("%s: got %s, want %s", what, got, want)
+		}
+	}
+	around := project(t)
+	text := cloned(t, filepath.Join(around, "text"), book)
+	add(around, "Cookbook with photographs")
+	kitchen := cloned(t, t.TempDir(), "https://example.org/tom/kitchen.git")
+	cloned(t, filepath.Join(kitchen, "knives"), knives)
+	add(kitchen, "Kitchen")
+
+	is("the map lies around the other clone", cloned(t, t.TempDir(), book), around)
+	other := cloned(t, t.TempDir(), knives)
+	is("what a repository has in it is only something it uses", other, other)
+
+	third := cloned(t, t.TempDir(), book)
+	os.Mkdir(filepath.Join(third, ".agent-hub"), 0o755) // they want this one apart
+	is("apart", third, third)
+	add(third, "Cookbook, the short one")
+	is("each keeps what it has", text, around)
+	is("each keeps what it has", third, third)
+	os.Rename(filepath.Join(third, ".agent-hub"), filepath.Join(t.TempDir(), "put away"))
+	is("one was put away", third, around)
+}
+
+// A session in each of two clones, while the clinic moves. What was settled in the one, and who is at it, is there for the other,
+// also when it began before there was a map. The password in its address stays where it is.
+func TestSessionsInTwoClones(t *testing.T) {
+	st := onStage(t)
+	st.reply.Store(moveBrief)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "s1")
+	t.Setenv("CODEX_THREAD_ID", "")
+	const secret, settled = "Wa1tingR00m", "the blue chairs stay"
+	ours := cloned(t, t.TempDir(), "git@example.org:clinic/move.git")
+	cloned(t, st.root, "https://lena:"+secret+"@example.org/clinic/move")
+	read := st.call("start", Call{}).Tell
+	edit(t, ours, "codex/11111111", Op{Do: "add", ID: "x", Name: "The move"}, Op{Do: "add", In: "x", Name: "The waiting room", State: "doing", Now: settled})
+	change("codex", "00000000-chairman", func(s *State) { s.Root, s.Active, s.Nodes = ours, time.Now(), []string{"A1"} })
+	st.call("news", Call{User: true, Text: "We have to open by March, lease first."})
+	first := st.write("chairs.md").Deny
+	if in := st.asked.Load().(string); !strings.Contains(in, settled) || !strings.Contains(first, settled) || !samePath(st.state().Root, ours) {
+		t.Errorf("it began before there was a map, and nobody tells it:\n%s\n%s", section(in, "map"), first)
+	}
+	st.call("batch", Call{})
+	if again := st.write("chairs.md").Deny; again != "" {
+		t.Error("its own folder counts as another project:", again)
+	}
+	next := st.call("start", Call{}).Tell
+	if !strings.Contains(next, settled+" <- codex/chairman") {
+		t.Error("what the other clone knows, and who is at it:", next)
+	}
+	if err := run(st.root, "note", []string{"A1", "the tall lady wants the green ones back"}); err != nil {
+		t.Fatal(err)
+	}
+	if s := readState(statePath("codex", "00000000-chairman")); len(s.News) != 1 || len(readTree(st.root)) > 0 {
+		t.Error("the note does not get across:", s.News, readTree(st.root))
+	}
+	for _, dir := range []string{os.Getenv("AGENT_HUB_HOME"), ours} {
+		filepath.WalkDir(dir, func(p string, _ os.DirEntry, _ error) error {
+			if b, _ := os.ReadFile(p); strings.Contains(string(b), secret) {
+				t.Error("the password is in", p)
+			}
+			return nil
+		})
+	}
+	if strings.Contains(read+first+next+st.asked.Load().(string), secret) {
+		t.Error("the password was handed on")
+	}
+}
+
 func TestIDs(t *testing.T) {
 	tr := Tree{"A": {ID: "A"}, "A1": {ID: "A1", Under: "A"}}
 	for parent, want := range map[string]string{"": "B", "A": "A2", "A1": "A1a"} {

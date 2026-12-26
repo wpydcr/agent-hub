@@ -86,6 +86,9 @@ func react(h host, c Call) (a Answer) {
 			a.Show = h.settle()
 		}
 		think(seen(h, c, func(s *State) {
+			if why := s.stuck(); c.User && why != "" { // nobody else tells them there that it will hardly get over it
+				a.Show = strings.TrimSpace(a.Show + "\nagent-hub: the last two turns here ended with the same error: “" + why + "”. A new session may get past it.")
+			}
 			s.passOn(&a)
 			s.turn(c.User || c.Order)
 			switch text := veil(c.Text); {
@@ -197,8 +200,9 @@ func begin(h host, c Call) (a Answer) {
 		a.Show = h.commands("agent-hub: an older version wrote the hooks that Codex runs. Run `agent-hub codex` in a terminal, then open a new session: this one keeps the old hooks.")
 	}
 	a.Tell = head(h.commands(text), room)
-	if room -= len([]rune(a.Tell)) + 20; len(t) > 0 && room > 200 { // less of a map says nothing
-		a.Tell += "\n\n# The project\n" + head(t.overview(append(all, s), min(6000, room)), room)
+	title := firstOf(s.rules(s.Root), "\n# The project\n")
+	if room -= len([]rune(a.Tell+title)) + 5; len(t) > 0 && room > 200 { // less of a map says nothing
+		a.Tell += "\n" + title + head(t.overview(append(all, s), min(6000, room)), room)
 	}
 	return a
 }
@@ -393,7 +397,7 @@ func (s State) forHelper(room int) string {
 		text += Brief{Want: k.Want, Bar: k.Bar, Owed: k.Owed, Holds: k.Holds}.String()
 	}
 	if t := readTree(s.Root); len(t) > 0 {
-		text += "\n# The project so far (`agent-hub tree <id>` shows a part in full)\n" + t.overview(nil, room/6)
+		text += firstOf(s.rules(s.Root), "\n# The project so far (`agent-hub tree <id>` shows a part in full)\n") + t.overview(nil, room/6)
 		for _, id := range s.Brief.Parts {
 			text += t.card(id, others(s), cardMax) + "\n"
 		}
