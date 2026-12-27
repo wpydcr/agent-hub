@@ -794,16 +794,19 @@ func (m Material) minimalText(moment string) string {
 		section("The fixed goal", m.Goal.String())
 	}
 	var userWords []string
-	for i, e := range m.Events {
-		if e.human() && strings.TrimSpace(e.Text) != "" {
-			// Keep the raw text. The record is the source of truth and later
-			// messages must not erase earlier conditions or corrections.
-			userWords = append(userWords, fmt.Sprintf("[%d] %s", i+1, e.Text))
+	for i, e := range assignments(m.Events) {
+		by := "user"
+		if e.Kind == "goal" {
+			by = "goal set by user in app"
+		} else if e.Kind == "peer" {
+			by = "assignment from launching session"
 		}
+		if m.Goal != nil && e.At.After(m.Goal.At) {
+			by += ", new"
+		}
+		userWords = append(userWords, fmt.Sprintf("[%d, %s] %s", i+1, by, e.Text))
 	}
-	if len(userWords) > 0 {
-		section("User words", strings.Join(userWords, "\n"))
-	}
+	section("User words and assignments in this session, oldest first", strings.Join(userWords, "\n"))
 	switch moment {
 	case atNews:
 		if files := handed(m.Events, m.Dir); len(files) > 0 {
@@ -815,9 +818,9 @@ func (m Material) minimalText(moment string) string {
 			}
 		}
 		if m.Goal == nil {
-			section("Now", "This is the first user request. Set the fixed goal and its delivery evidence.")
+			section("Now", "Has this session been given work?")
 		} else {
-			section("Now", "A new message or arrival needs a decision about the fixed goal.")
+			section("Now", "Check the new messages against the fixed goal.")
 		}
 	case atTimer:
 		if actions := latest(m.Events, m.Looked, 12000); len(actions) > 0 {
@@ -830,13 +833,20 @@ func (m Material) minimalText(moment string) string {
 		}
 		last := ""
 		for _, e := range m.Events {
-			if e.Kind == "say" {
+			if e.human() || e.Kind == "goal" && e.From == "user" {
+				last = ""
+			}
+			if e.Kind == "say" || m.Asks && e.Kind == "ask" {
 				last = e.Text
 			}
 		}
 		section("Last reply (complete)", firstOf(last, "(none in the record)"))
 		section("Program facts", fmt.Sprintf("write permission: %t\nOpenedBy: %s", m.Writable, firstOf(m.OpenedBy, "user")))
-		section("Now", "The session is stopped. Decide only whether the delivered result satisfies the fixed goal.")
+		if m.Asks {
+			section("Now", "The session is about to ask the user the question above.")
+		} else {
+			section("Now", "The session is stopped. Decide only whether the delivered result satisfies the fixed goal.")
+		}
 	default:
 		if actions := latest(m.Events, m.Looked, 12000); len(actions) > 0 {
 			section("Observed actions", strings.Join(actions, "\n"))

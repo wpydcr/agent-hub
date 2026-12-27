@@ -13,7 +13,7 @@ import (
 
 // version is the day of the release; a second one on the same day gets a letter behind it. Each host has a copy of its
 // own, and nothing else tells which one is at work.
-const version = "2026-12-26z5"
+const version = "2026-12-27"
 
 const usage = "agent-hub " + version + ` keeps sessions of Claude Code and Codex on what you asked for.
 
@@ -193,7 +193,7 @@ func hook(name string, at ...string) {
 	os.Exit(code)
 }
 
-// at is "stop" for the hook that the host waits for at a stop, beside the one that stays in the background.
+// Codex appends an event name to every command. Only Claude's synchronous Stop hook uses the "stop" argument.
 func called(name string, raw []byte, at ...string) (out []byte, errs string, code int) {
 	if os.Getenv("AGENT_HUB_OFF") != "" || exists(offFile()) {
 		return
@@ -211,7 +211,7 @@ func called(name string, raw []byte, at ...string) (out []byte, errs string, cod
 	switch {
 	case err != nil:
 		note(name + ": " + err.Error())
-	case known && len(at) > 0:
+	case name == "claude" && c.Event == "stop" && slices.Equal(at, []string{"stop"}):
 		return h.answer(c, Answer{Halt: halts(h, c)})
 	case known:
 		return h.answer(c, gate(h, c))

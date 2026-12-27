@@ -12,7 +12,7 @@ import (
 // has work to do goes on, however often it is sent back.
 func TestStaysStopped(t *testing.T) {
 	left := `{"leave":true,"next":"Book it","bar":[{"must":"The hall is booked","there":"no"}]}`
-	wants := `{"want":"A wedding for sixty","bar":[{"must":"The hall is booked","there":"no"}],"size":"work","tell_them":"You want a wedding for sixty."}`
+	wants := `{"leave":false,"goal":{"quote":"Plan our wedding for sixty","ends_in":"The hall is booked"},"bar":[{"must":"The hall is booked","there":"no"}],"size":"work","tell_them":"You want a wedding for sixty."}`
 	scan := []Job{{What: "copy of the photos"}}
 	for name, c := range map[string]struct {
 		says   string // the outsider, when it has stopped

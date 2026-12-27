@@ -130,10 +130,11 @@ func TestNoSecretLeaves(t *testing.T) {
 		st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": text}})
 	}
 	os.WriteFile(filepath.Join(st.root, "alarm.md"), []byte("# The alarm\npassword: basil99\nIt rings after ten seconds."), 0o600)
-	const said = "We have to open by March. The alarm's password: basil99, more in alarm.md"
+	const said = "Move the clinic. We have to open by March. The alarm's password: basil99, more in alarm.md"
 	line(said)
 	st.call("news", Call{User: true, Text: said})
 	st.write("todo.md")
+	st.busy.Wait() // Check what the asynchronous reviewer actually received.
 	st.line(cxObject{"type": "assistant", "timestamp": now(), "message": cxObject{"content": []any{cxObject{"type": "tool_use", "id": "c1", "name": "Bash", "input": cxObject{"command": "cat alarm.txt"}}}}})
 	st.line(cxObject{"type": "user", "timestamp": now(), "message": cxObject{"content": []any{cxObject{"type": "tool_result", "tool_use_id": "c1", "content": "password=basil99"}}}})
 	for _, f := range []func(){

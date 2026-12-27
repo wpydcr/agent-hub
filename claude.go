@@ -85,6 +85,8 @@ func claudeCall(raw []byte) (Call, error) {
 		}
 	case "SubagentStart":
 		c.Event = "helper"
+	case "Interrupt":
+		c.Event = "interrupt"
 	case "Stop":
 		c.Event, c.Text, c.Timer, c.Again = "stop", in.Last, len(in.Timers) > 0, in.Again
 		for _, b := range in.Background {

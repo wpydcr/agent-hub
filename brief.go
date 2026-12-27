@@ -24,24 +24,26 @@ var thinkPrompt = startPrompt
 // Brief is the small decision the outsider hands over. The goal is fixed for the
 // lifetime of a session. A new goal belongs to a new session.
 type Brief struct {
-	Leave yes          `json:"leave,omitempty"`
-	Next  string       `json:"next,omitempty"` // what the user would say now; it settles whether anything has to be said
-	Goal  *Goal        `json:"goal,omitempty"`
-	Want  string       `json:"want,omitempty"` // the job of the goal; without one, what the outsider took them to want
-	Bar   many[Demand] `json:"bar,omitempty"`
-	Owed  []Demand     `json:"owed,omitempty"` // kept by the program: what was missing in earlier briefs and still is
-	Done  nums         `json:"done_with,omitempty"`
-	Size  string       `json:"size,omitempty"` // answer small work
-	Tell  string       `json:"tell_them,omitempty"`
-	Parts many[string] `json:"parts,omitempty"` // ids on the project's map that this is about
-	Again yes          `json:"again,omitempty"` // their last message had to correct the session
-	First string       `json:"look_first,omitempty"`
-	Not   string       `json:"not_theirs,omitempty"` // passed off as their wish, and they never said it
-	Holds many[Hold]   `json:"holds,omitempty"`
-	Drop  string       `json:"drop,omitempty"`
-	Show  string       `json:"show,omitempty"`
-	Do    many[Piece]  `json:"do,omitempty"`
-	Off   *Course      `json:"off,omitempty"` // kept by the program: the session has come off what they want, and has to hear that
+	Resume yes          `json:"resume,omitempty"`
+	Switch string       `json:"switch,omitempty"` // verified new assignment, for a fresh session
+	Leave  yes          `json:"leave,omitempty"`
+	Next   string       `json:"next,omitempty"` // what the user would say now; it settles whether anything has to be said
+	Goal   *Goal        `json:"goal,omitempty"`
+	Want   string       `json:"want,omitempty"` // the job of the goal; without one, what the outsider took them to want
+	Bar    many[Demand] `json:"bar,omitempty"`
+	Owed   []Demand     `json:"owed,omitempty"` // kept by the program: what was missing in earlier briefs and still is
+	Done   nums         `json:"done_with,omitempty"`
+	Size   string       `json:"size,omitempty"` // answer small work
+	Tell   string       `json:"tell_them,omitempty"`
+	Parts  many[string] `json:"parts,omitempty"` // ids on the project's map that this is about
+	Again  yes          `json:"again,omitempty"` // their last message had to correct the session
+	First  string       `json:"look_first,omitempty"`
+	Not    string       `json:"not_theirs,omitempty"` // passed off as their wish, and they never said it
+	Holds  many[Hold]   `json:"holds,omitempty"`
+	Drop   string       `json:"drop,omitempty"`
+	Show   string       `json:"show,omitempty"`
+	Do     many[Piece]  `json:"do,omitempty"`
+	Off    *Course      `json:"off,omitempty"` // kept by the program: the session has come off what they want, and has to hear that
 }
 
 // Goal is the job they gave at the start. Later looks measure against it.
@@ -51,6 +53,7 @@ type Goal struct {
 	Ends   string       `json:"ends_in"`
 	Beside many[string] `json:"beside,omitempty"` // jobs close to it that are not part of it
 	Quote  string       `json:"quote,omitempty"`
+	By     string       `json:"by,omitempty"` // recorded source, never taken from a model
 	Tell   string       `json:"tell_them,omitempty"`
 	Over   string       `json:"tell_end,omitempty"`
 
@@ -82,36 +85,66 @@ func (g Goal) String() string {
 	return s
 }
 
-// settle keeps the goal that stands, unless words of theirs that came after it change it. They are weighed when they have spoken, and
-// not again at each look: otherwise a complaint about one piece turns into the job some time later. When they speak again, all they have
-// said since the goal was set counts, for they come back to what was missed. A letter changes nothing, also not one of the session that
-// launched this one: when that one has come off the way, this one must not follow it.
-func (b Brief) settle(last *Goal, evs []Event) Brief {
-	// A session has one target. Do not let a later complaint, example, or
-	// model-generated rewrite replace it. The first look is the only look that
-	// may create the target.
-	if last != nil {
-		b.Goal = last
-		b.Want = last.Job
-		return b
-	}
-	if b.Goal == nil && b.Want != "" {
-		b.Goal = &Goal{Job: b.Want}
-	}
-	if b.Goal != nil {
-		if b.Goal.Set.IsZero() {
-			when := time.Time{}
-			for _, e := range evs {
-				if e.human() && e.At.After(when) {
-					when = e.At
-				}
-			}
-			if when.IsZero() {
-				when = time.Now()
-			}
-			b.Goal.Set, b.Goal.At = when, when
+// A goal comes from one message in this session. For a delegated job the
+// sender's assignment has its own label and never becomes the user's words.
+func assignments(evs []Event) (out []Event) {
+	given := task(evs)
+	start := 0
+	for i, e := range slices.Backward(evs) {
+		if e.Kind == "goal" && e.From == "user" && e.Text == "" {
+			start = i + 1
+			break
 		}
-		b.Want = b.Goal.Job
+	}
+	for i, e := range evs {
+		if e.human() || i >= start && e.Kind == "goal" && e.From == "user" || given != nil && e.Kind == "peer" && given.From == e.From {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func directQuote(text, quote string) bool {
+	return strings.TrimSpace(quote) != "" && strings.Contains(text, quote)
+}
+
+func (b Brief) settle(last *Goal, evs []Event) Brief {
+	src := assignments(evs)
+	if last == nil {
+		if b.Size == "answer" {
+			return Brief{Size: "answer", Tell: b.Tell}
+		}
+		quote, ends := b.Want, ""
+		if b.Goal != nil {
+			quote, ends = b.Goal.Quote, b.Goal.Ends
+		}
+		quote = strings.TrimSpace(quote)
+		i := slices.IndexFunc(src, func(e Event) bool { return directQuote(e.Text, quote) })
+		if i < 0 {
+			b.Goal, b.Want, b.Switch = nil, "", ""
+			return b
+		}
+		e := src[i]
+		last = &Goal{Job: quote, Quote: quote, By: e.Kind, Ends: ends, At: e.At, Set: e.At}
+		if b.Switch == "" {
+			last.Tell = b.Tell
+		}
+		src = src[i+1:]
+	}
+	g := *last
+	b.Goal, b.Want = &g, g.Job
+	b.Switch = strings.TrimSpace(b.Switch)
+	found := false
+	for _, e := range src {
+		if e.At.After(last.At) {
+			found = found || directQuote(e.Text, b.Switch)
+			if e.At.After(g.At) {
+				g.At = e.At
+			}
+		}
+	}
+	if !found || b.Switch == g.Quote {
+		b.Switch = ""
 	}
 	return b
 }
@@ -251,7 +284,7 @@ func (n *nums) UnmarshalJSON(b []byte) error {
 // rests on a wrong quote goes with it. Words that are not the user's say whose they are: nothing is
 // asked or forbidden in the user's name unless they said so.
 func parseBrief(reply string, evs []Event) (b Brief, err error) {
-	if err = object(reply, &b); err != nil || b.Leave {
+	if err = object(reply, &b); err != nil {
 		return b, err
 	}
 	// The model may know the old schema, but these fields create cross-round
@@ -266,22 +299,6 @@ func parseBrief(reply string, evs []Event) (b Brief, err error) {
 		quote, ok := d.Quote, false
 		if d.Quote, d.By, ok = whose(quote, evs); !ok { // a limit needs it word for word: with one word more or less it may forbid the opposite
 			d.Quote = meant(quote, evs)
-		}
-	}
-	holds := b.Holds
-	b.Holds = nil
-	for _, h := range holds {
-		ok := false
-		if h.Quote, h.By, ok = whose(h.Quote, evs); ok && h.Rule != "" {
-			for _, e := range evs { // the last time counts
-				if h.By != "" || !e.human() {
-					continue
-				}
-				if _, to := find(e.Text, h.Quote); to > 0 {
-					h.Said = e.At
-				}
-			}
-			b.Holds = append(b.Holds, h)
 		}
 	}
 	return b, nil

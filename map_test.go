@@ -183,8 +183,9 @@ func TestPartFitsTheStart(t *testing.T) {
 				text, _ := json.Marshal(b)
 				st.reply.Store(string(text))
 				st.call("news", Call{User: true, Text: "And the till."})
-				if a := st.write("labels.svg"); !strings.Contains(a.Deny, newest) {
-					t.Errorf("%s, %d demands: it was cut off, and it counts as given: %s", name, demands, a.Deny)
+				st.busy.Wait()
+				if a := st.write("labels.svg"); a.Deny != "" || !strings.Contains(a.Tell, newest) {
+					t.Errorf("%s, %d demands: it was cut off, and it counts as given: %s", name, demands, a.Tell)
 				}
 			}
 			st.busy.Wait()

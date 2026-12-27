@@ -121,7 +121,7 @@ func (st *stage) later(d time.Duration) {
 }
 
 const (
-	moveBrief = `{"want":"The clinic open in the new building by March","bar":[{"must":"Open by March","quote":"open by March","there":"no"}],"size":"work","tell_them":"You want the clinic open by March.",
+	moveBrief = `{"leave":false,"goal":{"quote":"Move the clinic","ends_in":"Open by March"},"bar":[{"must":"Open by March","quote":"open by March","there":"no"}],"size":"work","tell_them":"You want the clinic open by March.",
 "holds":[{"rule":"No floor plan before the lease","quote":"lease first","until":"the lease is signed"}],
 "do":[{"result":"Whether the lease allows a clinic","can_start":true,"who":"you"},{"result":"The floor plan","can_start":false,"who":"you"}]}`
 )
@@ -150,7 +150,7 @@ func (st *stage) ran(cmd, out string) {
 	st.line(cxObject{"type": "response_item", "timestamp": now(), "payload": cxObject{"type": "function_call_output", "call_id": id, "output": out}})
 }
 
-const dinnerBrief = `{"want": "A dinner for the wedding that both families like", "bar": [{"must": "No nuts anywhere", "quote": "no nuts, in anything", "there": "no"}], "size": "work", "tell_them": "Dinner without nuts", "look_first": "guests.txt, which nobody has opened", "do": [{"result": "A menu without nuts", "can_start": true, "who": "you"}]}`
+const dinnerBrief = `{"leave":false,"goal":{"quote":"The dinner: no nuts, in anything","ends_in":"A menu without nuts"}, "bar": [{"must": "No nuts anywhere", "quote": "no nuts, in anything", "there": "no"}], "size": "work", "tell_them": "Dinner without nuts", "look_first": "guests.txt, which nobody has opened", "do": [{"result": "A menu without nuts", "can_start": true, "who": "you"}]}`
 
 func cxSaid(at time.Time, text string) any {
 	return cxObject{"type": "response_item", "timestamp": at.UTC().Format(time.RFC3339Nano), "payload": cxObject{"type": "message", "role": "user", "content": []any{cxObject{"type": "input_text", "text": text}}, "internal_chat_message_metadata_passthrough": cxObject{"content_item_metadata": []any{cxObject{"provenance": cxObject{"type": "user"}}}}}}

@@ -284,9 +284,10 @@ func (st *stage) ring() string {
 // timer goes.
 func TestTimerRings(t *testing.T) {
 	st := leads(t, true)
-	st.reply.Store(goalBrief("Open the bakery", "a bakery"))
+	st.reply.Store(goalBrief("Open the bakery", "Open the bakery"))
 	st.call("news", Call{User: true, Text: "Open the bakery"})
 	st.write("plan.md")
+	st.busy.Wait() // The opening look is separate from the timer.
 	setTimer(t, "s1", "ACTIVE", forThem)
 	st.child("oven", "An oven that fits", nil)
 	st.child("rent", "The lease of the shop", nil)

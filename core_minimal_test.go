@@ -108,7 +108,7 @@ func TestCoreMinimalActionAdviceAllowsAfterThought(t *testing.T) {
 		s.Brief.Tell = "The action is on the fixed goal."
 	})
 	a, ok := handOver(st.h, Call{Session: "s1", Event: "before"}, "change")
-	if !ok || !a.Allow || a.Deny != "" {
+	if !ok || a.Allow || a.Deny != "" || a.Tell != "The action is on the fixed goal." {
 		t.Fatalf("advice did not allow the action: ok=%t answer=%+v", ok, a)
 	}
 }

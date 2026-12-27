@@ -231,7 +231,7 @@ func TestLooksAreKept(t *testing.T) {
 		return texts
 	}
 	key := strings.Repeat("Ab1", 12)
-	st.call("news", Call{User: true, Text: "We have to open by March. The key is " + key})
+	st.call("news", Call{User: true, Text: "Move the clinic. We have to open by March. The key is " + key})
 	st.busy.Wait()
 	if l := kept(); len(l) != 1 || strings.Contains(l[0], key) || !strings.Contains(l[0], "We have to open by March. The key is "+leftOut) || !strings.Contains(l[0], "Whether the lease allows a clinic") {
 		t.Fatal("what it read or what it said is not there, or a key is:", l)
@@ -267,7 +267,7 @@ func TestOpening(t *testing.T) {
 	if n := len([]rune(a.Tell)); n > 9800 {
 		t.Error("the host hands on only the beginning of so much:", n)
 	}
-	if want, project := strings.Index(a.Tell, "What they want: The clinic"), strings.Index(a.Tell, "# The project\n"); want < 0 || project < want {
+	if want, project := strings.Index(a.Tell, "What they want: Move the clinic"), strings.Index(a.Tell, "# The project\n"); want < 0 || project < want {
 		t.Error("the map comes before what they want:", want, project)
 	}
 }

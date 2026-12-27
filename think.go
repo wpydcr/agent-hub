@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -100,16 +101,27 @@ func thinker(h host, id string) {
 // thinkOnce takes everything that is new at once and turns it into a brief, or into nothing to change.
 func thinkOnce(ctx context.Context, h host, s State) {
 	last, began := s.News[len(s.News)-1].N, time.Now()
-	moment := atNews
-	if !s.waiting("user", "other") {
-		switch {
-		case s.waiting("stop", "ask"):
-			moment = atStop
-		case s.Brief.Goal != nil: // without one there is nothing to measure against: it gets settled first, however late
-			moment = atTimer
-		default:
-			moment = atLate
+	evs, err := s.read(h)
+	evs = withNews(evs, s.News)
+	_, up := h.origin(s.Record, evs)
+	s.Up, s.Root = firstOf(up, s.Up), workedOn(evs, s.Root)
+
+	// Older versions accepted a goal from anywhere in the project. Only a
+	// quote from this session can survive the first look after an update.
+	if g := s.Brief.Goal; g != nil && g.By == "" && err == nil {
+		if !slices.ContainsFunc(assignments(evs), func(e Event) bool { return directQuote(e.Text, g.Quote) }) {
+			s.Brief = Brief{}
 		}
+	}
+	moment := atNews
+	switch {
+	case s.waiting("user", "other"):
+	case s.Brief.Goal == nil && !s.Brief.idles():
+		// A late first look must establish the goal before a stop can test it.
+	case s.waiting("stop", "ask"):
+		moment = atStop
+	default:
+		moment = atTimer
 	}
 	// What is thought through now would not contain their last words, or what the session has just handed over.
 	overtaken := func(news []News) bool {
@@ -117,70 +129,68 @@ func thinkOnce(ctx context.Context, h host, s State) {
 			return n.N > last && (n.Kind == "user" || (moment == atTimer || moment == atLate) && (n.Kind == "stop" || n.Kind == "ask"))
 		})
 	}
-	evs, parent, err := s.read(h) // which also settles whose the new words are
-	// Every user message is handled at the real boundary. There is no second
-	// arrival question whose only job is to decide whether to ask again.
-	evs = withNews(evs, s.News)
-	earlier, up := h.origin(s.Record, evs)
-	if s.N == 0 && s.Looked.IsZero() {
-		first, _ := change(h.name, s.ID, func(s *State) { s.inherit(earlier, up) })
-		s.Brief = first.Brief
-	}
-	s.Up, s.Root = firstOf(up, s.Up), workedOn(evs, s.Root)
-	below, _ := s.below()
-	above, _ := s.above()
-	m := Material{Events: evs, Below: below, Above: above, Parent: parent, Kept: keptWords(), Here: saidHere(s.Root), Dir: firstOf(s.Dir, s.Root), Open: s.Open, Silent: h.silent, Woken: s.Woken, Goal: s.Brief.Goal,
-		Stands: s.Brief.standing(), Past: s.Past, Near: s.around(evs), Asks: s.waiting("ask"), Looked: s.Saw}
-	if st, e := os.Stat(firstOf(s.Dir, s.Root)); e == nil {
+	m := Material{Events: evs, Dir: firstOf(s.Dir, s.Root), Goal: s.Brief.Goal, Asks: s.waiting("ask"), Looked: s.Saw,
+		OpenedBy: firstOf(s.Up, "user")}
+	if st, e := os.Stat(m.Dir); e == nil {
 		m.Writable = st.Mode().Perm()&0o200 != 0
 	}
-	m.OpenedBy = firstOf(s.Up, "user")
-	t, all := readTree(s.Root), others(s)
-	if m.Wrote = t.wrote(); len(t) > 0 {
-		m.Tree = t.overview(append(slices.Clone(all), s), overviewMax)
-		for _, id := range s.Nodes[max(0, len(s.Nodes)-3):] { // arbitrary
-			m.Tree += "\n" + t.card(id, all, cardMax)
-		}
-	}
-	root := s.Root
-	if s.N > 0 && !s.waiting("user") {
-		b := s.Brief // the rest of it stands in the list, and the goal above everything
-		b.Bar, b.Owed, b.Holds = nil, nil, nil
-		if b.Goal != nil {
-			b.Goal, b.Want = nil, ""
-		}
-		m.Brief = b.String()
-	}
-	// The same short record is used at every boundary. The timer has its own
-	// short question for drift and large work in the main session.
+	root, t := s.Root, readTree(s.Root)
 	var b Brief
-	if len(evs) == 0 && err == nil {
+	switch {
+	case err != nil:
+	case s.Brief.Switch != "" && !s.waiting("user"):
+		b = s.Brief
+	case moment != atNews && m.Goal == nil:
+		b = Brief{Leave: true, Size: "answer"}
+	case len(evs) == 0:
 		err = errors.New("there is nothing in the session's record")
-	}
-	if err == nil {
-		prompt, understand := arrivedPrompt, func(reply string, evs []Event) (Brief, error) {
-			b, err := parseBrief(reply, evs)
-			if err != nil || bool(b.Leave) {
-				return b, err
-			}
-			return b.settle(s.Brief.Goal, evs), nil
-		}
-		if moment == atNews && s.Brief.Goal == nil {
+	default:
+		prompt := arrivedPrompt
+		switch {
+		case m.Goal == nil:
 			prompt = startPrompt
-		}
-		if moment == atTimer {
-			prompt, understand = coursePrompt, s.Brief.steered
-		} else if moment == atStop {
+		case moment == atTimer:
+			prompt = coursePrompt
+		case moment == atStop:
 			prompt = stopPrompt
 		}
 		read := func(reply string) (err error) {
-			b, err = understand(reply, slices.Concat(evs, parent, m.Wrote, m.Here, asSaid(m.Kept))) // all that it was shown as their words, copied whole
-			return err
+			if moment == atTimer {
+				b, err = s.Brief.steered(reply, evs)
+				return err
+			}
+			b, err = parseBrief(reply, evs)
+			if err != nil {
+				return err
+			}
+			b.Tell = strings.TrimSpace(b.Tell)
+			if moment == atStop {
+				var result struct{ Leave *bool }
+				if json.Unmarshal([]byte(strings.TrimSpace(reply)), &result) != nil || result.Leave == nil || !*result.Leave && b.Tell == "" {
+					return errors.New("no stop verdict or missing step")
+				}
+				b.Goal, b.Want, b.Switch = m.Goal, m.Goal.Job, ""
+				return nil
+			}
+			if m.Goal == nil && bool(b.Leave) {
+				b = Brief{Size: "answer"}
+			}
+			change := strings.TrimSpace(b.Switch) != ""
+			b = b.settle(m.Goal, evs)
+			if change && (b.Switch == "" || b.Tell == "") {
+				return errors.New("no new assignment quoted from this session or no handoff")
+			}
+			if m.Goal == nil && b.Goal == nil && b.Size != "answer" {
+				return errors.New("no assignment quoted from this session")
+			}
+			if s.Brief.Switch != "" && !bool(b.Resume) && !change {
+				b = s.Brief
+			}
+			b.Leave = false
+			return nil
 		}
 		old := func() bool { return overtaken(readState(statePath(s.Host, s.ID)).News) }
-		_, err = ask(ctx, h, s, "medium", prompt, m.minimalText(moment), read, old)
-		// One outsider answer is enough. Work for other sessions is not a second
-		// target hidden inside this decision.
+		_, err = ask(ctx, h, s, "low", prompt, m.minimalText(moment), read, old)
 	}
 	if errors.Is(err, errStale) {
 		return // start over with everything
@@ -211,7 +221,20 @@ func thinkOnce(ctx context.Context, h host, s State) {
 	}
 	given := task(evs)
 	ordered := spoke || given != nil && slices.ContainsFunc(evs, func(e Event) bool { return e.Kind == "peer" && e.From == given.From && e.At.After(s.Looked) })
-	over := bool(b.Leave) && s.waiting("stop") && !s.Waits // a question that is fine to ask leaves the work where it was, and helpers may still bring something
+	over := moment == atStop && bool(b.Leave) && s.waiting("stop") && err == nil
+	// Keep a stop that follows these words until the fixed goal is known.
+	// A later user message supersedes a stop from the previous turn.
+	pending := 0
+	for _, n := range s.News {
+		if n.Kind == "user" {
+			pending = 0
+		} else if n.Kind == "stop" || n.Kind == "ask" {
+			pending = n.N
+		}
+	}
+	if moment != atNews || b.Goal == nil || b.Switch != "" || err != nil {
+		pending = 0
+	}
 	defer func() {
 		note(fmt.Sprintf("%s %s: %s after %s, %s%s", s.name(), moment, plural(len(s.News), "thing"), span(time.Since(began)), became, next))
 	}()
@@ -227,7 +250,7 @@ func thinkOnce(ctx context.Context, h host, s State) {
 			s.gaveUp(err.Error())
 			became = "failed: " + err.Error()
 		}
-		s.News = slices.DeleteFunc(s.News, func(n News) bool { return n.N <= last })
+		s.News = slices.DeleteFunc(s.News, func(n News) bool { return n.N <= last && n.N != pending })
 		if s.Looked = time.Now(); moment != atNews && err == nil {
 			s.Saw, s.Busy = s.Looked, 0
 		}
@@ -250,6 +273,9 @@ func thinkOnce(ctx context.Context, h host, s State) {
 				s.Given = s.N // word for word what it has read already
 			}
 			s.Brief, s.Done = b, false
+			if b.idles() && b.Tell == "" {
+				s.Given = s.N
+			}
 			for _, id := range b.Parts {
 				if t[canon(id)] != nil {
 					s.on(canon(id)) // from now on others see it there, and notes on it get here
@@ -263,7 +289,7 @@ func thinkOnce(ctx context.Context, h host, s State) {
 			became = fmt.Sprintf("brief %d: %s", s.N, firstOf(b.Tell, became))
 		case over && !s.Acted.After(began): // on Codex a goal can get it going again while somebody reads
 			s.Given, s.Done, s.Woken = s.N, true, 0 // it is let go, so what it was not told yet has no use any more
-			s.Lacks = missing(b.Bar)
+			s.Brief, s.Lacks = b, missing(b.Bar)
 		}
 		s.Fails, s.Why = 0, ""
 	})
@@ -276,7 +302,7 @@ func thinkOnce(ctx context.Context, h host, s State) {
 			tally(bool(b.Again) && i == len(said)-1)
 		}
 	}
-	if over || err == nil && s.Acted.After(s.Grew) && time.Since(s.Grew) > time.Hour { // arbitrary: it can go on all day, or be sent back each time
+	if over || err == nil && b.Switch != "" && s.Brief.Switch == "" || err == nil && s.Acted.After(s.Grew) && time.Since(s.Grew) > time.Hour { // arbitrary: it can go on all day, or be sent back each time
 		launch("grow", h.name, s.ID)
 	}
 }
@@ -299,12 +325,12 @@ var markMax = 3 * time.Second // arbitrary
 // read reads the record, once more if need be until it shows who sent what looked typed. Words that
 // another session or the app sent never count as the user's. And few hooks say which model a session runs on: the record does, with
 // the request that comes right after the message.
-func (s *State) read(h host) (evs, parent []Event, err error) {
+func (s *State) read(h host) (evs []Event, err error) {
 	size, model, err := int64(-1), s.Model, errors.New("the session has no record")
 	for end := time.Now().Add(markMax); ; time.Sleep(100 * time.Millisecond) {
 		if st, _ := os.Stat(s.Record); st != nil && st.Size() != size { // a new session may not have one yet
 			size = st.Size()
-			evs, parent, err = readWhole(h.read, h.origin, s.Record)
+			evs, err = readHere(h, s.Record)
 			s.Model = firstOf(ccModel(s.Record), s.Model)
 		}
 		if s.senders(evs) && s.Model != "" || time.Now().After(end) {
@@ -325,7 +351,7 @@ func (s *State) read(h host) (evs, parent []Event, err error) {
 			s.Said = slices.DeleteFunc(s.Said, func(x Words) bool { return slices.Contains(not, x.Text) })
 		})
 	}
-	return evs, parent, err
+	return evs, err
 }
 
 // senders goes by what the record says about who sent what. It is false while something is not there yet.
@@ -338,13 +364,13 @@ func (s *State) senders(evs []Event) (all bool) {
 		clean, whole := squeeze(ccClean(n.Text)), squeeze(ccTags.ReplaceAllString(n.Text, ""))
 		at := -1
 		for j := len(evs) - 1; j >= 0 && at < 0 && evs[j].At.After(n.At.Add(-10*time.Second)); j-- { // arbitrary: "go on" may have been said before
-			if t := squeeze(evs[j].Text); evs[j].arrived() && (t == clean || t == whole) {
+			if t := squeeze(evs[j].Text); (evs[j].arrived() || evs[j].Kind == "goal" && evs[j].From == "user") && (t == clean || t == whole) {
 				at = j
 			}
 		}
 		if at < 0 {
 			all = false
-		} else if !evs[at].human() {
+		} else if !evs[at].human() && evs[at].Kind != "goal" {
 			s.News[i].Kind = "other"
 		}
 	}
@@ -366,9 +392,12 @@ func withNews(evs []Event, news []News) []Event {
 			}
 			continue
 		case "stop":
-			if e.Kind = "say"; squeeze(n.Text) == "" {
-				continue
+			if strings.TrimSpace(n.Text) != "" {
+				// The hook knows the final reply, even if it repeats an earlier turn.
+				e.Kind = "say"
+				evs = append(evs, e)
 			}
+			continue
 		case "other":
 			e.Kind, e.From = "peer", n.From
 			if n.From == "" { // the host may write it down only after its hooks have run
@@ -383,7 +412,7 @@ func withNews(evs []Event, news []News) []Event {
 			continue
 		}
 		if !slices.ContainsFunc(evs[max(0, len(evs)-near):], func(x Event) bool {
-			return (x.Kind == e.Kind || x.human() && e.human()) && squeeze(x.Text) == squeeze(e.Text)
+			return (x.Kind == e.Kind || e.human() && (x.human() || x.Kind == "goal" && x.From == "user")) && squeeze(x.Text) == squeeze(e.Text)
 		}) {
 			evs = append(evs, e)
 		}

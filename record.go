@@ -724,8 +724,10 @@ func ccAnswers(l ccLine) (evs []Event) {
 type ccSource struct{ ID, Via, Started string }
 
 type ccPlace struct {
-	next int64
-	from []ccSource
+	fork  string // last fork named in a derived-from row
+	start int64  // first byte after the copy
+	next  int64
+	from  []ccSource
 }
 
 var ccPlaces sync.Map // record -> how far it was searched, and what was found: all of a long one takes seconds
@@ -735,13 +737,23 @@ var ccPlaces sync.Map // record -> how far it was searched, and what was found: 
 func ccSources(path string) []ccSource {
 	v, _ := ccPlaces.Load(path)
 	p, _ := v.(ccPlace)
+	at := p.next
 	p.next, _ = eachLine(path, p.next, func(b []byte) {
+		at += int64(len(b))
 		var l struct {
 			Type     string
 			Sessions []ccSource
 		}
 		if bytes.Contains(b, []byte(`derived-from`)) && json.Unmarshal(b, &l) == nil && l.Type == "derived-from" {
 			p.from = l.Sessions
+			for _, source := range slices.Backward(l.Sessions) {
+				if source.Via == "fork" {
+					if p.fork != source.ID {
+						p.fork, p.start = source.ID, at
+					}
+					break
+				}
+			}
 		}
 	})
 	ccPlaces.Store(path, p)
@@ -840,6 +852,40 @@ func ccModel(path string) string {
 const highest = 5 // arbitrary: so many sessions above one are looked at
 
 type reader func(path string, from int64) ([]Event, int64, error)
+
+// readHere reads only this session, including earlier files from compaction.
+// The project tree can use the full lineage. It cannot assign this job.
+func readHere(h host, path string) ([]Event, error) {
+	current := func(file string, _ int64) ([]Event, int64, error) {
+		var start int64
+		if meta, ok := ccPlaces.Load(file); ok {
+			start = meta.(ccPlace).start
+		}
+		return h.read(file, start)
+	}
+	previous := func(file string, evs []Event) ([]string, string) {
+		earlier, _ := h.origin(file, evs)
+		if len(earlier) == 0 {
+			return nil, ""
+		}
+		var compact []string
+		for _, source := range ccSources(file) {
+			switch source.Via {
+			case "fork":
+				compact = nil
+			case "compact":
+				part := claudeTranscript(file, source.ID)
+				if slices.Contains(earlier, part) {
+					ccSources(part)
+					compact = append(compact, part)
+				}
+			}
+		}
+		return compact, ""
+	}
+	evs, _, err := lineage(current, previous, path, highest)
+	return evs, err
+}
 
 // readWhole returns every event of a conversation, earlier records of it first.
 // parent holds the events of the session that launched it, if any, and before these what the user said to those

@@ -346,7 +346,8 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 	seen := map[string]bool{}
 	names := map[string]string{} // call id -> tool
 	var initiator, turn, aim string
-	program := string(cxFirst(path).Payload.Source) == `"exec"` // the host calls its command line typed by the user
+	meta := cxFirst(path)
+	program := string(meta.Payload.Source) == `"exec"` // the host calls its command line typed by the user
 	var plan list
 	addCalls := func(id string, actions []Event) {
 		if at := calls[id]; id != "" && len(at) > 0 {
@@ -385,6 +386,9 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 	}
 	idle := func(call string) bool { c := calls[call]; return len(c) > 0 && evs[c[0]].Kind == "tool" }
 	return func() []Event { return evs }, func(r cxRow) {
+		if meta.Payload.Forked != "" && !r.Timestamp.IsZero() && r.Timestamp.Before(meta.Timestamp) {
+			return // copied from the thread that was forked
+		}
 		if idle(r.of) { // the result of a call that is nothing by itself
 			return
 		}
@@ -599,7 +603,11 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 func cxEarlier(path string) iter.Seq[[]byte] {
 	var before []iter.Seq[[]byte]
 	for done := []string(nil); ; {
-		base := cxFirst(path).Payload.Base
+		meta := cxFirst(path).Payload
+		base := meta.Base
+		if meta.Forked != "" && meta.Forked == base.ID {
+			break
+		}
 		files := cxFiles(path, base.ID)
 		i := slices.IndexFunc(files, func(f string) bool { return strings.Contains(f, base.ID+".jsonl") })
 		if done = append(done, filepath.Base(path)); i < 0 || slices.Contains(done, filepath.Base(files[i])) {

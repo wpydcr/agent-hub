@@ -75,7 +75,7 @@ func TestOpeningOnCodex(t *testing.T) {
 	st.call("news", Call{User: true, Order: true, Text: "The dinner: no nuts, in anything"})
 	st.busy.Wait()
 	a := st.call("start", Call{})
-	if n := len([]rune(a.Tell)); n > codex.room || !strings.Contains(a.Tell, "What they want: A dinner") || !strings.Contains(a.Tell, "A film about the lighthouse") {
+	if n := len([]rune(a.Tell)); n > codex.room || !strings.Contains(a.Tell, "What they want: The dinner") || !strings.Contains(a.Tell, "A film about the lighthouse") {
 		t.Error("too long, or something is missing:", n, a.Tell)
 	}
 }
@@ -120,7 +120,7 @@ func TestNoFileOfOursHasIt(t *testing.T) {
 	st := onStage(t)
 	st.reply.Store(moveBrief)
 	os.WriteFile(filepath.Join(st.root, "safe.md"), []byte("The safe\npassword: juniper58\nTurn left twice."), 0o600)
-	st.call("news", Call{User: true, Text: "We have to open by March. How the safe opens is in safe.md"})
+	st.call("news", Call{User: true, Text: "Move the clinic. We have to open by March. How the safe opens is in safe.md"})
 	st.write("todo.md")
 	st.call("stop", Call{Text: "The safe is in its place."})
 	st.busy.Wait()

@@ -297,7 +297,7 @@ func (s *State) brought(list []string) (had []Letter, all bool) {
 
 // speaks notes what the user has said.
 func (s *State) speaks(text, said string) {
-	s.Began, s.Kept = time.Now(), 0
+	s.Began, s.Kept, s.Done = time.Now(), 0, false
 	delete(s.Hung, "call")
 	s.news("user", text)
 	s.Said = append(s.Said, Words{s.Began, said})

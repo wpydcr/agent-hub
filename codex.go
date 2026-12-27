@@ -24,7 +24,7 @@ var codex = host{
 	silent: true, wait: "wait_agent", reports: "send_message_to_thread", alarm: cxAlarm, delivered: cxDelivered, self: func() string { exe, _ := os.Executable(); return cxRun(exe) }, shows: "news before stop",
 	room: 4500,             // arbitrary: it puts what is longer than about 2,500 tokens into a file and shows the ends
 	hold: 25 * time.Second, // in code mode the model takes control back after about 30
-	stop: 45 * time.Second, // the outsider needs 10 to 40; what the user types meanwhile has to queue
+	stop: 52 * time.Second, // leave room for startup and the reply inside the 60 second hook
 }
 
 type cxObject = map[string]any
@@ -198,7 +198,7 @@ func askCodex(ctx context.Context, s State, model, effort, prompt, material stri
 		return "", err
 	}
 	path, _ := json.Marshal(filepath.ToSlash(file)) // which TOML reads the same way
-	args := []string{"exec", "--json", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--disable", "hooks", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "apps", "--disable", "goals", "--disable", "shell_tool", "-c", "project_doc_max_bytes=0", "-c", "web_search=\"disabled\"", "-c", "mcp_servers={}", "-c", "approval_policy=\"never\"", "-c", "model_reasoning_effort=\"" + effort + "\"", "-c", "model_instructions_file=" + string(path)}
+	args := []string{"exec", "--json", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--disable", "hooks", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "apps", "--disable", "goals", "--disable", "shell_tool", "--disable", "plugins", "-c", "project_doc_max_bytes=0", "-c", "web_search=\"disabled\"", "-c", "mcp_servers={}", "-c", "approval_policy=\"never\"", "-c", "model_reasoning_effort=\"" + effort + "\"", "-c", "model_instructions_file=" + string(path)}
 	if model != "" {
 		if strings.ContainsAny(model, " \r\n\t\"'&|<>^%!") || strings.HasPrefix(model, "-") {
 			return "", errors.New("invalid model name")
