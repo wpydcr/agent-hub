@@ -50,14 +50,14 @@ func TestClaudeCall(t *testing.T) {
 
 func TestClaudeAnswer(t *testing.T) {
 	c := ccIn(t, "PreToolUse", cxObject{"tool_name": "Write"})
-	out, _, exit := claudeAnswer(c, Answer{Deny: "book nothing yet", Show: "You want: a trip without stairs"})
-	for _, want := range []string{`"permissionDecision":"deny"`, `"permissionDecisionReason":"book nothing yet"`, `"systemMessage":"You want: a trip without stairs"`, `"hookEventName":"PreToolUse"`} {
+	out, _, exit := claudeAnswer(c, Answer{Tell: "book nothing yet", Show: "You want: a trip without stairs"})
+	for _, want := range []string{`"additionalContext":"book nothing yet"`, `"systemMessage":"You want: a trip without stairs"`, `"hookEventName":"PreToolUse"`} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("%s is missing in %s", want, out)
 		}
 	}
-	if exit != 0 {
-		t.Error("a deny is an answer, not a failure")
+	if exit != 0 || strings.Contains(string(out), "permissionDecision") {
+		t.Error("advice changed permissions")
 	}
 	if out, _, _ := claudeAnswer(c, Answer{}); len(out) > 0 {
 		t.Errorf("nothing to say, yet %s", out)

@@ -82,6 +82,10 @@ func TestStateIsHeld(t *testing.T) {
 	st := onStage(t)
 	st.call("news", Call{User: true, Text: "How far is the harbour?"})
 	st.busy.Wait()
+	// Both hooks run at the first stop. The next call repeats that same turn.
+	if halts(st.h, Call{Event: "stop", Session: "s1", Dir: st.root, Record: st.path, Text: "Four miles."}) {
+		t.Fatal("first stop halted")
+	}
 	st.call("stop", Call{Text: "Four miles."})
 	old := patience
 	patience = 100 * time.Millisecond

@@ -96,20 +96,20 @@ func TestCoreMinimalCourseHasSilentAndShareContract(t *testing.T) {
 func TestCoreMinimalActionAdviceDoesNotBlock(t *testing.T) {
 	st := onStage(t)
 	a := st.call("before", Call{Tool: "Read", Input: map[string]any{"file_path": "notes.md"}})
-	if a.Deny != "" {
+	if a.Wake != "" {
 		t.Fatalf("advisory boundary blocked the action: %+v", a)
 	}
 }
 
-func TestCoreMinimalActionAdviceAllowsAfterThought(t *testing.T) {
+func TestCoreMinimalModelSummaryIsNotAnInstruction(t *testing.T) {
 	st := onStage(t)
 	change("claude", "s1", func(s *State) {
 		s.N, s.Given = 1, 0
 		s.Brief.Tell = "The action is on the fixed goal."
 	})
 	a, ok := handOver(st.h, Call{Session: "s1", Event: "before"}, "change")
-	if !ok || a.Allow || a.Deny != "" || a.Tell != "The action is on the fixed goal." {
-		t.Fatalf("advice did not allow the action: ok=%t answer=%+v", ok, a)
+	if ok || a.Tell != "" || a.Wake != "" || st.state().Given != 1 {
+		t.Fatalf("a model summary became an instruction or stayed pending: %+v", a)
 	}
 }
 

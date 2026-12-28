@@ -110,22 +110,25 @@ type State struct {
 	Model    string
 	Exe      string // the host program, to call the outsider with
 
-	Active time.Time // last tool call
-	Began  time.Time // the user last spoke, or something else got it going again
-	Acted  time.Time // last change or dispatch by the session itself
-	Used   time.Time // last use of any tool, also of one that only looks
-	Stood  time.Time // what Used was at its last stop
-	Ended  time.Time // when it stopped; zero while it works
-	Waits  bool      // it stopped to wait for its helpers
-	Open   []string  // commands that were still going when it stopped
-	Cut    bool      // the user pressed stop
-	Said   []Words   // the last things they typed, as they typed them; a dialog counts
-	Read   int64     // how far the record was searched for what no hook tells about
-	Beat   time.Time // the thinker is alive
-	Looked time.Time // the outsider last had its say
-	Saw    time.Time // it last looked at what the session does, and not only at what had come in
-	Done   bool      // it let the session go when that had stopped, and it has not gone on since with what was open
-	Lacks  []Demand  // what was not there when it did: they had told it to stop, or it cannot get on without them
+	Active   time.Time   // last tool call
+	Began    time.Time   // the user last spoke, or something else got it going again
+	Acted    time.Time   // last change or dispatch by the session itself
+	Used     time.Time   // last use of any tool, also of one that only looks
+	Stood    time.Time   // latest turn or tool activity at the preceding stop
+	Ended    time.Time   // when it stopped; zero while it works
+	Waits    bool        // it stopped to wait for its helpers
+	Open     []string    // commands that were still going when it stopped
+	Cut      bool        // the user pressed stop
+	Said     []Words     // the last things they typed, as they typed them; a dialog counts
+	Read     int64       // how far the record was searched for what no hook tells about
+	Beat     time.Time   // the thinker is alive
+	Looked   time.Time   // the outsider last had its say
+	Saw      time.Time   // it last looked at what the session does, and not only at what had come in
+	Done     bool        // it let the session go when that had stopped, and it has not gone on since with what was open
+	Lacks    []Demand    // what was not there when it did: they had told it to stop, or it cannot get on without them
+	Reviewed string      `json:",omitempty"` // evidence considered at the last stop
+	Feedback []string    `json:",omitempty"` // instructions and omissions already returned for correction
+	Separate []time.Time `json:",omitempty"` // messages for a different job, kept in Said but not sent to helpers
 
 	Mail []Letter // what other sessions have written to it while it was at work, until the host brings that too
 	News []News   // arrived and not thought about yet
@@ -145,8 +148,6 @@ type State struct {
 	Waited time.Time            // when it was last sent back to wait for its helpers
 	Hung   map[string]time.Time // when it was told what nobody else tells it: that a helper or a session it launched is silent, by the file; "timer", "report": that it has to see to one; "idle": that it stands still, since somebody last gave it work; "call": when the user was told that it waits for them, since they last spoke
 	Rang   time.Time            // when the timer last got it going that is there for those it launched
-	Asked  time.Time            // when a question to the user was last held back
-	Kept   int                  // how often that was, since they last spoke
 	Busy   time.Duration        // how long it has been at work since somebody last looked at what it does
 	List   list                 // its own task list
 	Past   []string             // what came of the last looks, one line each: the outsider has no memory of its own
@@ -297,7 +298,21 @@ func (s *State) brought(list []string) (had []Letter, all bool) {
 
 // speaks notes what the user has said.
 func (s *State) speaks(text, said string) {
-	s.Began, s.Kept, s.Done = time.Now(), 0, false
+	// Leave older unread updates available to each helper.
+	if s.Brief.Switch != "" && len(s.Said) > 0 {
+		s.Separate = append(s.Separate, s.Said[len(s.Said)-1].At)
+		s.Separate = s.Separate[max(0, len(s.Separate)-saidKeep):]
+	}
+	// Expire advice before the next review. The original goal and the
+	// verified project links in Nodes outlive the advice.
+	s.Given, s.Unread, s.Quiet = s.N, false, false
+	s.Past, s.Hands = nil, nil
+	s.Brief = Brief{Goal: s.Brief.Goal}
+	if g := s.Brief.Goal; g != nil {
+		g.Tell, g.Over = "", ""
+		s.Brief.Want = g.Job
+	}
+	s.Began, s.Done = time.Now(), false
 	delete(s.Hung, "call")
 	s.news("user", text)
 	s.Said = append(s.Said, Words{s.Began, said})
@@ -306,7 +321,7 @@ func (s *State) speaks(text, said string) {
 
 // answers notes what they said to a question. When they let it pass there is nothing to note.
 func (s *State) answers(e Event) {
-	if e.Text != "" {
+	if (e.Kind == "answer" || e.Kind == "reject") && e.Text != "" {
 		s.speaks(veil(e.Text), veil(e.reply()))
 	}
 }
@@ -342,16 +357,16 @@ func (s *State) due() {
 	}
 }
 
-// heard says whether a message in the record is one that a hook has told about. The host may write down more or
-// less than the hook got to see, and one that had to wait in line it writes down later.
+// The host can record a queued message late. Compare the words kept from
+// the hook, including the end where the request may follow a long paste.
 func (s *State) heard(e Event) bool {
-	start := func(t string) string { return head(squeeze(typed(t)), 300) }
+	if e.Kind == "user" {
+		text := squeeze(typed(e.Text))
+		return slices.ContainsFunc(s.Said, func(w Words) bool { return squeeze(w.Text) == text })
+	}
+	// One dialog can bring several answers, often with the same wording.
 	return slices.ContainsFunc(s.Said, func(w Words) bool {
-		near := w.At.Sub(e.At).Abs() < 10*time.Second // arbitrary
-		if e.Kind != "user" {                         // one dialog can bring several answers, and no hook tells about most of them
-			return near && w.Text == veil(e.reply())
-		}
-		return near || start(w.Text) == start(e.Text)
+		return w.At.Sub(e.At).Abs() < 10*time.Second && w.Text == veil(e.reply())
 	})
 }
 
@@ -362,9 +377,6 @@ func (s *State) gaveUp(why string) {
 		s.Why = why
 	}
 	s.Looked, s.Busy = time.Now(), lookEvery-min(lookEvery, againAfter<<min(s.Fails-1, 8))
-	if s.waiting("user") { // so nobody can say yet that it is done, or that it was sent back for this
-		s.Done, s.Woken = false, 0
-	}
 }
 
 // handed notes that the session was given something to read.
@@ -380,6 +392,16 @@ func (s *State) told(agent string) {
 		s.Told = map[string]time.Time{}
 	}
 	s.Told[agent] = time.Now()
+}
+
+func (s State) updates(agent string) (news string) {
+	last := s.Told[agent]
+	for _, w := range s.Said {
+		if !last.IsZero() && w.At.After(last) && !slices.ContainsFunc(s.Separate, w.At.Equal) {
+			news += "> " + w.Text + "\n"
+		}
+	}
+	return news
 }
 
 func (s *State) hung(told map[string]time.Time) {

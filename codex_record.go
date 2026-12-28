@@ -27,6 +27,7 @@ type cxRow struct {
 	Timestamp time.Time
 	Payload   struct {
 		Type, ID, Role, Name, Author, Input, Reason, Arguments string
+		Namespace                                              string
 		Sealed                                                 string `json:"encrypted_content"`
 		Call                                                   string `json:"call_id"`
 		Turn                                                   string `json:"turn_id"`
@@ -43,20 +44,25 @@ type cxRow struct {
 		} `json:"internal_chat_message_metadata_passthrough"`
 		Item struct {
 			Type, ID, Status, Kind, Query, Tool, Path string
+			Server                                    string
 			Command, Changes                          json.RawMessage
 			Arguments                                 json.RawMessage
 			Exit                                      *int   `json:"exit_code"`
 			Output                                    string `json:"aggregated_output"`
 			Helper                                    string `json:"agent_path"`
 			Saved                                     string `json:"savedPath"`
-			Result                                    struct{ Content json.RawMessage }
+			Result                                    struct {
+				Content json.RawMessage
+				IsError bool
+			}
 		}
 		Base struct {
 			ID  string `json:"thread_id"`
 			End int64  `json:"end_byte_offset"`
 		} `json:"history_base"`
-		Forked string          `json:"forked_from_id"`
-		Source json.RawMessage // who opened it
+		Forked       string          `json:"forked_from_id"`
+		ThreadSource string          `json:"thread_source"`
+		Source       json.RawMessage // who opened it
 	}
 
 	of, said string // the call that this is the result of, by the beginning of the row, and the text of Output
@@ -241,10 +247,20 @@ func cxAction(r cxRow) []Event {
 		e.Kind, e.Text = "read", arg.Path
 	case "request_user_input", "request_user_input_async":
 		return inquiries(e, []byte(p.Arguments))
-	case "spawn_agent", "followup_task", "create_thread", "send_message_to_thread", "send_message":
-		e.Kind, e.Text, e.Note, e.To = "dispatch", arg.said(), firstOf(arg.Title, arg.Task), firstOf(arg.ThreadID, arg.Thread)
-		if p.Sealed != "" { // the host encrypted the brief; the record only has ciphertext
-			e.Text = ""
+	case "spawn_agent", "followup_task", "send_message":
+		if p.Namespace == "" || p.Namespace == "collaboration" {
+			e.Kind, e.Text, e.Note = "dispatch", arg.said(), arg.Task
+			e.Work = map[string]string{"spawn_agent": "helper", "followup_task": "follow-up", "send_message": "message"}[p.Name]
+			if p.Sealed != "" { // Only the task name is readable.
+				e.Text = ""
+			}
+		}
+	case "create_thread", "send_message_to_thread":
+		if p.Namespace == "" || p.Namespace == "mcp__codex_app" {
+			e = cxThreadCall(e, p.Name, arg)
+			if p.Sealed != "" {
+				e.Text = ""
+			}
 		}
 	case "apply_patch":
 		patch := p.Input
@@ -277,6 +293,36 @@ func cxAction(r cxRow) []Event {
 		}
 	}
 	return []Event{e}
+}
+
+func cxThreadCall(e Event, name string, arg cxArgs) Event {
+	e.Kind, e.Text, e.Note = "dispatch", arg.said(), arg.Title
+	if name == "create_thread" {
+		e.Work = "session"
+	} else {
+		e.Work, e.To = "message", firstOf(arg.ThreadID, arg.Thread)
+	}
+	return e
+}
+
+// A successful launch returns the host's address. Other JSON can describe an error.
+func cxReceipt(e *Event, text string) {
+	if e.Work != "session" && e.Work != "helper" {
+		return
+	}
+	var result cxArgs
+	json.Unmarshal([]byte(text), &result)
+	to := firstOf(result.ThreadID, result.Thread)
+	if e.Work == "helper" {
+		to = result.Task
+	}
+	ok := to != ""
+	if ok {
+		e.To = to
+	}
+	if e.OK == nil {
+		e.OK = &ok
+	}
 }
 
 // The results of all actions the model decided on together are written down when it has written out the
@@ -438,8 +484,8 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 					var arg cxArgs
 					json.Unmarshal(it.Arguments, &in)
 					json.Unmarshal(it.Arguments, &arg)
-					if e.Kind, e.Text = "tool", it.Tool; it.Tool == "create_thread" || it.Tool == "send_message_to_thread" {
-						e.Kind, e.Text, e.Note, e.To = "dispatch", arg.said(), arg.Title, firstOf(arg.ThreadID, arg.Thread)
+					if (it.Server == "codex_app" || it.Server == "") && (it.Tool == "create_thread" || it.Tool == "send_message_to_thread") {
+						e = cxThreadCall(e, it.Tool, arg)
 					} else {
 						e.Kind, e.Text, e.Note = "use", fields(in), it.Tool
 					}
@@ -453,10 +499,27 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 					e.Kind, e.Text = "read", it.Path
 					addCalls(it.ID, []Event{e})
 				case "SubAgentActivity": // the call has reached a helper
+					if it.Helper == "" {
+						return
+					}
+					if it.Kind == "started" && len(calls[it.ID]) == 0 {
+						e.Kind, e.Work, e.Note = "dispatch", "helper", filepath.Base(it.Helper)
+						addCalls(it.ID, []Event{e})
+					}
 					for _, j := range calls[it.ID] {
-						if names[it.ID] != "send_message" { // which gives it nothing to hand back
-							evs[j].To = it.Helper
+						a := &evs[j]
+						switch it.Kind {
+						case "started", "interacted":
+							if a.Kind != "dispatch" {
+								continue
+							}
+						case "interrupted":
+							a.Work = "interrupt"
+						default:
+							continue
 						}
+						ok := true
+						a.To, a.OK = it.Helper, &ok
 					}
 				default:
 					return
@@ -466,9 +529,12 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 						evs[j].Out = tail(it.Output, outMax)
 					}
 					switch it.Status {
-					case "completed", "failed", "declined":
-						ok := it.Status == "completed" && (it.Exit == nil || *it.Exit == 0)
+					case "completed", "failed", "declined", "cancelled":
+						ok := it.Status == "completed" && !it.Result.IsError && (it.Exit == nil || *it.Exit == 0)
 						evs[j].OK = &ok
+					}
+					if it.Type == "McpToolCall" && it.Output != "" {
+						cxReceipt(&evs[j], it.Output)
 					}
 				}
 			}
@@ -566,10 +632,16 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 				}
 				text := r.said
 				switch names[p.Call] {
-				case "spawn_agent": // a name when the helper has begun, otherwise a sentence that says why not
-					ok := json.Valid([]byte(text))
+				case "spawn_agent", "create_thread":
 					for _, j := range calls[p.Call] {
-						evs[j].OK = &ok
+						cxReceipt(&evs[j], text)
+					}
+				case "followup_task", "send_message":
+					for _, j := range calls[p.Call] {
+						if evs[j].OK == nil && text != "" {
+							ok := false // host returns no text on delivery
+							evs[j].OK = &ok
+						}
 					}
 				case "request_user_input", "request_user_input_async": // a sentence when they never saw it
 					var back struct {
@@ -589,7 +661,7 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 				}
 				out := tail(text, outMax)
 				for _, j := range calls[p.Call] {
-					if out != "" {
+					if out != "" && evs[j].Work != "helper" {
 						evs[j].Out = out
 					}
 				}
@@ -640,6 +712,15 @@ func cxBegins(path string) []Event {
 		}
 	}
 	return nil
+}
+
+// The app can start its hooks before it records the assignment.
+func cxChild(path string) bool {
+	if cxFirst(path).Payload.ThreadSource == "agent_created_thread" {
+		return true
+	}
+	given := task(cxBegins(path))
+	return given != nil && given.From != byProgram && given.From != "a timer"
 }
 
 // cxFirst is the row that says what a file is.

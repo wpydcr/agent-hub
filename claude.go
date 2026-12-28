@@ -18,13 +18,16 @@ import (
 
 // Claude Code's side of the hooks.
 var claude = host{
+	child: func(path string) bool {
+		_, parent := originClaude(path, nil)
+		return parent != ""
+	},
 	name: "claude", call: claudeCall, answer: claudeAnswer, read: readClaude, records: ccRecords, origin: originClaude, calls: ccInOut, ask: askClaude, draw: drawClaude, notify: notifyClaude, kind: claudeKind, opens: ccOpens, alone: ccAlone, leaves: ccLeaves,
 	exe: func() string {
 		p, _ := exec.LookPath("claude")
 		return firstOf(ancestor("claude"), os.Getenv("CLAUDE_CODE_EXECPATH"), p)
 	},
 	settle: compactClaude, shows: "news before", // a session that begins shows nothing, and the stop hook runs in the background
-	hold: 50 * time.Second, // PreToolUse has 90 in hooks.json: this and what comes with it
 	stop: 23 * time.Hour,   // the stop hook waits in the background and has a day
 	idle: 20 * time.Minute, // in a month of real records 19 stops that should not have been lasted longer, most of them for hours
 }
@@ -115,12 +118,6 @@ func claudeAnswer(c Call, a Answer) (stdout []byte, stderr string, exit int) {
 	}
 	if a.Tell != "" {
 		spec["additionalContext"] = a.Tell
-	}
-	switch {
-	case a.Deny != "":
-		spec["permissionDecision"], spec["permissionDecisionReason"] = "deny", a.Deny
-	case a.Allow:
-		spec["permissionDecision"], spec["permissionDecisionReason"] = "allow", "agent-hub lets helpers start without a prompt"
 	}
 	if len(spec) > 0 {
 		spec["hookEventName"] = map[string]string{"start": "SessionStart", "news": "UserPromptSubmit", "before": "PreToolUse", "batch": "PostToolBatch", "helper": "SubagentStart", "stop": "Stop"}[c.Event]
@@ -352,8 +349,10 @@ func askSession(ctx context.Context, session, model, effort, prompt, material st
 	name := filepath.Join(dir, fmt.Sprintf("%s-%d-%d", session, os.Getpid(), began.UnixNano()))
 	// The session may still run an ask.js from before, which knows the prompt only: that has everything in it.
 	b, _ := json.Marshal(map[string]string{"model": model, "effort": effort, "system": apart(prompt), "material": material, "prompt": prompt + material})
-	defer patient(time.Second, func() error { return os.Remove(name + ".said") }) // arbitrary: whoever wrote it may still have it open
-	defer os.Remove(name + ".ask")                                                // when this is gone, the session stops what it has begun
+	// Either file may still be open on Windows. Remove the question first so the session stops work on cancellation.
+	for _, path := range []string{name + ".said", name + ".ask"} {
+		defer patient(time.Second, func() error { return os.Remove(path) })
+	}
 	if err := os.WriteFile(name+".new", b, 0o600); err != nil {
 		return "", false, err
 	}

@@ -364,7 +364,7 @@ func TestTheySpokeInIt(t *testing.T) {
 	}
 }
 
-// Codex: what a session says when it stops reaches nobody who has launched it. It writes to that one before it stops, once for each letter.
+// The parent can read a child session's final reply. No delivery hook may demand a message.
 func TestReportsBack(t *testing.T) {
 	sends := func(st *stage) {
 		st.line(cxObject{"type": "response_item", "timestamp": now(), "payload": cxObject{"type": "function_call", "name": "send_message_to_thread", "call_id": fmt.Sprint("m", time.Now().UnixNano()), "arguments": `{"threadId":"head-chef","prompt":"The soup is ready"}`}})
@@ -374,15 +374,15 @@ func TestReportsBack(t *testing.T) {
 		st := leads(t, true)
 		st.letter(task)
 		st.ran("look around", "all there")
-		if w := stop(st); !strings.Contains(w, "`send_message_to_thread`") {
-			t.Error("nobody hears of it:", w)
+		if w := stop(st); w != "" {
+			t.Error("a completed turn was reopened for messaging:", w)
 		}
 		if w := stop(st); w != "" {
 			t.Error("told twice:", w)
 		}
 		st.letter("And how many are cracked?")
-		if stop(st) == "" {
-			t.Error("another letter, and no answer")
+		if w := stop(st); w != "" {
+			t.Error("an additional request forced a message:", w)
 		}
 		st.letter("Thank you. One more look, please")
 		if sends(st); stop(st) != "" {

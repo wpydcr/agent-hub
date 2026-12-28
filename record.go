@@ -33,6 +33,7 @@ type Event struct {
 	Note string // run and dispatch: the short label the session gave this step; use: the tool; tool: what it was given; ask: what the tool calls the question
 	From string // peer, report: the session or helper that sent it; goal: "user" when they set it in the app
 	To   string // dispatch: the session it was sent to, when there was one already, or the helper that got the work; tool: the helper it stopped
+	Work string // helper, session, follow-up, message or interrupt, from the host tool
 	OK   *bool  // nil when the host recorded no outcome; ask: nil while it is open, false when they never saw it or let it pass; say: true when it ended a turn
 	Out  string // the end of the raw result; read: its beginning
 	Diff string // edit: the lines that have gone, each with a - in front, and those that have come, with a +
@@ -71,6 +72,9 @@ func stillOut(evs []Event) (out []Event) {
 		case "stop": // they stop with the session, and nothing comes back from them
 			out = nil
 		case "report", "tool", "dispatch": // back, stopped by the session, or sent out again
+			if e.Work == "message" || e.OK != nil && !*e.OK {
+				continue
+			}
 			who := e.To + e.From // it has one of them
 			out = slices.DeleteFunc(out, func(x Event) bool { return x.To == who })
 			if e.Kind == "dispatch" && strings.HasPrefix(who, "/") { // a session has no slash in its name, and owes nothing
@@ -348,6 +352,14 @@ func ccCall(b ccBlock, at time.Time) []Event {
 		e.Kind, e.Text = "read", str("file_path")
 	case slices.Contains(ccSends, b.Name), slices.Contains(ccWrites, b.Name): // work or words for another agent or session
 		e.Kind, e.Text, e.Note = "dispatch", str("prompt", "message", "content", "remaining_plan"), str("description", "title", "summary")
+		switch {
+		case slices.Contains(ccWrites, b.Name):
+			e.Work, e.To = "message", str("to", "recipient", "session_id")
+		case b.Name == "Agent" || b.Name == "Task":
+			e.Work = "helper"
+		default:
+			e.Work = "session"
+		}
 	case b.Name == "AskUserQuestion":
 		in, _ := json.Marshal(b.Input)
 		return inquiries(e, in)
@@ -413,6 +425,7 @@ func ended(evs []Event) {
 
 // The app's word that something in the background has ended.
 var ccBack = regexp.MustCompile(`(?s)<tool-use-id>([^<]+)</tool-use-id>.*?<status>([^<]+)</status>`)
+var ccResult = regexp.MustCompile(`(?s)<result>(.*?)</result>`)
 
 func ccInOut(row []byte) (made, back []string, turn bool) {
 	var l ccLine
@@ -435,10 +448,13 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 	back := func(o ccOrigin, text string) {
 		if m := ccBack.FindStringSubmatch(text); m != nil && o.Kind == "task-notification" {
 			for _, i := range calls[m[1]] {
-				if ok := m[2] == "completed"; evs[i].Kind == "dispatch" {
+				ok := m[2] == "completed"
+				evs[i].OK = &ok
+				if evs[i].Kind == "dispatch" {
 					evs[i].To = ""
-				} else {
-					evs[i].OK = &ok
+					if r := ccResult.FindStringSubmatch(text); ok && r != nil {
+						evs[i].Out = r[1]
+					}
 				}
 			}
 		}
@@ -513,7 +529,7 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 				results = true
 				out := ccText(b.Content)
 				for _, i := range calls[b.ToolUseID] {
-					if ccBackground(l.ToolUseResult) {
+					if !b.IsError && ccBackground(l.ToolUseResult) {
 						if evs[i].Kind == "dispatch" {
 							evs[i].To = "/" + b.ToolUseID // out until the app says that it has ended
 						}
@@ -524,6 +540,18 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 						ok = slices.ContainsFunc(given, func(a Event) bool { return a.Ask == evs[i].Ask })
 					}
 					evs[i].OK, evs[i].Out = &ok, tail(out, outMax)
+					if evs[i].Work == "helper" && ok {
+						// A launch receipt includes private host metadata. Only a structured
+						// result or a later task notification carries the helper's answer.
+						var result struct {
+							Status  string
+							Content json.RawMessage
+						}
+						evs[i].Out = ""
+						if json.Unmarshal(l.ToolUseResult, &result) == nil && result.Status == "completed" {
+							evs[i].Out = ccText(result.Content)
+						}
+					}
 					// a hook's refusal has the second kind too, but not the host's words
 					evs[i].Barred = l.ToolDenialKind == "automode-blocked" || l.ToolDenialKind == "permission-rule" && strings.HasPrefix(out, "Permission for this ")
 					if evs[i].Kind == "read" || evs[i].Barred {
@@ -855,7 +883,7 @@ type reader func(path string, from int64) ([]Event, int64, error)
 
 // readHere reads only this session, including earlier files from compaction.
 // The project tree can use the full lineage. It cannot assign this job.
-func readHere(h host, path string) ([]Event, error) {
+func readHere(h host, path string, replies ...*string) ([]Event, error) {
 	current := func(file string, _ int64) ([]Event, int64, error) {
 		var start int64
 		if meta, ok := ccPlaces.Load(file); ok {
@@ -883,7 +911,7 @@ func readHere(h host, path string) ([]Event, error) {
 		}
 		return compact, ""
 	}
-	evs, _, err := lineage(current, previous, path, highest)
+	evs, _, err := lineage(current, previous, path, highest, replies...)
 	return evs, err
 }
 
@@ -894,13 +922,13 @@ func readWhole(from reader, origin func(string, []Event) ([]string, string), pat
 	return lineage(from, origin, path, highest)
 }
 
-func lineage(from reader, origin func(string, []Event) ([]string, string), path string, high int) (evs, parent []Event, err error) {
+func lineage(from reader, origin func(string, []Event) ([]string, string), path string, high int, replies ...*string) (evs, parent []Event, err error) {
 	read := func(path string, at int64) ([]Event, int64, error) {
 		evs, next, err := from(path, at)
 		if high < highest { // of those above only what was said counts, to them and by them
 			evs = slices.DeleteFunc(evs, func(e Event) bool { return !e.arrived() && e.Kind != "goal" })
 		}
-		hide(evs)
+		hide(evs, replies...)
 		sameEnds(evs)
 		return evs, next, err
 	}

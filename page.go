@@ -58,6 +58,7 @@ func addProject(root string) {
 
 type pageNode struct {
 	ID, Under, Name, State, Now, Why, Where string
+	Needs                                   []string
 	Off                                     bool // it went with a part above it that was given up
 	Log                                     []Entry
 }
@@ -67,6 +68,7 @@ type pageSession struct {
 	Missing  []string
 	Nodes    []string
 	From     string // the session that launched it, also as the app calls it
+	Child    bool   // even when its parent is no longer on the page
 	Ago      string // when it last did something, or how it ended
 	Works    bool   // or somebody does for it
 	Stuck    string // the error that its last two turns both ended with
@@ -98,11 +100,11 @@ func look(root string) pageData {
 		on[r.ID] = true
 	}
 	for _, n := range t {
-		d.Nodes = append(d.Nodes, pageNode{n.ID, n.Under, n.Name, n.State, n.Now, n.Why, n.Where, !on[n.ID], n.Log})
+		d.Nodes = append(d.Nodes, pageNode{n.ID, n.Under, n.Name, n.State, n.Now, n.Why, n.Where, strings.Fields(n.Needs), !on[n.ID], n.Log})
 	}
 	slices.SortFunc(d.Nodes, func(a, b pageNode) int { return idLess(a.ID, b.ID) })
 	all := lastWeek(d.Root)
-	busy := func(s State) bool { return s.works() && time.Since(s.Active) < 15*time.Minute } // arbitrary
+	busy := func(s State) bool { return !s.Cut && s.works() && time.Since(s.Active) < 15*time.Minute } // arbitrary
 	for _, s := range all {
 		p := pageSession{On: s.Brief.Want, Nodes: s.Nodes, Ago: ago(s.Active), Works: busy(s)}
 		out, boss := 0, State{}
@@ -143,6 +145,9 @@ func look(root string) pageData {
 		}
 		if p.Name = s.called(); boss.ID != "" {
 			p.From = boss.called()
+		}
+		if child := hosts[s.Host].child; p.Works && len(p.Nodes) > 0 {
+			p.Child = s.Up != "" || child != nil && s.Record != "" && child(s.Record)
 		}
 		d.Sessions = append(d.Sessions, p)
 	}

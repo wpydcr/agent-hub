@@ -1,34 +1,32 @@
 # agent-hub
 
-**Did the session deliver what you asked for?** agent-hub checks the reply against your request in Claude Code and Codex. If the session stops early, it can send the session back to finish the work.
+A session can spend an hour fixing the last error and forget what you needed. **agent-hub** helps Claude Code and Codex keep the result in view. It suggests how to divide the work and checks for missing pieces when the session stops.
 
-A separate model call reads your words and the work recorded by the app. It identifies the result you want and what would show that you have it. That becomes the goal for this session. If you set a goal in the app, agent-hub can use it when the record identifies you as its author. The plugin never sets a native `/goal` for you.
+Suppose you ask for a short film and a printable guide for a museum exhibit. The session keeps adjusting the soundtrack. The guide is still missing.
 
-## One job per session
+- The **main session** plans the work, makes decisions and checks that you get both items.
+- A **child session** can handle the film, keeping editing decisions and export errors in its own history.
+- A **subagent** can check the guide's opening hours against the museum schedule while the film is in progress.
 
-Suppose you ask for two invitations to a school fair, one for teachers and one for staff.
+The plugin suggests assignments. The working session chooses and calls the tools your app allows. If delegation is unavailable, work can continue here.
 
-- **"Keep each under 60 words."** Carry on in the same session. The word limit applies to both invitations.
-- **The session hands back only the teachers' invitation.** The stop check can ask it to write the staff invitation. When it replies again, the check uses the new reply.
-- **"Plan my move to another city."** Start a new session for the move. Once agent-hub detects the change of job and verifies it against your new words, it blocks further changes in the old session and asks you to open a new one.
+## When the request changes
 
-## When it steps in
+Keep corrections such as “Add subtitles” in the same chat. For a separate goal, open a new chat in this project and paste just the new request. The new session can use project notes without carrying the whole editing discussion into the next job.
 
-| When | What happens |
-|---|---|
-| You send a message | The check runs in the background. Work can start before it finishes. |
-| The session uses a tool | The hook can pass along a short reminder. Your app still decides whether the tool may run. |
-| Work has taken about ten minutes | One check looks for work outside the goal and large pieces that others could take on. |
-| The session stops | Codex waits up to 52 seconds for a decision. In the Claude Code desktop app you see the reply immediately. A background check can wake the session if work is missing. |
-| You interrupt the session | When the app reports the interruption, agent-hub leaves the session stopped. |
+agent-hub can suggest a first message for the new chat. **Work on the original goal can continue even if the app cannot open a chat.** The suggestion never blocks a tool.
 
-Checks can miss a problem or misunderstand a correction. They use the session record and cannot verify facts outside it. A check that comes too late cannot undo a tool call or wake a Codex session that has already stopped. Keep your app's permission checks in place for sending, deleting and paying.
+## When the session stops
 
-## One tree for your project
+A separate model call compares the reply and recorded results with your instructions. If the guide is missing, the hook can ask the session to finish it within the permissions you already gave. Rewording the reply alone does not trigger another review. A session can stop with work still missing.
 
-Claude Code and Codex sessions can share a project tree. It records the parts of the work, where each stands and what was tried. New sessions get an overview. You can edit the tree and leave notes.
+[How the checks work](docs/how-it-works.md) explains when they run, what they see and when they stay silent.
 
-Ask a session to run `agent-hub open` to see the tree in your browser or `agent-hub desktop` to add a desktop icon. [Running the commands in your terminal](docs/install.md#the-commands) takes the full path.
+## Before you install
+
+- Checks and project updates use your app's model access and count toward usage. They can include conversation excerpts, tool output and files you name. Secret masking can miss sensitive text.
+- The plugin stores session state, review inputs and answers under `~/.agent-hub`. Sessions in both apps can share a project tree in the project's `.agent-hub/` folder.
+- The plugin sets the compaction threshold to 400,000 tokens once per app. It may also increase the Codex context window. [Settings and storage](docs/install.md#what-it-does-on-your-computer)
 
 ## Install
 
@@ -63,12 +61,8 @@ The third command writes seven hooks to `~/.codex/hooks.json` and **marks them a
 
 The plugin includes binaries for Windows (x64), macOS (Apple Silicon) and Linux (x64). [Install, update or remove](docs/install.md) | [Other systems](docs/build.md)
 
-## Before you install
+## Inspect or pause
 
-- Background calls use your account in the app where you work. They count toward usage, even on a short task.
-- The plugin reads session records and can read excerpts of files you name. It masks recognizable keys and passwords, but can miss secrets. It stores session state in `~/.agent-hub` and the project tree in the project's `.agent-hub/` folder.
-- The plugin sets the compaction threshold to about 400,000 tokens once in each app. In Codex it can also raise the context window. Long requests can use more of your plan. [Settings and storage](docs/install.md#what-it-does-on-your-computer)
+Ask the session to run `agent-hub open` to inspect the project tree or leave a note. Run `agent-hub desktop` to add a desktop icon. Use `agent-hub off` to pause the plugin on this computer and `agent-hub on` to resume. In a terminal, use the [full path](docs/install.md#the-commands).
 
-Ask a session to run `agent-hub off` to switch it off on this computer.
-
-[How it works](docs/how-it-works.md) | [Changing agent-hub](AGENTS.md) | [MIT](LICENSE)
+[Changing agent-hub](AGENTS.md) | [MIT](LICENSE)

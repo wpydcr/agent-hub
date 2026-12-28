@@ -1,38 +1,44 @@
 # How it works
 
-Claude Code and Codex call agent-hub at specific points in a session. A separate model call, the outsider, reads a selection from the session record. The hook decides what to pass back to the app.
+A hook runs when Claude Code or Codex reports an event. It can pass advice to the session or ask it to continue at a stop. Your app controls tool access.
 
-## Where the goal comes from
+## What belongs to this session?
 
-The [first check](../prompts/start.md) asks what result you want and what would show that you got it. The plugin checks the quote against the original message in this session. A greeting or a status question alone leaves the goal open. A goal you set in the app can count when the record identifies you as the author. The plugin keeps its own goal for the session. It never creates a native `/goal`.
+The [first check](../prompts/start.md) runs in the background. It asks a model to quote the assignment and describe what would show delivery. The program checks the quote against this session's record. The model can still misunderstand the request.
 
-A helper's report, the session's own reply and a message from another session each have a different source. A session can receive an assignment from another session without treating that assignment as your words. The distinction depends on how the app records the message.
+A goal you set in the app can count if the record identifies you as its author. A child session can take an assignment from the session that launched it. The record keeps those sources distinct. agent-hub never sets a native `/goal`.
 
-[Later messages](../prompts/arrived.md) can add conditions, examples or corrections to the same job. To flag a different job, the outsider must quote a new request from you or, for a delegated task, from the session that assigned it. Once the plugin verifies that source, it blocks further changes in the old session and asks you to open a new one. The check runs in the background, so an action may have started before the decision arrives.
+[Later messages](../prompts/arrived.md) can correct the work without replacing the original goal. A question about progress can end with an answer. A separate job calls for a fresh chat.
 
-## While the session works
+The hook can offer the latest request and relevant project node IDs as a first message. It may suggest a tool for opening a chat. The session should check permission and availability, try once and verify that the chat opened. If it cannot, paste the request into a fresh chat. Authorized work on the original goal can continue here.
 
-- A tool call can carry a short reminder. The plugin leaves permission decisions to the app.
-- After about ten minutes of work, [one check](../prompts/course.md) compares current work with the goal. It can flag a detour or suggest handing a large independent piece to someone else.
-- Helpers can receive recent user messages and the goal. A session that resumes after its context was shortened can receive the goal again.
+## Who does the work?
 
-## When the session stops
+The first reminder asks the session to state the result and how to check it. It recommends parallel work with only the context each worker needs.
 
-The [stop check](../prompts/stop.md) compares the current reply and recent recorded actions with the session goal and your messages. If the first check is still running, the stop needs a decision of its own. An earlier reminder cannot send the session back.
+- Keep decisions, integration, quick steps and final checks in the main session.
+- Give a child session a complex part that needs its own history. Keep dependent steps together.
+- Give a subagent a bounded task with a clear result. Where the app permits, subagents can take smaller pieces if a child session is unavailable.
 
-If the result is ready, the session stops. If the check identifies a missing condition and a next step, the hook can ask the session to continue. The next reply gets its own decision. The plugin limits repeated attempts.
+After about ten minutes of active work, a tool event can trigger a [progress check](../prompts/course.md). It asks whether repeated fixes address the real obstacle and what work still needs an owner. The reviewer can see recorded launches, failures and reports. A suggestion alone launches nothing.
 
-| App | How the decision reaches the session |
+## When can the hook ask for more work?
+
+At the [stop check](../prompts/stop.md), a separate model call reads the current reply, instructions and selected evidence. To request more work, the reviewer must quote an assignment, identify a missing result and propose a step the session can take now. Until a new instruction arrives, the program suppresses repeat requests tied to the same assignment or the same description of a gap. Advice gives no new permission.
+
+New input, a helper report or a recorded tool result can justify a fresh review. A timer, a plan or another reply alone cannot. If the only change is a reply supplying the missing text, the hook lets it through without checking it again. Silence gives no assurance that the text is correct or that a promised file exists.
+
+A pause, a need for outside input or an inconclusive review can also end the turn. An interruption reported by the app or a newer turn invalidates a pending verdict. A failed or late check can miss unfinished work.
+
+| App | Stop behavior |
 |---|---|
-| Codex | The `Stop` hook waits up to 52 seconds. It can block the stop while the turn is open. Once the turn ends, a late decision cannot wake it. |
-| Claude Code desktop | The app can show the reply while the check runs. The asynchronous `Stop` hook can wake the session to finish the work. |
+| Codex | The plugin budgets 52 seconds for pending analysis and review together. It can ask for more work while the turn is open. It cannot reopen a closed turn. |
+| Claude Code | The stop hook runs in the background. You may see the reply before the app wakes the session. Each review call has a 60-second limit. |
 
-When the app reports a manual interruption, agent-hub leaves the session stopped. The `Interrupt` hook requires Claude Code 2.1.335 or later.
+## What carries over?
 
-The outsider can miss a problem or mistake a complete reply for an incomplete one. Its evidence is limited to the material it receives. If a check fails or runs out of time, an incomplete result can still reach you.
+The [project tree](../prompts/grow.md) can record the intended result, checks, evidence locations, failed attempts, decisions and notes. A new session can see an overview. Reviews draw on a small selection of relevant parts, their parents and direct prerequisites. Indirect dependencies can fall outside that selection. Follow the `needs` links with `agent-hub tree <id>`. Project history provides context and grants no authority.
 
-## What carries over between sessions
+Codex uses `codex exec` for model calls. Claude Code uses the session connection when available and can fall back to the Claude CLI, which may need a separate login. The first tree update can read the project README, recent commit titles, folder names and older `.agent/` notes.
 
-The [project tree](../prompts/grow.md) records parts of the result, progress, previous attempts and notes. A new session can read an overview. Open the tree with `agent-hub open` to inspect it or leave a note.
-
-The tree lives in the project's `.agent-hub/` folder. The plugin keeps session state and selected user statements under `~/.agent-hub`. [Settings and storage](install.md#what-it-does-on-your-computer)
+By default, `~/.agent-hub/` holds session state, saved user statements, review records and `log.txt`. The project tree lives in `.agent-hub/tree/` inside the project. [Settings and storage](install.md#what-it-does-on-your-computer)

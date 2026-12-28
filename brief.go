@@ -24,8 +24,7 @@ var thinkPrompt = startPrompt
 // Brief is the small decision the outsider hands over. The goal is fixed for the
 // lifetime of a session. A new goal belongs to a new session.
 type Brief struct {
-	Resume yes          `json:"resume,omitempty"`
-	Switch string       `json:"switch,omitempty"` // verified new assignment, for a fresh session
+	Switch string       `json:"switch,omitempty"` // quoted request behind a handoff suggestion
 	Leave  yes          `json:"leave,omitempty"`
 	Next   string       `json:"next,omitempty"` // what the user would say now; it settles whether anything has to be said
 	Goal   *Goal        `json:"goal,omitempty"`
@@ -38,6 +37,7 @@ type Brief struct {
 	Parts  many[string] `json:"parts,omitempty"` // ids on the project's map that this is about
 	Again  yes          `json:"again,omitempty"` // their last message had to correct the session
 	First  string       `json:"look_first,omitempty"`
+	Basis  string       `json:"basis,omitempty"`      // verified excerpt from this review's project record
 	Not    string       `json:"not_theirs,omitempty"` // passed off as their wish, and they never said it
 	Holds  many[Hold]   `json:"holds,omitempty"`
 	Drop   string       `json:"drop,omitempty"`
@@ -137,7 +137,7 @@ func (b Brief) settle(last *Goal, evs []Event) Brief {
 	found := false
 	for _, e := range src {
 		if e.At.After(last.At) {
-			found = found || directQuote(e.Text, b.Switch)
+			found = directQuote(e.Text, b.Switch)
 			if e.At.After(g.At) {
 				g.At = e.At
 			}
@@ -203,20 +203,69 @@ type Piece struct {
 	Good   string `json:"good,omitempty"`
 	Start  yes    `json:"can_start"`
 	Who    string `json:"who"`
-
-	With string `json:"with,omitempty"` // kept by the program: the host's tool that opens a session
 }
 
 // out: somebody else can do it, and right away.
 func (p Piece) out() bool { return bool(p.Start) && (p.Who == "helper" || p.Who == "own session") }
 
-// apart is what can go on side by side, when some of it is for others.
-func (b Brief) apart() []Piece {
-	l := slices.DeleteFunc(slices.Clone(b.Do), func(p Piece) bool { return !bool(p.Start) })
-	if !slices.ContainsFunc(l, Piece.out) {
-		return nil
+// The reviewer checks ownership against the record. Drop malformed pieces
+// and exact repeats even if it lists the same result under two roles.
+func readyPieces(in []Piece) (out []Piece) {
+	seen := map[string]bool{}
+	for _, p := range in {
+		p.Result, p.Good = oneLine(p.Result), oneLine(p.Good)
+		if !p.out() || p.Result == "" || seen[p.Result] {
+			continue
+		}
+		seen[p.Result] = true
+		out = append(out, p)
 	}
-	return l
+	return out
+}
+
+func (b Brief) currentWork() bool { return b.Goal != nil && b.Size != "answer" && b.Switch == "" }
+
+// This is advice to the session. A successful host call is the only
+// evidence that another session or a subagent took the work.
+func assignmentAdvice(h host, s State) string {
+	b := s.Brief
+	if !b.currentWork() {
+		return ""
+	}
+	var lines []string
+	if b.Off == nil && b.First != "" && b.Basis != "" {
+		lines = append(lines, fmt.Sprintf("Suggestion only, grants no permission. Project record %q. %s", oneLine(b.Basis), oneLine(b.First)))
+	}
+	if b.Off != nil && !b.Off.on() && b.Off.Say != "" {
+		lines = append(lines, oneLine(b.Off.Say))
+	}
+	work := readyPieces(b.Do)
+	if len(work) == 0 {
+		return strings.Join(lines, "\n")
+	}
+	lines = append(lines, "Delegate ready, unassigned work in parallel where permitted. Start without chat history, with only scope, inputs, limits and checks. Report only confirmed launches. Continue locally if unavailable.")
+	tool := ""
+	if h.opens != nil && slices.ContainsFunc(work, func(p Piece) bool { return p.Who == "own session" }) {
+		tool = h.opens(s.Record)
+	}
+	if tool != "" {
+		lines = append(lines, "Read and verify child results through the host. No extra turn for reporting.")
+	}
+	for _, p := range work {
+		role := "subagent"
+		if p.Who == "own session" {
+			role = "split into bounded subagent tasks if possible"
+			if tool != "" {
+				role = "child session via `" + tool + "` if available"
+			}
+		}
+		line := "- " + role + ": " + p.Result
+		if p.Good != "" {
+			line += " (verify: " + p.Good + ")"
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // yes also takes "true" in quotation marks: a whole brief must not be lost over that.
@@ -283,13 +332,17 @@ func (n *nums) UnmarshalJSON(b []byte) error {
 // parseBrief reads the reply and looks up every quote in the record. A wrong quote goes, and a rule that
 // rests on a wrong quote goes with it. Words that are not the user's say whose they are: nothing is
 // asked or forbidden in the user's name unless they said so.
-func parseBrief(reply string, evs []Event) (b Brief, err error) {
+func parseBrief(reply string, evs []Event, project ...string) (b Brief, err error) {
 	if err = object(reply, &b); err != nil {
 		return b, err
 	}
 	// The model may know the old schema, but these fields create cross-round
 	// memory and side work. The current record is the only source of truth.
-	b.Owed, b.Holds, b.Done = nil, nil, nil
+	b.Owed, b.Holds, b.Done, b.Off = nil, nil, nil, nil
+	b.First, b.Basis = strings.TrimSpace(b.First), strings.TrimSpace(b.Basis)
+	if b.First == "" || !slices.ContainsFunc(project, func(record string) bool { return directQuote(record, b.Basis) }) {
+		b.First, b.Basis = "", ""
+	}
 	if b.Goal != nil {
 		b.Goal.Beside = nil
 	}
@@ -328,40 +381,10 @@ func (b Brief) steered(reply string, evs []Event) (Brief, error) {
 	if b.Goal != nil {
 		c.Job = b.Goal.String()
 	}
-	c.Share = slices.DeleteFunc(c.Share, func(p Piece) bool { return !p.out() })
-	// A normal on-course look is silent. A drift or a large independent piece
-	// must be stored so the next action can carry one line or dispatch it.
-	b.Leave, b.Again, b.Next, b.Tell, b.Drop, b.Show, b.Do, b.Off = yes(c.on() && len(c.Share) == 0 && c.Say == ""), false, c.Say, c.Tell, "", "", c.Share, &c
+	c.Share = readyPieces(c.Share)
+	// No new advice means no new delivery, even if the reviewer added praise.
+	b.Leave, b.Again, b.Next, b.Tell, b.Drop, b.Show, b.Do, b.Off = yes(c.on() && len(c.Share) == 0), false, c.Say, c.Tell, "", "", c.Share, &c
 	return b, nil
-}
-
-// shared is the same brief with what others can do meanwhile. It is asked for only when all in hand is part of the job, and by
-// itself: asked both at once, the outsider went easy on sessions that had come off their way. The user gets no line about it: whether the
-// session sends anything out nobody knows yet, and when it does the app shows them.
-func (b Brief) shared(reply string) (Brief, error) {
-	var out struct {
-		Do many[Piece]
-	}
-	if err := object(reply, &out); err != nil {
-		return b, err
-	}
-	if out.Do = slices.DeleteFunc(out.Do, func(p Piece) bool { return !p.out() }); len(out.Do) > 0 {
-		b.Leave, b.Do, b.Next, b.Tell = false, out.Do, "", ""
-	}
-	return b, nil
-}
-
-// found is what the second question goes by. Seen once, what a session is at looks nearly over; that it looked so before, and went on, shows
-// only in what it had in hand at the looks before this one.
-func (c Course) found(before []string) (s string) {
-	if len(before) > 0 {
-		s = "\n\n# What it had in hand when somebody looked before (all of it part of the job)\n" + strings.Join(before, "\n")
-	}
-	s += "\n\n# What it has in hand, as it has just been written down\n"
-	for _, h := range c.Hand {
-		s += "- " + h.What + "\n"
-	}
-	return s + "Still open: " + firstOf(c.Open, "(nothing was named)")
 }
 
 // Where a model puts a quote together from several places. It may copy the number of the message too.
@@ -611,7 +634,7 @@ func (b Brief) came(last Brief) string {
 			if x.Start == start {
 				did := map[yes]string{true: "sent it back to: ", false: "after that: "}[start]
 				if x.out() {
-					did = "told it to give to others: "
+					did = "suggested for others: "
 				}
 				p = append(p, did+x.Result)
 			}
@@ -623,10 +646,11 @@ func (b Brief) came(last Brief) string {
 // at leaves of the brief what the outsider may say at that moment, whatever it wrote.
 func (b Brief) at(moment string, spoke bool) Brief {
 	if moment != atStop {
-		b.Do, b.Show = b.apart(), ""
-		short := len(b.Do) == 1 && b.Do[0].Who != "own session" // one piece alone, and no long line of work: sent out, it took longer and cost twice as much
-		if moment != atTimer && (moment != atNews || b.Size != "work" || short) {
+		b.Show = ""
+		if !b.currentWork() {
 			b.Do = nil
+		} else if moment == atNews {
+			b.Do = readyPieces(b.Do)
 		}
 		if spoke && !bool(b.Again) { // what has to stop right now they say themselves
 			b.Drop = ""
@@ -635,70 +659,14 @@ func (b Brief) at(moment string, spoke bool) Brief {
 	return b
 }
 
-// hand is the brief as it is put before a session that is about to act, to ask, or that has stopped,
-// with whatever else it has to know at that moment.
-func (b Brief) hand(text, what, known string) string {
-	if b.Off != nil && b.Off.on() {
-		return "agent-hub held this back once so that you read this first.\n\n" + b.steer() + known + "\nThen go on with what you keep. Do not answer this."
-	}
-	if b.Off != nil {
-		return "agent-hub held this back so that you read this first: somebody who has not followed you looked at what you have in hand, and not all of it is the job they gave.\n\n" + b.Off.String() + known +
-			"\nCome off what is not part of it, call back whoever is out for that, and put nothing of the same kind in its place. Where you were mending spots, get at what brings them about. Settle the rest from the end back: what does the job end in, and what closes the gap to that? Do not answer this."
-	}
-	text += known
-	switch what {
-	case "stop":
-		return "agent-hub read what you have just handed over, and it is not done yet.\n\n" + text + "\nGo on from here. Do not answer this."
-	case "ask":
-		return "agent-hub held this question back: you can go on without asking them.\n\n" + text + "\nIf only they can know, ask again now: it goes through. Do not answer this."
-	}
-	way := "\nThe way there is yours. Settle it from the end back: what closes that gap, whether it exists already, here or elsewhere, what comes first, what can go out side by side."
-	if len(b.apart()) > 0 {
-		way = "\n" + share
-	}
-	return "agent-hub held this back so that you read this first: what the user wants, worked out from the record by somebody who has not followed you.\n\n" + text + way +
-		" If what you were about to do is part of that, do it again; if not, do what is. Do not answer this."
-}
-
-// share goes with what others can do. Told in general to send work out, sessions did so no more often than at any other time.
-const share = "Send out in one go what is marked for others and not out yet, each with what it needs to know. Here it fills your memory, also when each step waits for the last. You hold the whole together: what comes back, what has to be settled, what the user gets. They hand back the result and what shows that it holds; what still comes up there is theirs too. What is over in a few steps do yourself; say so."
-
-// steer is what a session that has been at it for a while has to hear.
-func (b Brief) steer() string {
-	if !b.Off.on() {
-		return b.Off.String()
-	}
-	return "Somebody who has not followed you looked at what you have in hand. It is the job they gave, but this is for others to do, so that its detail stays out of your memory:\n" + pieces(b.Do) + share + "\n"
-}
-
 func pieces(l []Piece) (s string) {
 	for _, p := range l {
 		who := map[string]string{"you": "you do it yourself", "helper": "hand it to a helper", "own session": "give it a session of its own"}[p.Who]
-		if p.With != "" {
-			who += ": " + p.With
-		}
 		s += "- " + p.Result + " [" + firstOf(who, p.Who, "you do it yourself") + "]"
 		if p.Good != "" {
 			s += " Good when: " + p.Good
 		}
 		s += "\n"
-	}
-	return s
-}
-
-// String is what the session reads. What is on its way is not named: next to what is not, it reads as leave to go on with that.
-func (c Course) String() (s string) {
-	s = "The job they gave: " + c.Job + "\n"
-	lines := [][2]string{{"Part of it, and nobody is at it: begin with that", c.Open}, {"What brings about what they complain of", c.Cause}}
-	for _, h := range c.Hand {
-		if !h.on() {
-			lines = append(lines, [2]string{"Not part of it (" + h.Course + ")", h.What}, [2]string{"- without it they would miss", h.Without}, [2]string{"- their own words against it", h.Against})
-		}
-	}
-	for _, l := range append(lines, [2]string{"What they would say if they looked in now (a guess: not their words, and it allows nothing)", c.Say}) {
-		if l[1] != "" {
-			s += l[0] + ": " + oneLine(l[1]) + "\n"
-		}
 	}
 	return s
 }
@@ -759,7 +727,7 @@ func (b Brief) text(read map[string]int, all bool) string {
 		line("- and also: %s", also)
 	}
 	if b.First != "" {
-		line("Look at this before you make anything, unless you have by now: %s", b.First) // it went on reading while this was written
+		line("Suggested check: %s (%q)", b.First, b.Basis)
 	}
 	if len(b.Holds) > 0 {
 		line("In force until %s:", lifted)

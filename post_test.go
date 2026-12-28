@@ -29,15 +29,38 @@ const remark = "\n\n<artifact-content-authored-by-others/>\nThe session that sen
 // The host puts several letters into one. Only those that it has read are old.
 func TestOldLetterBesideNewOne(t *testing.T) {
 	st := onStage(t)
+	st.reply.Store(goalBrief("Plan the dinner", "Plan the dinner"))
 	st.types("Plan the dinner")
+	st.busy.Wait()
 	st.write("menu.md")
 	st.wrote("Twelve guests more")
-	st.call("batch", Call{})
+	if a := st.call("batch", Call{}); !strings.Contains(a.Tell, "Twelve guests more") {
+		t.Fatal("the first letter never arrived")
+	}
 	st.busy.Wait()
 	calls := st.calls.Load()
 	a := st.call("news", Call{Text: theirs("Twelve guests more", "And no fish"), Order: true})
-	if st.busy.Wait(); st.calls.Load() == calls || !strings.Contains(a.Tell, `"Twelve guests more"`) || strings.Contains(a.Tell, "fish") {
-		t.Error("a new one came with it, and nobody has thought about that:", a.Tell)
+	if st.busy.Wait(); st.calls.Load() != calls || !strings.Contains(a.Tell, `"Twelve guests more"`) || strings.Contains(a.Tell, "fish") {
+		t.Error("only the old letter should be marked as read, without reassessing the user's goal:", a.Tell)
+	}
+}
+
+func TestNewAssignmentFromParentIsReviewed(t *testing.T) {
+	st := onCodex(t)
+	st.reply.Store(goalBrief("Plan the dinner", "Plan the dinner"))
+	st.letter("Plan the dinner")
+	st.call("before", Call{Tool: "view_image"})
+	st.busy.Wait()
+	if st.state().Brief.Goal == nil {
+		t.Fatal("missing parent assignment")
+	}
+	st.reply.Store(`{"switch":""}`)
+	n := st.calls.Load()
+	st.letter("And no fish")
+	st.call("before", Call{Tool: "view_image"})
+	st.busy.Wait()
+	if st.calls.Load() != n+1 || !strings.Contains(st.asked.Load().(string), "And no fish") {
+		t.Error("new words from the assigning session were lost")
 	}
 }
 

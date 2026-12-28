@@ -33,7 +33,7 @@ func TestCannotWriteItDown(t *testing.T) {
 			st.call("stop", Call{Text: "The flour is ordered."})
 			st.busy.Wait()
 			for what, a := range map[string]Answer{"they speak": said, "it acts": acts} {
-				if strings.Contains(a.Show, "could not write") != broken || a.Deny != "" {
+				if strings.Contains(a.Show, "could not write") != broken {
 					t.Errorf("%s, broken %v, %s: %+v", name, broken, what, a)
 				}
 			}

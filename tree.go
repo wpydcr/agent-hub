@@ -28,15 +28,17 @@ type Node struct {
 	Now   string // what one would find looking at it today
 	Why   string // what it is for and when it is good enough
 	Where string // files and links
+	Needs string // ids of other results this one depends on, separated by spaces
 	Log   []Entry
 
 	at    time.Time // when its file was last written
+	root  string    // the project it was read from. Never written to the node.
 	extra []string  // head lines a person wrote that we do not know; written back untouched
 }
 
 type Entry struct {
 	At   time.Time
-	Kind string // tried, note, edit; empty: a line a person wrote, kept as it is
+	Kind string // tried, decision, note, edit; empty: a line a person wrote, kept as it is
 	By   string // claude/11111111, codex/22222222, user
 	Text string
 }
@@ -45,6 +47,7 @@ type Entry struct {
 type Op struct {
 	Do, ID, In, Name, Why, State, Now string
 	Where                             many[string]
+	Needs                             []string `json:",omitempty"`
 	What, Result, Text                string
 
 	// What the fields said when somebody read them: none is written over that says something else by now. On the
@@ -61,13 +64,13 @@ const stamp = "2006-01-02 15:04"
 // The overview shows a name with its state behind it; small models copy both.
 var stateTail = regexp.MustCompile(`\s*\[(todo|doing|works|broken|dropped)(, untouched [^\]]*)?\]\s*$`)
 
-var entryLine = regexp.MustCompile(`^- (\d{4}-\d\d-\d\d \d\d:\d\d) (tried|note|edit), (\S+): (.*)$`)
+var entryLine = regexp.MustCompile(`^- (\d{4}-\d\d-\d\d \d\d:\d\d) (tried|decision|note|edit), (\S+): (.*)$`)
 
 func treeDir(root string) string { return filepath.Join(root, ".agent-hub", "tree") }
 
 func parseNode(id, text string) *Node {
 	n, head := &Node{ID: id}, true
-	field := map[string]*string{"under": &n.Under, "state": &n.State, "now": &n.Now, "why": &n.Why, "where": &n.Where}
+	field := map[string]*string{"under": &n.Under, "state": &n.State, "now": &n.Now, "why": &n.Why, "where": &n.Where, "needs": &n.Needs}
 	for _, l := range strings.Split(strings.NewReplacer("\r\n", "\n", "\ufeff", "").Replace(text), "\n") { // some editors put that mark in front
 		if strings.TrimSpace(l) == "" {
 			continue
@@ -102,7 +105,7 @@ func (e Entry) String() string {
 func (n *Node) String() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n", oneLine(n.Name))
-	for _, kv := range [][2]string{{"under", n.Under}, {"state", n.State}, {"now", n.Now}, {"why", n.Why}, {"where", n.Where}} {
+	for _, kv := range [][2]string{{"under", n.Under}, {"state", n.State}, {"now", n.Now}, {"why", n.Why}, {"where", n.Where}, {"needs", n.Needs}} {
 		if kv[1] != "" {
 			fmt.Fprintf(&b, "%s: %s\n", kv[0], oneLine(kv[1]))
 		}
@@ -148,6 +151,7 @@ func loadTree(root string) (t Tree, odd []string, err error) {
 			err = e
 		} else if text != nil { // nil: somebody has just deleted it
 			t[id] = parseNode(id, string(text))
+			t[id].root = root
 			if st, e := f.Info(); e == nil {
 				t[id].at = st.ModTime()
 			}
@@ -231,6 +235,18 @@ func editTree(root, by string, ops []Op) (touched []string, err error) {
 				if up != nil && !t.within(up.ID, n.ID) {
 					n.Under = up.ID
 				}
+				if o.Needs != nil {
+					ids := []string{}
+					for _, ref := range o.Needs {
+						if dep := find(ref); dep != nil && dep != n && !slices.Contains(ids, dep.ID) {
+							ids = append(ids, dep.ID)
+						}
+					}
+					if len(o.Needs) > 0 && len(ids) == 0 {
+						ids = nil // an unknown reference cannot erase an existing dependency
+					}
+					o.Needs = ids
+				}
 				if err := n.set(o, by); err != nil {
 					return err
 				}
@@ -242,6 +258,8 @@ func editTree(root, by string, ops []Op) (touched []string, err error) {
 				n.Log = append(n.Log, Entry{time.Now(), "tried", by, text})
 			case o.Do == "note" && o.Text != "":
 				n.Log = append(n.Log, Entry{time.Now(), "note", by, o.Text})
+			case o.Do == "decision" && o.What != "" && o.Why != "":
+				n.Log = append(n.Log, Entry{time.Now(), "decision", by, o.What + " (" + o.Why + ")"})
 			default:
 				continue
 			}
@@ -268,11 +286,12 @@ func (n *Node) set(o Op, by string) error {
 		name string
 		to   *string
 		val  string
-	}{{"name", &n.Name, o.Name}, {"state", &n.State, o.State}, {"now", &n.Now, o.Now}, {"why", &n.Why, o.Why}, {"where", &n.Where, strings.Join(o.Where, "; ")}} {
+	}{{"name", &n.Name, o.Name}, {"state", &n.State, o.State}, {"now", &n.Now, o.Now}, {"why", &n.Why, o.Why}, {"where", &n.Where, strings.Join(o.Where, "; ")}, {"needs", &n.Needs, strings.Join(o.Needs, " ")}} {
 		old := *f.to
 		was, meant := o.Was[f.name]
+		clearNeeds := f.name == "needs" && o.Needs != nil
 		switch {
-		case f.val == old || f.val == "" && (!meant || by != "user") || f.name == "state" && f.val != "" && !slices.Contains(states, f.val):
+		case f.val == old || f.val == "" && !clearNeeds && (!meant || by != "user") || f.name == "state" && f.val != "" && !slices.Contains(states, f.val):
 			continue
 		case meant && was != old && by != "user": // whoever has changed it since knew more
 			continue

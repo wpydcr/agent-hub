@@ -47,7 +47,7 @@ func onStage(t *testing.T) *stage {
 	st := &stage{t: t, root: t.TempDir()}
 	os.MkdirAll(filepath.Join(st.root, ".git"), 0o755)
 	st.path = filepath.Join(st.root, "record.jsonl")
-	st.h = host{name: "claude", read: readClaude, origin: func(string, []Event) ([]string, string) { return nil, "" }, exe: func() string { return "x" }, hold: 3 * time.Second, stop: 3 * time.Second,
+	st.h = host{name: "claude", read: readClaude, origin: func(string, []Event) ([]string, string) { return nil, "" }, exe: func() string { return "x" }, stop: 3 * time.Second,
 		kind: claudeKind, shows: claude.shows, draw: claude.draw, opens: claude.opens, ask: func(ctx context.Context, _ State, _, _, prompt, input string) (string, error) {
 			st.calls.Add(1)
 			st.asked.Store(prompt + input)
@@ -163,7 +163,7 @@ func goalBrief(job, quote string) string {
 
 func onCodex(t *testing.T) *stage {
 	st := onStage(t)
-	st.h.read, st.h.kind, st.h.origin, st.h.silent, st.h.wait, st.h.delivered, st.h.shows, st.h.room, st.h.opens, st.h.alarm, st.h.reports, st.h.draw = readCodex, codexKind, originCodex, true, codex.wait, cxDelivered, codex.shows, codex.room, codex.opens, codex.alarm, codex.reports, codex.draw
+	st.h.read, st.h.kind, st.h.origin, st.h.silent, st.h.wait, st.h.delivered, st.h.shows, st.h.room, st.h.opens, st.h.alarm, st.h.child, st.h.draw = readCodex, codexKind, originCodex, true, codex.wait, cxDelivered, codex.shows, codex.room, codex.opens, codex.alarm, codex.child, codex.draw
 	os.WriteFile(st.path, []byte(`{"type":"session_meta","payload":{"id":"s1"}}`+"\n"), 0o600)
 	return st
 }

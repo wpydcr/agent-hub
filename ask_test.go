@@ -80,20 +80,34 @@ func TestSessionAsks(t *testing.T) {
 			t.Errorf("%s: an ask.js from before, which knows nothing else, is asked %q", work, got["prompt"])
 		}
 		if n := left(dir); n != 0 {
-			t.Errorf("%s: %d files are left", work, n)
+			files, _ := os.ReadDir(dir)
+			t.Errorf("%s: %d files are left: %v", work, n, files)
 		}
 	}
 }
 
 // It takes long, and by then something new has overtaken the question. The session has to see that nobody waits, or they pay for the answer.
 func TestSessionAsksNoLonger(t *testing.T) {
-	taken := make(chan bool, 1)
-	dir := inSession(t, func(_ map[string]string, said string) { os.WriteFile(said, nil, 0o600); taken <- true })
 	ctx, stop := context.WithCancel(t.Context())
-	go func() { <-taken; stop() }()
+	defer stop()
+	closed := make(chan struct{})
+	dir := inSession(t, func(_ map[string]string, said string) {
+		defer close(closed)
+		f, err := os.Open(strings.TrimSuffix(said, "said") + "ask")
+		if err != nil {
+			t.Error(err)
+			stop()
+			return
+		}
+		defer f.Close()
+		os.WriteFile(said, nil, 0o600)
+		stop()
+		time.Sleep(100 * time.Millisecond) // the session is still reading when cancellation arrives
+	})
 	if _, err := askClaude(ctx, State{ID: "s1"}, "m", "low", "Answer in a word.", "Paint the boat?"); err == nil {
 		t.Error("an answer from nowhere")
 	}
+	<-closed
 	if calls.Wait(); left(dir) != 0 {
 		t.Error("the question still stands there")
 	}

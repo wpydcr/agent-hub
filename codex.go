@@ -16,14 +16,14 @@ import (
 
 // Codex's side of the hooks.
 var codex = host{
-	name: "codex", call: codexCall, answer: codexAnswer, read: readCodex, records: cxRecords, origin: originCodex, calls: cxInOut, ask: askCodex, kind: codexKind, opens: cxOpens,
+	child: cxChild,
+	name:  "codex", call: codexCall, answer: codexAnswer, read: readCodex, records: cxRecords, origin: originCodex, calls: cxInOut, ask: askCodex, kind: codexKind, opens: cxOpens,
 	exe: func() string {
 		p, _ := exec.LookPath("codex")
 		return firstOf(ancestor("codex"), p)
 	},
-	silent: true, wait: "wait_agent", reports: "send_message_to_thread", alarm: cxAlarm, delivered: cxDelivered, self: func() string { exe, _ := os.Executable(); return cxRun(exe) }, shows: "news before stop",
-	room: 4500,             // arbitrary: it puts what is longer than about 2,500 tokens into a file and shows the ends
-	hold: 25 * time.Second, // in code mode the model takes control back after about 30
+	silent: true, wait: "wait_agent", alarm: cxAlarm, delivered: cxDelivered, self: func() string { exe, _ := os.Executable(); return cxRun(exe) }, shows: "news before stop",
+	room: 4500, byteRoom: cxMost, // arbitrary: it puts what is longer than about 2,500 tokens into a file and shows the ends
 	stop: 52 * time.Second, // leave room for startup and the reply inside the 60 second hook
 }
 
@@ -76,21 +76,16 @@ func codexCall(raw []byte) (Call, error) {
 	return c, nil
 }
 
-// In code mode a refusal is an exception in a script that the model has written, and in real records one script in seven catches it.
-// So what the model has to read goes beside it, where no script gets to it, and the refusal only says that it is there.
 func codexAnswer(c Call, a Answer) (stdout []byte, stderr string, exit int) {
 	out, spec := cxObject{}, cxObject{}
 	if a.Show != "" {
 		out["systemMessage"] = a.Show
 	}
-	if text := a.Deny + a.Tell; text != "" && c.Event != "stop" && c.Event != "interrupt" {
+	if text := a.Tell; text != "" && c.Event != "stop" && c.Event != "interrupt" {
 		spec["additionalContext"] = cxWhole(text)
 	}
-	switch {
-	case a.Wake != "":
+	if a.Wake != "" {
 		out["decision"], out["reason"] = "block", cxWhole(a.Wake)
-	case a.Deny != "":
-		spec["permissionDecision"], spec["permissionDecisionReason"] = "deny", "agent-hub held this back: read its message first"
 	}
 	if len(spec) > 0 {
 		spec["hookEventName"] = map[string]string{"start": "SessionStart", "news": "UserPromptSubmit", "before": "PreToolUse", "after": "PostToolUse", "helper": "SubagentStart"}[c.Event]

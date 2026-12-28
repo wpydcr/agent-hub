@@ -107,7 +107,7 @@ func cover(s string) (out string, found []string) {
 }
 
 // hide takes them out of whatever may be quoted later on, and the same ones out of all the rest.
-func hide(evs []Event) {
+func hide(evs []Event, replies ...*string) {
 	var known []string
 	for i := range evs {
 		if e := &evs[i]; e.human() || e.Kind == "peer" || e.Kind == "goal" {
@@ -123,6 +123,9 @@ func hide(evs []Event) {
 		return
 	}
 	r := strings.NewReplacer(known...)
+	for _, reply := range replies {
+		*reply = r.Replace(*reply)
+	}
 	for i := range evs {
 		e := &evs[i]
 		if e.Kind != "edit" && e.Kind != "read" { // where a file is, the program has to know itself; what goes out is covered once more

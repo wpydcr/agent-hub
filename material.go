@@ -36,6 +36,7 @@ const (
 
 type Material struct {
 	Events   []Event  // the whole conversation, oldest first
+	Project  string   // project records for reference, never a source of assignments
 	Parent   []Event  // the session that launched this one
 	Kept     []string // the user's words from other work that still count
 	Here     []Event  // what they said in earlier sessions on this project
@@ -724,7 +725,7 @@ func (m Material) text(moment string) string {
 	if m.Since != nil {
 		room /= 2 // the map is about what came of it
 	}
-	acts := latest(did, m.Looked, room)
+	acts := latest(did, m.Looked, room, true)
 	sec("The session's latest actions (oldest first; dispatch is what it gave others to do; - and + are the lines that went out of a file and came into it; … is where the program has cut; each result is the end of the raw output)", acts...)
 	open := ""
 	for _, e := range m.Events {
@@ -790,16 +791,30 @@ func (m Material) minimalText(moment string) string {
 		}
 		b.WriteString("# " + title + "\n" + body + "\n\n")
 	}
+	opened := firstOf(m.OpenedBy, "user")
+	if task(m.Events) != nil || filepath.IsAbs(opened) {
+		opened = "launching session"
+	}
+	if opened == "user" {
+		section("Session", "Main session. OpenedBy: user")
+	} else {
+		section("Session", "Child session. OpenedBy: "+opened)
+	}
 	if m.Goal != nil {
 		section("The fixed goal", m.Goal.String())
 	}
 	var userWords []string
 	for i, e := range assignments(m.Events) {
 		by := "user"
-		if e.Kind == "goal" {
+		switch e.Kind {
+		case "goal":
 			by = "goal set by user in app"
-		} else if e.Kind == "peer" {
+		case "peer":
 			by = "assignment from launching session"
+		case "answer":
+			by = "user answer"
+		case "reject":
+			by = "user refusing an action"
 		}
 		if m.Goal != nil && e.At.After(m.Goal.At) {
 			by += ", new"
@@ -807,30 +822,26 @@ func (m Material) minimalText(moment string) string {
 		userWords = append(userWords, fmt.Sprintf("[%d, %s] %s", i+1, by, e.Text))
 	}
 	section("User words and assignments in this session, oldest first", strings.Join(userWords, "\n"))
+	for _, facts := range []string{workEvidence(m.Events), m.Project} {
+		if facts = strings.TrimSpace(facts); facts != "" {
+			b.WriteString(facts + "\n\n")
+		}
+	}
+	if moment != atNews {
+		// Delegation is shown once, with its outcome and owner.
+		section("Observed actions", strings.Join(latest(m.Events, m.Looked, 12000, false), "\n"))
+	}
 	switch moment {
 	case atNews:
-		if files := handed(m.Events, m.Dir); len(files) > 0 {
-			section("Named files", strings.Join(files, "\n"))
-		}
-		if m.Goal != nil {
-			if actions := latest(m.Events, m.Looked, 12000); len(actions) > 0 {
-				section("Observed actions", strings.Join(actions, "\n"))
-			}
-		}
 		if m.Goal == nil {
+			if files := handed(m.Events, m.Dir); len(files) > 0 {
+				section("Named files", strings.Join(files, "\n"))
+			}
 			section("Now", "Has this session been given work?")
-		} else {
-			section("Now", "Check the new messages against the fixed goal.")
 		}
 	case atTimer:
-		if actions := latest(m.Events, m.Looked, 12000); len(actions) > 0 {
-			section("Observed actions", strings.Join(actions, "\n"))
-		}
-		section("Now", "The session has been working for about ten minutes. Check drift and large independent work in the main session.")
+		section("Now", "The session is working. Check its progress and what remains unassigned.")
 	case atStop:
-		if actions := latest(m.Events, m.Looked, 12000); len(actions) > 0 {
-			section("Observed actions", strings.Join(actions, "\n"))
-		}
 		last := ""
 		for _, e := range m.Events {
 			if e.human() || e.Kind == "goal" && e.From == "user" {
@@ -841,15 +852,11 @@ func (m Material) minimalText(moment string) string {
 			}
 		}
 		section("Last reply (complete)", firstOf(last, "(none in the record)"))
-		section("Program facts", fmt.Sprintf("write permission: %t\nOpenedBy: %s", m.Writable, firstOf(m.OpenedBy, "user")))
+		section("Program facts", fmt.Sprintf("write permission: %t", m.Writable))
 		if m.Asks {
 			section("Now", "The session is about to ask the user the question above.")
 		} else {
-			section("Now", "The session is stopped. Decide only whether the delivered result satisfies the fixed goal.")
-		}
-	default:
-		if actions := latest(m.Events, m.Looked, 12000); len(actions) > 0 {
-			section("Observed actions", strings.Join(actions, "\n"))
+			section("Now", "The session has stopped.")
 		}
 	}
 	return b.String()
@@ -903,7 +910,7 @@ func passed(evs []Event) (lines []string) {
 // latest is what the session did last, what came of it and what it has looked at since. What nobody has looked at yet is there
 // with all that it ran, changed or told others, whatever the session calls it: what goes against the user's words shows nowhere
 // else. When there is not enough room the longest give way first, and when there are too many the oldest go. The rest is there in brief.
-func latest(evs []Event, looked time.Time, room int) (lines []string) {
+func latest(evs []Event, looked time.Time, room int, includeDispatch bool) (lines []string) {
 	type act struct{ name, body, end string }
 	var did []act
 	var opened []string
@@ -916,9 +923,10 @@ func latest(evs []Event, looked time.Time, room int) (lines []string) {
 		opened = nil
 	}
 	known := func(e Event) bool { return !looked.IsZero() && !e.At.After(looked) }
+	action := func(e Event) bool { return e.acts() && (includeDispatch || e.Kind != "dispatch") }
 	from, again := len(evs), map[string]bool{}
 	for n := 0; from > 0 && (n < 20 || n < actsSeen && !known(evs[from-1])); from-- { // arbitrary
-		if evs[from-1].acts() {
+		if action(evs[from-1]) {
 			n++
 		}
 	}
@@ -932,7 +940,7 @@ func latest(evs []Event, looked time.Time, room int) (lines []string) {
 			}
 			opened = append(opened, found)
 		}
-		if !e.acts() {
+		if !action(e) {
 			continue
 		}
 		then()
@@ -973,7 +981,7 @@ func latest(evs []Event, looked time.Time, room int) (lines []string) {
 		lines = append(lines, a.name+trim(a.body, each)+a.end)
 	}
 	lines = fit(lines, room*6/5, 0, 0) // arbitrary: the marks where something was cut and the ends of lines take room too
-	if slices.ContainsFunc(evs[:from], func(e Event) bool { return e.acts() && !known(e) }) {
+	if slices.ContainsFunc(evs[:from], func(e Event) bool { return action(e) && !known(e) }) {
 		lines = slices.Insert(lines, 0, "… older actions left out …")
 	}
 	return lines

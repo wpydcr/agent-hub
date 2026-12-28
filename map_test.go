@@ -104,7 +104,9 @@ func TestOldFindingsStay(t *testing.T) {
 func TestMapWhileItGoesOn(t *testing.T) {
 	st := onStage(t)
 	st.reply.Store(moveBrief)
-	st.call("news", Call{User: true, Text: "We have to open by March. Move the clinic."})
+	st.types("We have to open by March. Move the clinic.")
+	st.busy.Wait()
+	st.reply.Store(`{"leave":false,"quote":"Move the clinic","missing":"Boxes","action":"Move the boxes."}`)
 	st.write("todo.md")
 	st.call("batch", Call{})
 	back := func() {
@@ -127,7 +129,10 @@ func TestMapWhileItGoesOn(t *testing.T) {
 		want int32
 	}{{"sent back, two hours after the last time", 2 * time.Hour, back, 1}, {"sent back, ten minutes after", 10 * time.Minute, back, 0},
 		{"still at it, two hours after", 2 * time.Hour, look, 1}, {"still at it, ten minutes after", 10 * time.Minute, look, 0}} {
-		change("claude", "s1", func(s *State) { s.Grew, s.Acted, s.Woken = time.Now().Add(-x.grew), time.Now(), 0 })
+		change("claude", "s1", func(s *State) {
+			s.Grew, s.Acted = time.Now().Add(-x.grew), time.Now()
+			s.Woken, s.Reviewed, s.Feedback = 0, "", nil
+		})
 		st.grown.Store(0)
 		x.do()
 		if st.busy.Wait(); st.grown.Load() != x.want {
@@ -152,7 +157,7 @@ func TestSameNumberElsewhere(t *testing.T) {
 	}
 }
 
-// A host hands on only so much when a session or a helper begins. The part it is at gives way from its oldest end until it fits.
+// Only the session gets the map. The part it is at gives way from its oldest end until it fits.
 // When there is no room at all it comes with the next brief.
 func TestPartFitsTheStart(t *testing.T) {
 	for name, on := range map[string]func(*testing.T) *stage{"claude": onStage, "codex": onCodex} {
@@ -172,8 +177,8 @@ func TestPartFitsTheStart(t *testing.T) {
 			if n := len([]rune(tell)); n > cmp.Or(st.h.room, roomMax) {
 				t.Errorf("%s: %d characters, more than the host hands on", name, n)
 			}
-			if help := st.call("helper", Call{Agent: "a1"}).Tell; demands == 1 && !strings.Contains(help, newest) {
-				t.Errorf("%s: the helper is about to try it again: %s", name, help)
+			if help := st.call("helper", Call{Agent: "a1"}).Tell; strings.Contains(help, "glossy paper") {
+				t.Errorf("%s: the project history leaked into a helper: %s", name, help)
 			}
 			if !strings.Contains(tell, newest) {
 				if demands == 1 {
@@ -184,7 +189,7 @@ func TestPartFitsTheStart(t *testing.T) {
 				st.reply.Store(string(text))
 				st.call("news", Call{User: true, Text: "And the till."})
 				st.busy.Wait()
-				if a := st.write("labels.svg"); a.Deny != "" || !strings.Contains(a.Tell, newest) {
+				if a := st.write("labels.svg"); !strings.Contains(a.Tell, newest) {
 					t.Errorf("%s, %d demands: it was cut off, and it counts as given: %s", name, demands, a.Tell)
 				}
 			}

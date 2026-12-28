@@ -357,7 +357,7 @@ func TestCodexAnswer(t *testing.T) {
 		a    Answer
 		want []string
 	}{
-		{before, Answer{Deny: "count first", Show: "You want: an order"}, []string{`"permissionDecision":"deny"`, `"additionalContext":"count first"`, `"systemMessage":"You want: an order"`}},
+		{before, Answer{Tell: "count first", Show: "You want: an order"}, []string{`"additionalContext":"count first"`, `"systemMessage":"You want: an order"`}},
 		{stop, Answer{Wake: "two shelves are still open"}, []string{`"decision":"block"`, `"reason":"two shelves are still open"`}},
 	} {
 		out, _, exit := codexAnswer(x.c, x.a)
@@ -373,28 +373,20 @@ func TestCodexAnswer(t *testing.T) {
 	if out, _, _ := codexAnswer(cxIn(t, "SubagentStart", nil), Answer{Tell: "their words"}); !strings.Contains(string(out), `"hookEventName":"SubagentStart"`) || !strings.Contains(string(out), "their words") {
 		t.Errorf("a helper begins without the user's words: %s", out)
 	}
-	if out, _, _ := codexAnswer(before, Answer{Allow: true}); len(out) > 0 {
-		t.Errorf("an allow without new input is not supported here, yet %s", out)
+	if out, _, _ := codexAnswer(before, Answer{}); len(out) > 0 {
+		t.Errorf("empty advice produced %s", out)
 	}
 	if out, _, _ := codexAnswer(stop, Answer{Tell: "by the way"}); len(out) > 0 {
 		t.Errorf("a stop has no room for context, yet %s", out)
 	}
 }
 
-// In code mode a refusal is an exception in the model's own script. One that catches it goes on, and the model never sees what was
-// in it. So what the model has to read goes beside it, once, and in the refusal there is just a word that sends it there.
-func TestCodexScriptSwallows(t *testing.T) {
-	brief := "agent-hub held this back so that you read this first.\n\nWhat they want: Forty chairs in the barn by Friday"
-	out, _, _ := codexAnswer(cxIn(t, "PreToolUse", nil), Answer{Deny: brief})
-	var got struct {
-		Hook struct{ AdditionalContext, PermissionDecision, PermissionDecisionReason string } `json:"hookSpecificOutput"`
-	}
-	json.Unmarshal(out, &got)
-	if got.Hook.AdditionalContext != brief || got.Hook.PermissionDecision != "deny" {
-		t.Errorf("a script that catches the refusal keeps it from the model: %s", out)
-	}
-	if r := got.Hook.PermissionDecisionReason; r == "" || strings.Contains(r, "chairs") || len(r) > 100 {
-		t.Errorf("where nothing is caught the model reads both, and the same twice: %q", r)
+func TestAdviceLeavesPermissionsToHost(t *testing.T) {
+	for _, h := range []host{codex, claude} {
+		out, _, exit := h.answer(Call{Event: "before"}, Answer{Tell: "Count the chairs."})
+		if exit != 0 || strings.Contains(string(out), "permissionDecision") || !strings.Contains(string(out), "Count the chairs.") {
+			t.Errorf("%s: %s", h.name, out)
+		}
 	}
 }
 
@@ -407,7 +399,7 @@ func TestCodexWhole(t *testing.T) {
 	long += "\nIf what you were about to do is part of that, do it again.\nIt is kept in a file."
 	short := "What they want: " + strings.Repeat("soup ", 1900) + "\nand bread"
 	for event, a := range map[string]func(string) Answer{
-		"PreToolUse":   func(s string) Answer { return Answer{Deny: s} },
+		"PreToolUse":   func(s string) Answer { return Answer{Tell: s} },
 		"SessionStart": func(s string) Answer { return Answer{Tell: s} },
 		"Stop":         func(s string) Answer { return Answer{Wake: s} },
 	} {
@@ -487,7 +479,7 @@ func TestCodexTools(t *testing.T) {
 		item("1", "js", `{"title":"Fill in the order form","code":"await page.fill('#sacks', '40')"}`, "completed", "40 sacks"),
 		item("2", "github.fetch_file", `{"path":"README.md"}`, "completed", "text"),
 		item("3", "place_order", `{"item":"flour"}`, "failed", "the shop is closed"),
-		item("4", "send_message_to_thread", `{"threadId":"t9","prompt":"Order the flour"}`, "completed", "ok"),
+		strings.Replace(item("4", "send_message_to_thread", `{"threadId":"t9","prompt":"Order the flour"}`, "completed", "ok"), `"server":"x"`, `"server":"codex_app"`, 1),
 		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"x","last_agent_message":null,"error":{"message":"Selected model is at capacity.","codex_error_info":"server_overloaded"}}}`))
 	if len(a) != 5 || a[0].Kind != "use" || !strings.Contains(a[0].title(), "Fill in the order form") || a[0].Out != "40 sacks" || a[1].Kind != "use" || !a[2].acts() || a[2].OK == nil || *a[2].OK || a[2].Out != "the shop is closed" || a[3].Kind != "dispatch" || a[3].To != "t9" || a[4].Kind != "error" || a[4].Text != "Selected model is at capacity." {
 		t.Fatalf("%+v", a)

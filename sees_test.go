@@ -237,7 +237,7 @@ func TestLooksAreKept(t *testing.T) {
 		t.Fatal("what it read or what it said is not there, or a key is:", l)
 	}
 	for i := range looksMax {
-		st.call("news", Call{Text: fmt.Sprint("<task-notification> box ", i, " is packed")})
+		st.types(fmt.Sprint("Include box ", i))
 		st.busy.Wait()
 	}
 	if l := kept(); len(l) != looksMax || strings.Contains(strings.Join(l, "\n"), "Whether the lease allows a clinic") {
@@ -384,7 +384,7 @@ func TestRefusalReachesHelpers(t *testing.T) {
 	st.line(cxObject{"type": "user", "timestamp": now(), "toolDenialKind": "user-rejected", "message": cxObject{"content": []any{cxObject{"type": "tool_result", "tool_use_id": "c1", "is_error": true, "content": "Rejected. To tell you how to proceed, the user said:\nThe old sign stays"}}}})
 	do := func() string {
 		st.busy.Wait()
-		return st.call("before", Call{Agent: "a1", Tool: "Write", Input: cxObject{"file_path": "b.md"}}).Deny
+		return st.call("before", Call{Agent: "a1", Tool: "Write", Input: cxObject{"file_path": "b.md"}}).Tell
 	}
 	if a, b := do(), do(); !strings.Contains(a+b, "The old sign stays") {
 		t.Error("the helper takes the old sign down:", a, b)

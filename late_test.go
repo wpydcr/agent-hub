@@ -7,17 +7,13 @@ import (
 	"time"
 )
 
-// What the outsider has written is of use only when the session gets to read it. On Codex the stop hook has to go before an answer may
-// be there, nothing wakes the session after that, and only what the user types runs a hook.
-
-const dinnerDue = "A menu without nuts" // what the look at the stop finds
-
-// late is a session that said a word and stopped. Its reply was read when the stop hook had gone already.
+// A late review belongs to a reply the user already has.
 func late(t *testing.T, on func(*testing.T) *stage) *stage {
 	st := on(t)
 	st.says(map[string]string{"news": dinnerBrief, "stop": dinnerBrief, "letter": `{"changes": false}`})
 	st.call("news", Call{User: true, Order: true, Text: "The dinner: no nuts, in anything"})
 	st.busy.Wait()
+	st.write("menu.md")
 	st.delay, st.h.stop = 500*time.Millisecond, 100*time.Millisecond
 	if a := st.call("stop", Call{Text: "The dinner is as good as ready."}); a.Wake != "" {
 		t.Fatal("somebody has read it in time, so this tries nothing:", a.Wake)
@@ -26,35 +22,15 @@ func late(t *testing.T, on func(*testing.T) *stage) *stage {
 	return st
 }
 
-// It comes with whatever they type next, and once.
-func TestLateWithTheirNextWords(t *testing.T) {
-	for name, on := range map[string]func(*testing.T) *stage{"claude": onStage, "codex": onCodex} {
-		t.Run(name, func(t *testing.T) {
-			st := late(t, on)
-			st.says(map[string]string{"news": `{"leave": true}`, "stop": `{"leave": true}`})
-			a := st.call("news", Call{User: true, Order: true, Text: "Thanks. And how is the hall?"})
-			if !strings.Contains(a.Tell, dinnerDue) || !strings.Contains(a.Tell, "No nuts anywhere") || a.Deny != "" {
-				t.Errorf("it does not hear what was found after it had stopped: %+v", a)
-			}
-			if !strings.Contains(a.Show, "Dinner without nuts") && !strings.Contains(strings.Join(st.state().Lines, ""), "Dinner without nuts") {
-				t.Error("and they do not see how they are understood:", a.Show)
-			}
-			st.busy.Wait()
-			if a := st.write("hall.md"); a.Deny != "" {
-				t.Error("held back for what it has read already:", a.Deny)
-			}
-			if a := st.call("news", Call{User: true, Order: true, Text: "And the band?"}); a.Tell != "" {
-				t.Error("told twice:", a.Tell)
-			}
-			st.busy.Wait()
-			change("claude", "s1", func(s *State) {
-				s.N, s.Brief.Off = s.N+1, &Course{Hand: many[Hand]{{What: "Folding the four hundredth napkin", Course: "lost sight"}}}
-			})
-			if a := st.call("news", Call{User: true, Order: true, Text: "And the cake?"}); !strings.Contains(a.Tell, "four hundredth napkin") {
-				t.Error("it had come off what they want, and never hears of it:", a.Tell)
-			}
-			st.busy.Wait()
-		})
+func TestExpiredReviewCannotReopenWork(t *testing.T) {
+	for _, on := range []func(*testing.T) *stage{onStage, onCodex} {
+		st := late(t, on)
+		st.says(map[string]string{"letter": `{"size":"answer"}`})
+		a := st.call("news", Call{User: true, Text: "What time does the hall close?"})
+		if strings.Contains(a.Tell, "No nuts anywhere") || st.state().Woken != 0 {
+			t.Errorf("a late review got through: %+v", a)
+		}
+		st.busy.Wait()
 	}
 }
 

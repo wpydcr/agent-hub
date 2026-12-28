@@ -23,6 +23,7 @@ h1 { font-size:22px; margin:18px 20px 2px } .why { margin:0 20px 14px; color:var
 .fold { align-self:flex-start; margin:14px 0 0 8px; color:var(--dim); font-size:13px; border:1px solid var(--line); border-radius:10px; padding:0 8px; background:var(--card) }
 aside { width:400px; flex:none; position:sticky; top:0; max-height:100vh; overflow:auto; background:var(--card); border-left:1px solid var(--line); padding:14px 18px 40px } aside label { display:block; color:var(--dim); font-size:12.5px; margin-top:8px } aside input,aside textarea,aside select { width:calc(100% + 9px); margin-left:-9px; font-size:15px; color:var(--ink); border:1px solid transparent; border-radius:6px; background:none; padding:2px 8px } aside option { background:var(--card) } aside :is(input,textarea,select):is(:hover,:focus),aside .put { border-color:var(--line); background:var(--bg) } aside [data-k=Name] { font-size:19px; font-weight:600 } aside [data-k=State] { color:var(--c); font-weight:600 } aside textarea { resize:none; min-height:1.9em; field-sizing:content }
 .go { background:var(--doing); color:#fff; padding:5px 14px; border-radius:6px; margin-top:8px } .go:disabled { display:none } .x { float:right; color:var(--dim); font-size:20px; line-height:1 }
+aside .need { display:block; color:var(--doing); overflow-wrap:anywhere } aside .need:hover { text-decoration:underline } .log .decision { border-color:var(--ink) } .log .decision small { font-weight:600 }
 .log { list-style:none; padding:0; margin:14px 0 0 } .log li { border-left:2px solid var(--line); padding:0 0 12px 12px } .log small { color:var(--dim); display:block } .log .note { border-color:var(--doing) } .log .edit { color:var(--dim) }
 .files { display:flex; gap:16px; padding:18px 20px } .files nav { width:300px; flex:none } .files nav button { display:block; width:100%; padding:6px 10px; border-radius:6px; overflow-wrap:anywhere } .files nav button.on { background:var(--hit) } .files nav small { display:block; color:var(--dim) } .files div { flex:1 } .files textarea { width:100%; height:calc(100vh - 170px); font:13.5px/1.55 ui-monospace,Consolas,"Microsoft YaHei",monospace; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px }
 .say { margin:60px auto; max-width:460px; text-align:center; color:var(--dim) } #bar { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); background:var(--ink); color:var(--bg); border-radius:8px; padding:8px 16px } #bar:empty { display:none }
@@ -94,7 +95,8 @@ const heard = () => Object.entries(HOST).filter(([h]) => h in D.Heard).map(([h, 
 const deaf = () => Object.entries(D.Deaf).map(([h, ago]) => $('div', { style: color('broken') }, $('b', {}, HOST[h][0] + ' is at work, but agent-hub does not hear it'), $('small', {}, `A session there did something ${ago}, and no hook ran. ` + HOST[h][1]())))
 const sum = list => [...Object.keys(WORD), 'more'].map(s => [list.filter(n => (WORD[state(n)] ? state(n) : 'more') === s).length, word(s)]).filter(([k]) => k).map(p => p.join(' ')).join(', ')
 function branch(n, deep) {
-  const k = kids(n.ID), gone = state(n) === 'dropped', shut = folded[n.ID] ?? (gone || deep >= 3 || deep > 0 && all(n).every(m => ['works', 'dropped'].includes(state(m)))), w = who(n.ID), notes = (n.Log || []).filter(e => e.Kind === 'note').length
+  const k = kids(n.ID), gone = state(n) === 'dropped', w = who(n.ID), notes = (n.Log || []).filter(e => e.Kind === 'note').length
+  const shut = (folded[n.ID] ?? (gone || deep >= 3 || deep > 0 && all(n).every(m => ['works', 'dropped'].includes(state(m))))) && (!open || !all(n).some(m => m.ID === open))
   return $('div', { class: 'branch' },
     $('button', { class: 'card' + (n.ID === open ? ' on' : '') + (gone ? ' off' : '') + (k.length && !shut ? ' up' : ''), style: color(state(n)), onclick: () => pick(n.ID) }, $('b', {}, n.Name), $('span', {}, n.Now),
       $('small', {}, $('span', { class: 'st' }, word(state(n))), w.length ? $('span', { class: 'live' }, w.length + ' at it') : '', notes ? notes + ' ✎' : '')),
@@ -105,6 +107,7 @@ function pick(id) {
   dirty = false; open = open === id ? '' : id
   tab = (top()[1].find(n => all(n).some(m => m.ID === id)) || { ID: tab }).ID
   draw()
+  document.querySelector('.card.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
 function panel(n) {
   const f = {}, was = {}, changed = as => Object.fromEntries(Object.keys(f).filter(k => f[k].value !== was[k]).map(as))
@@ -114,9 +117,14 @@ function panel(n) {
   const note = $('textarea', { class: 'put', placeholder: 'Whoever is at work on this gets it at once', oninput: check }), put = $('button', { class: 'go', disabled: true, onclick: () => send({ Do: 'note', ID: n.ID, Text: note.value }) }, 'Leave note')
   return $('aside', { style: color(n.State) }, $('button', { class: 'x', title: 'Close', onclick: () => pick(n.ID) }, '×'), $('small', { style: 'color:var(--dim)' }, n.ID),
     field('Name', 'What it is', $('input')), field('State', 'State', $('select', {}, [...new Set(['', ...Object.keys(WORD), n.State])].map(s => $('option', { value: s }, word(s) || '—')))),
-    field('Now', 'Where it stands', $('textarea')), field('Why', 'What it is for, and when it is good enough', $('textarea')), field('Where', 'Where to find it', $('textarea')), save,
+    field('Now', 'Where it stands', $('textarea')), field('Why', 'What it is for, and when it is good enough', $('textarea')), field('Where', 'Where to find the result or evidence', $('textarea')), save,
+    n.Needs.length > 0 && $('label', {}, 'Depends on'), n.Needs.map(id => {
+      const dep = D.Nodes.find(m => m.ID.toLowerCase() === id.toLowerCase())
+      return dep ? $('button', { class: 'need', onclick: () => pick(dep.ID) }, [dep.ID + ' ' + dep.Name, word(state(dep))].filter(Boolean).join(' · ')) : $('div', {}, id + ' (missing)')
+    }),
+    who(n.ID).map(s => $('div', { class: 'live' }, (s.Child ? 'Child session' : 'Main session') + ' · ' + s.Name)),
     $('label', {}, 'Leave a note', note), put,
-    $('ul', { class: 'log' }, (n.Log || []).slice().reverse().map(e => $('li', { class: e.Kind }, $('small', {}, [{ tried: 'tried', note: 'note', edit: 'changed' }[e.Kind], e.Kind && new Date(e.At).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }), e.By].filter(Boolean).join(', ')), e.Text))))
+    $('ul', { class: 'log' }, (n.Log || []).slice().reverse().map(e => $('li', { class: e.Kind }, $('small', {}, [e.Kind === 'edit' ? 'changed' : e.Kind, e.Kind && new Date(e.At).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }), e.By].filter(Boolean).join(', ')), e.Text))))
 }
 async function send(op, was) { try { await call('/edit', { Root: D.Root, Op: op, Was: was }); dirty = false; await pull(true) } catch (e) { say(e.message) } }
 function drawFiles() {

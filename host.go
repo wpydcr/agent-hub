@@ -67,12 +67,10 @@ func (j Job) name() string { return short(veil(j.What), 100, 0) }
 
 // Answer is what the hook gives back.
 type Answer struct {
-	Deny  string // before: the action does not run, the model reads this
-	Tell  string // the model reads this
-	Show  string // one line for the user
-	Allow bool   // before: no permission prompt
-	Wake  string // stop: go on, with this text
-	Halt  bool   // stop: stay stopped, whatever else wants it to go on
+	Tell string // the model reads this
+	Show string // one line for the user
+	Wake string // stop: go on, with this text
+	Halt bool   // stop: stay stopped, whatever else wants it to go on
 }
 
 // host is everything that differs between Claude Code and Codex.
@@ -84,6 +82,7 @@ type host struct {
 	// records are all that the host has kept, of any project, but not those of helpers.
 	records func() []string
 	origin  func(path string, evs []Event) (earlier []string, parent string)
+	child   func(path string) bool // the host opened this session for another one
 	// ask makes one call to the outsider: no tools, no history, no plugins. The prompt is ours and goes where the host puts its own
 	// instructions, never into the message with the material: see apart.
 	ask func(ctx context.Context, s State, model, effort, prompt, material string) (string, error)
@@ -107,8 +106,6 @@ type host struct {
 	mute bool
 	// wait is its tool to wait for helpers, where none of them gets a session going again that has stopped.
 	wait string
-	// reports is its tool to write to the session that launched it, where the host does not tell that one when this one stops.
-	reports string
 	// leaves tells whether the host has put a conversation away since that was asked for: closed it, or gone on with another one. What a
 	// stop hook says after that would land in that other one. nil: nobody can tell.
 	leaves func(session string) (left func() bool)
@@ -123,11 +120,12 @@ type host struct {
 	// settle does what has to be done once on this computer and returns what to tell the user. May be nil.
 	settle func() string
 	// self is how a session there calls this program. nil: by its name.
-	self  func() string
-	shows string        // the events at which a line for the user gets to them
-	room  int           // how much of what a session gets when it begins the host hands on in one piece; 0: roomMax
-	hold  time.Duration // longest a hook may hold an action
-	stop  time.Duration // longest the stop hook waits for the verdict
+	self     func() string
+	shows    string // the events at which a line for the user gets to them
+	room     int    // how much of what a session gets when it begins the host hands on in one piece; 0: roomMax
+	byteRoom int    // additional byte limit for context that must arrive intact, if any
+
+	stop time.Duration // longest the stop hook waits for the verdict
 	// alone tells that nobody sits in front of a session, so that nobody stands by there for idle: a host that ends waits for its hooks.
 	// nil: nobody can tell.
 	alone func(session string) bool

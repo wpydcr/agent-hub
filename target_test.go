@@ -30,10 +30,14 @@ func TestGoalIgnoresForkRetainsCompact(t *testing.T) {
 
 func TestGoalUsesCurrentStopText(t *testing.T) {
 	const old = "Here is the summary"
-	evs := []Event{{Kind: "say", Text: old}, {Kind: "user", Text: "Add dates"}, {Kind: "say", Text: "Checking"}}
-	evs = withNews(evs, []News{{Kind: "stop", Text: old}})
-	if evs[len(evs)-1].Text != old {
-		t.Error("the current final reply was lost because it appeared in a previous turn")
+	st := onStage(t)
+	st.types("Add dates")
+	st.busy.Wait()
+	change(st.h.name, "s1", func(s *State) { s.Brief = Brief{Goal: &Goal{Quote: "Add dates", Job: "Add dates"}} })
+	st.line(cxObject{"type": "assistant", "timestamp": now(), "message": cxObject{"content": []any{cxObject{"type": "text", "text": "Checking"}}}})
+	st.call("stop", Call{Text: old})
+	if !strings.Contains(st.asked.Load().(string), "# Last reply (complete)\n"+old) {
+		t.Error("missing hook reply")
 	}
 }
 
@@ -68,8 +72,8 @@ func TestGoalCanResume(t *testing.T) {
 	for _, tc := range []struct{ text, reply, want string }{
 		{"Include tea", `{"switch":""}`, ""},
 		{other, `{"switch":"Buy a car","tell_them":"Open a new session."}`, other},
-		{"Any news?", `{"switch":""}`, other},
-		{"Return to the menu", `{"switch":"","resume":true}`, ""},
+		{"Any news?", `{"switch":""}`, ""},
+		{"Return to the menu", `{"switch":""}`, ""},
 	} {
 		st.reply.Store(tc.reply)
 		st.types(tc.text)
@@ -134,32 +138,25 @@ func TestOnlyNewWordsCanSwitch(t *testing.T) {
 }
 
 func TestGoalAndStopInSameBatch(t *testing.T) {
-	for _, stop := range []string{`{"leave":true}`, `{"leave":false,"tell_them":"Add the map."}`, `{"leave":false}`, `{}`} {
+	for _, tc := range []struct {
+		reply      string
+		done, wake bool
+	}{
+		{`{"leave":true}`, true, false},
+		{`{"leave":false,"quote":"Publish the guide","missing":"Map","action":"Add the map."}`, false, true},
+		{`{"leave":false,"quote":"Book a flight","missing":"Ticket","action":"Buy one."}`, false, false},
+		{`{"leave":false,"tell_them":"Keep working"}`, false, false},
+		{`{}`, false, false},
+	} {
 		st := onStage(t)
 		const work = "Publish the guide"
-		st.says(map[string]string{"news": goalBrief(work, work), "stop": stop})
-		change("claude", "s1", func(s *State) {
-			s.Record, s.Root = st.path, st.root
-			s.news("user", work)
-			s.news("stop", "The map is missing.")
-		})
-		thinker(st.h, "s1")
+		st.says(map[string]string{"news": goalBrief(work, work), "stop": tc.reply})
+		st.types(work)
+		a := st.call("stop", Call{Text: "The map is missing."})
+		st.busy.Wait()
 		s := st.state()
-		if st.calls.Load() != 2 || !strings.Contains(st.asked.Load().(string), "The map is missing.") || s.Brief.Goal == nil || s.Brief.Goal.Job != work || len(s.News) != 0 {
-			t.Errorf("lost work or reply, %d looks: %+v", st.calls.Load(), s.Brief)
-			continue
-		}
-		switch {
-		case strings.Contains(stop, "true"):
-			if !s.Done || s.Given != s.N || !bool(s.Brief.Leave) {
-				t.Error("success did not reach the gate")
-			}
-		case strings.Contains(stop, "Add the map"):
-			if s.Done || s.N <= s.Given || s.Brief.Tell != "Add the map." {
-				t.Error("missing step did not reach the gate")
-			}
-		case s.Fails == 0:
-			t.Error("no verdict was treated as a reason to wake")
+		if st.calls.Load() != 2 || !strings.Contains(st.asked.Load().(string), "The map is missing.") || s.Brief.Goal == nil || s.Brief.Goal.Job != work || len(s.News) != 0 || s.Done != tc.done || (a.Wake != "") != tc.wake || s.Brief.Tell != "Not there yet" {
+			t.Errorf("%s: review changed the assignment or mishandled the reply: %+v, %+v", tc.reply, a, s.Brief)
 		}
 	}
 }

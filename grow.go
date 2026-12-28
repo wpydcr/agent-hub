@@ -31,6 +31,10 @@ const (
 // grow writes on the tree what a stretch of work came to. The outsider reads the record and says what
 // changed; nobody has to remember to do it.
 func grow(ctx context.Context, h host, s State, evs, parent []Event) (touched []string, err error) {
+	if !canHost(s.Root) {
+		return nil, nil
+	}
+	evs, parent = only(evs, s.Root), only(parent, s.Root)
 	t, all := readTree(s.Root), append(others(s), s)
 	input := Material{Events: evs, Parent: parent, Kept: keptWords(), Here: saidHere(s.Root), Wrote: t.wrote(), Since: &s.Grew}.text(atStop) + "\n# The map now, kept in " + treeDir(s.Root) + "\n" + t.forOutsider(s, all)
 	if len(t) == 0 {
@@ -49,9 +53,7 @@ func grow(ctx context.Context, h host, s State, evs, parent []Event) (touched []
 		return nil, cmp.Or(err, errors.New("no list of changes in: "+tail(reply, 200)))
 	}
 	keepWords(out.Keep, evs)
-	if canHost(s.Root) {
-		keepIn(hereFile(s.Root), hereHead, out.Here, only(evs, s.Root))
-	}
+	keepIn(hereFile(s.Root), hereHead, out.Here, evs)
 	if len(out.Ops) == 0 {
 		return nil, nil
 	}
@@ -61,7 +63,7 @@ func grow(ctx context.Context, h host, s State, evs, parent []Event) (touched []
 		n := t.find(o.ID)
 		switch {
 		case n != nil: // somebody may have changed it on the page meanwhile
-			out.Ops[i].Was = map[string]string{"name": n.Name, "state": n.State, "now": n.Now, "why": n.Why, "where": n.Where}
+			out.Ops[i].Was = map[string]string{"name": n.Name, "state": n.State, "now": n.Now, "why": n.Why, "where": n.Where, "needs": n.Needs}
 			if o.State == "dropped" && n.State != o.State {
 				gone = append(gone, n.Name)
 			}
@@ -229,14 +231,14 @@ func (t Tree) forOutsider(s State, all []State) string {
 // post gives the sessions on a node what somebody has just written there, and returns those that are at work now.
 // The host does not bring it to them: they get the words at their next action, and the outsider thinks about it.
 func post(all []State, by, node, text string) (to []string) {
+	text = veil(text)
 	for _, s := range all {
 		if s.name() == by || time.Since(s.Active) > noteShown || !slices.Contains(s.Nodes, canon(node)) {
 			continue
 		}
-		kind := map[bool]string{true: "user", false: "other"}[by == "user"]
+		// A note has an author, but it is neither a user turn here nor a task from a launcher.
 		s, err := change(s.Host, s.ID, func(s *State) {
-			s.news(kind, "on "+canon(node)+" of the project's map: "+text)
-			s.News[len(s.News)-1].From = by
+			s.news("other", "on "+canon(node)+" of the project's map, from "+by+": "+text)
 			s.Left = append(s.Left, node+", from "+by+": "+text)
 		})
 		if err == nil && s.works() && time.Since(s.Active) < atWorkMax {
