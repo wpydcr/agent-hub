@@ -955,7 +955,10 @@ func passed(evs []Event) (lines []string) {
 // with all that it ran, changed or told others, whatever the session calls it: what goes against the user's words shows nowhere
 // else. When there is not enough room the longest give way first, and when there are too many the oldest go. The rest is there in brief.
 func latest(evs []Event, looked time.Time, room int, includeDispatch bool) (lines []string) {
-	type act struct{ name, body, end string }
+	type act struct {
+		name, body, end string
+		edit            bool
+	}
 	var did []act
 	var opened []string
 	then := func() {
@@ -998,13 +1001,18 @@ func latest(evs []Event, looked time.Time, room int, includeDispatch bool) (line
 			sep = " "
 		}
 		body = strings.TrimSpace(veil(body)) // before anything is cut: half a key does not look like one
-		if known(e) {
+		if e.Kind != "edit" && known(e) {
 			body = trim(setsUp.ReplaceAllString(body, ""), 100)
+		} else if e.Kind == "edit" && known(e) && strings.HasPrefix(body, "+") && !strings.Contains(body, "\n-") {
+			// The file preview can show additions again. It cannot show what was removed.
+			if len([]rune(body)) > 100 {
+				body = trimLines(strings.Split(body, "\n"), 100)
+			}
 		} else if len(body) > 200 && again[body] { // arbitrary
 			body = "(the same text again)"
 		}
 		again[body] = true
-		a := act{name: strings.TrimSpace(clock(e.At) + " " + e.Kind + " " + short(veil(name), 90, 40))} // the end of a path is the file
+		a := act{edit: e.Kind == "edit", name: strings.TrimSpace(clock(e.At) + " " + e.Kind + " " + short(veil(name), 90, 40))} // the end of a path is the file
 		if body != "" {
 			a.name, a.body = a.name+sep, strings.ReplaceAll(body, "\n", "\n  ")
 		}
@@ -1022,7 +1030,18 @@ func latest(evs []Event, looked time.Time, room int, includeDispatch bool) (line
 	}
 	each := level(sizes, left)
 	for _, a := range did {
-		lines = append(lines, a.name+trim(a.body, each)+a.end)
+		body := a.body
+		if a.edit {
+			// Give a removal and its replacement room for a line each.
+			// The final fit still limits all actions together.
+			limit := max(each, 2*room/len(did))
+			if len([]rune(body)) > limit {
+				body = trimLines(strings.Split(body, "\n  "), limit)
+			}
+		} else {
+			body = trim(body, each)
+		}
+		lines = append(lines, a.name+body+a.end)
 	}
 	lines = fit(lines, room*6/5, 0, 0) // arbitrary: the marks where something was cut and the ends of lines take room too
 	if slices.ContainsFunc(evs[:from], func(e Event) bool { return action(e) && !known(e) }) {
@@ -1033,13 +1052,16 @@ func latest(evs []Event, looked time.Time, room int, includeDispatch bool) (line
 
 var chained = regexp.MustCompile(`(;|&&)[ \t]+`)
 
-// trim makes what was run or changed fit. Any line of a script, and any command in a line, can be the one that matters, so
+// trim makes commands fit. Any line of a script, and any command in a line, can be the one that matters, so
 // all of them keep their beginning and the longest give way first. When that is not enough, some go from the middle.
 func trim(s string, room int) string {
 	if len([]rune(s)) <= room {
 		return s
 	}
-	parts := spaces.Split(chained.ReplaceAllString(s, "$1\n"), -1)
+	return trimLines(spaces.Split(chained.ReplaceAllString(s, "$1\n"), -1), room)
+}
+
+func trimLines(parts []string, room int) string {
 	var sizes []int
 	for _, p := range parts {
 		sizes = append(sizes, len([]rune(p)))
