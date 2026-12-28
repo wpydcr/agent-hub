@@ -152,7 +152,7 @@ func react(h host, c Call) (a Answer) {
 }
 
 // Coordination starts with the request, before the first background review.
-const putIt = "For a task, state the result and check in one line in the user's language. Coordinate independent work in parallel within host permissions. Use child sessions for complex branches and subagents for bounded tasks. Send only necessary context, verify results and integrate them here. Continue locally if unavailable."
+const putIt = "Keep corrections here. Move unrelated goals to a fresh chat before work, or explain how. State the result and check in one line in the user's language. Within permissions, delegate complex branches to child sessions and bounded tasks to subagents in parallel with minimal context, then verify and integrate here."
 
 // All hooks share one delivery record. New input takes precedence over late advice.
 func (s *State) passOn(h host) string {

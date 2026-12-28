@@ -27,6 +27,7 @@ type cxRow struct {
 	Timestamp time.Time
 	Payload   struct {
 		Type, ID, Role, Name, Author, Input, Reason, Arguments string
+		Phase                                                  string
 		Namespace                                              string
 		Sealed                                                 string `json:"encrypted_content"`
 		Call                                                   string `json:"call_id"`
@@ -550,6 +551,10 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 				if p.Role == "assistant" {
 					e.Kind = "say"
 					e.Text = cxText(p.Content)
+					if p.Phase == "final_answer" {
+						final := true // the user may reply before task_complete
+						e.OK = &final
+					}
 					if e.Text != "" {
 						evs = append(evs, e)
 					}

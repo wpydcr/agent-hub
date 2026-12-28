@@ -8,7 +8,7 @@ The [first check](../prompts/start.md) runs in the background. It asks a model t
 
 A goal you set in the app can count if the record identifies you as its author. A child session can take an assignment from the session that launched it. The record keeps those sources distinct. agent-hub never sets a native `/goal`.
 
-[Later messages](../prompts/arrived.md) can correct the work without replacing the original goal. A question about progress can end with an answer. A separate job calls for a fresh chat.
+[Later messages](../prompts/arrived.md) can correct the work or authorize the next stage of the same job. A separate job calls for a fresh chat. To interpret a reference to a proposal, the reviewer can see recent completed replies alongside the requests that followed them. Earlier replies grant no permission. At the start and during progress checks, the reviewer can also receive excerpts from local text files named in a request.
 
 The hook can offer the latest request and relevant project node IDs as a first message. It may suggest a tool for opening a chat. The session should check permission and availability, try once and verify that the chat opened. If it cannot, paste the request into a fresh chat. Authorized work on the original goal can continue here.
 
@@ -25,6 +25,12 @@ After about ten minutes of active work, a tool event can trigger a [progress che
 ## When can the hook ask for more work?
 
 At the [stop check](../prompts/stop.md), a separate model call reads the current reply, instructions and selected evidence. To request more work, the reviewer must quote an assignment, identify a missing result and propose a step the session can take now. Until a new instruction arrives, the program suppresses repeat requests tied to the same assignment or the same description of a gap. Advice gives no new permission.
+
+An ordinary question can end with an answer. When a session already has a job, a follow-up question can expose an omission in work it had declared complete. For a follow-up classified as a question, the reviewer must quote both the earlier assignment and the admission in the current answer. The plugin checks both quotes.
+
+The opening assessment can miss a request for work. Without an established job, the stop check can still point to an explicit deliverable in the latest request. A progress check can also recover an assignment by quoting it from the record. An action by itself grants no permission.
+
+The reviewer can see the activity of direct child sessions and the last message this session successfully sent to each one. A running child may be a reason to wait. A receipt alone cannot show that the child finished.
 
 New input, a helper report or a recorded tool result can justify a fresh review. A timer, a plan or another reply alone cannot. If the only change is a reply supplying the missing text, the hook lets it through without checking it again. Silence gives no assurance that the text is correct or that a promised file exists.
 

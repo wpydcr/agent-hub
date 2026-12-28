@@ -17,6 +17,7 @@ type review struct {
 	Leave                  *bool
 	Paused                 bool
 	Quote, Missing, Action string
+	Admission              string
 	source                 string
 }
 
@@ -33,6 +34,15 @@ func instruction(sources []Event, quote string) string {
 
 func gapID(missing string) string {
 	return fmt.Sprintf("gap/%x", sha256.Sum256([]byte(squeeze(missing))))
+}
+
+// Reviewers may quote rendered bold text. Never relax the match on the
+// assignment itself, which must come from the original request.
+func admits(reply, quote string) bool {
+	plain := func(s string) string {
+		return strings.Join(strings.Fields(strings.ReplaceAll(s, "**", "")), "")
+	}
+	return directQuote(reply, quote) || directQuote(plain(reply), plain(quote))
 }
 
 func (r *review) read(raw string, sources []Event) error {
@@ -92,7 +102,7 @@ func judged(h host, c Call, s State) (a Answer) {
 	if s.Brief.Switch != "" {
 		return lateHandoff(h, s)
 	}
-	if s.Done || s.Brief.Goal == nil || s.Brief.idle() {
+	if s.Done || s.Brief.Goal == nil && !s.Brief.idle() {
 		return a
 	}
 	if limit := time.Now().Add(answerMax); limit.Before(until) {
@@ -122,6 +132,10 @@ func judged(h host, c Call, s State) (a Answer) {
 			return
 		}
 		now.Looked, now.Saw, now.Busy = time.Now(), time.Now(), 0
+		if *r.Leave && s.Brief.idle() {
+			outcome = "answered"
+			return
+		}
 		now.Done = *r.Leave && !r.Paused
 		now.Lacks = nil
 		grow = now.Done || now.Acted.After(now.Grew) && time.Since(now.Grew) > time.Hour
@@ -192,11 +206,71 @@ func reviewReply(ctx context.Context, h host, s State, last string, r *review, s
 		last = ""
 	}
 	evs = append(evs, Event{Kind: "say", Text: last})
-	m := Material{Events: evs, Goal: s.Brief.Goal, Looked: s.Saw, OpenedBy: firstOf(s.Up, "user"), Project: projectContext(s, readTree(s.Root))}
+	m := Material{Events: evs, Goal: s.Brief.Goal, Looked: s.Saw, OpenedBy: firstOf(s.Up, "user"), Project: projectContext(s, readTree(s.Root)), Followup: s.Brief.Goal != nil && s.Brief.idle()}
+	// Pair activity with this session's last confirmed message. Never import
+	// another session's conversation, even if it works on the same project.
+	sent := map[string]string{}
+	for _, e := range evs {
+		if e.Kind == "dispatch" && e.Work == "message" && e.OK != nil && *e.OK && e.To != "" {
+			sent[e.To] = e.Text
+		}
+	}
+	for _, child := range recent() {
+		if child.Host != s.Host || child.ID == s.ID || child.Up == "" || s.Record == "" {
+			continue
+		}
+		if !samePath(child.Up, s.Record) {
+			if !s.launched(child) {
+				continue
+			}
+			a, err := os.Stat(s.Record)
+			b, other := os.Stat(child.Up)
+			if err != nil || other != nil || !os.SameFile(a, b) {
+				continue
+			}
+		}
+		var activity string
+		switch {
+		case child.Cut:
+			activity = "interrupted"
+		case !child.works():
+			activity = "stopped " + ago(child.Ended)
+		case time.Since(child.Active) < hangs:
+			activity = "active " + ago(child.Active)
+		default:
+			continue
+		}
+		if text := sent[child.ID]; text != "" {
+			activity += fmt.Sprintf(" | parent sent %q", short(veil(text), stepsMax, 0))
+		}
+		m.Below = append(m.Below, activity)
+	}
+	slices.Sort(m.Below)
 	if st, e := os.Stat(firstOf(s.Dir, s.Root)); e == nil {
 		m.Writable = st.Mode().Perm()&0o200 != 0
 	}
-	_, err = ask(ctx, h, s, "low", stopPrompt, m.minimalText(atStop), func(raw string) error { return r.read(raw, sources) }, func() bool {
+	prompt := stopPrompt
+	if m.Goal == nil {
+		prompt += "\n" + answerCheck
+	}
+	_, err = ask(ctx, h, s, "low", prompt, m.minimalText(atStop), func(raw string) error {
+		if m.Goal == nil {
+			// A tentative opening classification cannot excuse a partial
+			// delivery. Only the current request can supply the assignment.
+			return r.read(raw, sources[max(0, len(sources)-1):])
+		}
+		if !m.Followup {
+			return r.read(raw, sources)
+		}
+		// A question can expose a gap in existing work but cannot create it.
+		if err := r.read(raw, sources[:max(0, len(sources)-1)]); err != nil {
+			return err
+		}
+		if !*r.Leave && !admits(last, r.Admission) {
+			return errors.New("no admission in the answer")
+		}
+		return nil
+	}, func() bool {
 		return stale(readState(statePath(h.name, s.ID)))
 	})
 	return err

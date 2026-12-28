@@ -41,7 +41,7 @@ func TestImmediateCoordination(t *testing.T) {
 	for _, on := range []func(*testing.T) *stage{onStage, onCodex} {
 		st := on(t)
 		a := st.call("news", Call{User: true, Text: "Prepare the fair and compare tents"})
-		for _, part := range []string{"one line", "child session", "subagent", "verify", "permissions"} {
+		for _, part := range []string{"one line", "child session", "subagent", "verify", "permissions", "fresh chat before work", "Keep corrections here"} {
 			if !strings.Contains(a.Tell, part) {
 				t.Errorf("missing %q at first request: %s", part, a.Tell)
 			}

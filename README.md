@@ -18,7 +18,7 @@ agent-hub can suggest a first message for the new chat. **Work on the original g
 
 ## When the session stops
 
-A separate model call compares the reply and recorded results with your instructions. If the guide is missing, the hook can ask the session to finish it within the permissions you already gave. Rewording the reply alone does not trigger another review. A session can stop with work still missing.
+A separate model call compares the reply and recorded results with your instructions. If the guide is missing, the hook can ask the session to finish it within the permissions you already gave. A later question can also reveal missing work. For example, if the answer admits the promised print check was skipped, the reviewer can ask the session to perform that check. Rewording the reply alone does not trigger another review. A session can stop with work still missing.
 
 [How the checks work](docs/how-it-works.md) explains when they run, what they see and when they stay silent.
 

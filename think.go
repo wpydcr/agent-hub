@@ -21,6 +21,9 @@ var coursePrompt string
 //go:embed prompts/stop.md
 var stopPrompt string
 
+//go:embed prompts/answer.md
+var answerCheck string
+
 // All arbitrary. Of 91 answers on Claude Code half took 17 seconds and the longest 39; on Codex 45 to 48 have been seen.
 const (
 	secondAfter = time.Minute // retained for compatibility with old state files
@@ -118,7 +121,7 @@ func thinkOnce(ctx context.Context, h host, s State) {
 		return e.Kind == "peer" && e.From == given.From && e.At.After(s.Looked)
 	})
 	moment := atNews
-	if s.waiting("timer") && !ordered && s.Brief.Goal != nil {
+	if s.waiting("timer") && !ordered && (s.Brief.Goal != nil || s.Brief.idle()) {
 		moment = atTimer
 	}
 	// A later hook can enqueue the very record this look already read.
@@ -141,19 +144,17 @@ func thinkOnce(ctx context.Context, h host, s State) {
 	// A helper report or a second copy of an assignment is evidence, not an order.
 	case moment == atNews && !ordered && s.waiting("other") && (m.Goal != nil || given == nil):
 		b.Leave = true
-	case (s.Brief.Switch != "" || s.Brief.idle()) && moment == atTimer:
+	case s.Brief.Switch != "" && moment == atTimer:
 		b.Leave = true
-	case moment != atNews && m.Goal == nil:
-		b = Brief{Leave: true, Size: "answer"}
 	case len(evs) == 0:
 		err = errors.New("there is nothing in the session's record")
 	default:
 		prompt := arrivedPrompt
 		switch {
-		case m.Goal == nil:
-			prompt = startPrompt
 		case moment == atTimer:
 			prompt = coursePrompt
+		case m.Goal == nil:
+			prompt = startPrompt
 		}
 		read := func(reply string) (err error) {
 			if moment == atTimer {

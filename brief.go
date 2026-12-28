@@ -154,13 +154,14 @@ func (b Brief) idles() bool { return b.Size == "answer" && b.Drop == "" && b.Off
 
 // Course is where the work of a session leads that has been at it for a while.
 type Course struct {
-	Job   string      `json:"job"` // kept by the program: the goal it was measured against
-	Cause string      `json:"cause"`
-	Hand  many[Hand]  `json:"in_hand"`
-	Share many[Piece] `json:"share,omitempty"`
-	Open  string      `json:"open"`
-	Say   string      `json:"say"`
-	Tell  string      `json:"tell_them"`
+	Assignment string      `json:"assignment,omitempty"`
+	Job        string      `json:"job"` // kept by the program: the goal it was measured against
+	Cause      string      `json:"cause"`
+	Hand       many[Hand]  `json:"in_hand"`
+	Share      many[Piece] `json:"share,omitempty"`
+	Open       string      `json:"open"`
+	Say        string      `json:"say"`
+	Tell       string      `json:"tell_them"`
 }
 
 // on: all it has in hand is part of the job.
@@ -364,6 +365,14 @@ func (b Brief) steered(reply string, evs []Event) (Brief, error) {
 	if err := object(reply, &c); err != nil {
 		return b, err
 	}
+	if b.Goal == nil && b.idle() {
+		// Judge actual progress after an inconclusive opening. Never base
+		// the job on a plan, an action or a helper report.
+		b = (Brief{Want: c.Assignment}).settle(nil, evs)
+		if b.Goal == nil {
+			return Brief{Leave: true, Size: "answer"}, nil
+		}
+	}
 	c.Hand = slices.DeleteFunc(c.Hand, func(h Hand) bool { return h.What == "" || !verdict.MatchString(h.Course) }) // what nobody can read stops nobody
 	if len(c.Hand) == 0 {
 		return b, errors.New("nothing about what it is at: " + tail(reply, 200))
@@ -380,6 +389,11 @@ func (b Brief) steered(reply string, evs []Event) (Brief, error) {
 	}
 	if b.Goal != nil {
 		c.Job = b.Goal.String()
+		// The opening classification described the previous message.
+		// Progress feedback concerns the work now observed.
+		if b.idle() {
+			b.Size = ""
+		}
 	}
 	c.Share = readyPieces(c.Share)
 	// No new advice means no new delivery, even if the reviewer added praise.
