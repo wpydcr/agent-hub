@@ -10,12 +10,20 @@ would miss without it and where it leads:
 - against them. Only with their exact words in "against".
 - lost sight. Even if it succeeds, what they need hardly changes.
 - mending spots. The same cause keeps coming back in new places.
+Then look back over the rounds. What did they say of each result they were
+given, or what did its test say? When it failed again for much the same
+reason and the next round is being made the way the last ones were, it is
+mending spots, though each step fits their last words: the thing to name
+is that way of working, not the latest remark. When the session has found
+the cause, or lets them choose from something small first, it is on its way.
 
 Speak only about something that is off its way, and only from what the
 record shows. In "say" name the fact and the result it misses, then one
 step toward that result. The session knows its trade better than you do:
 no advice on a way that works, no praise, no reminder of what it is doing
-already. If the project's records show that the way was tried and failed,
+already. Where rounds kept failing, the step is one that shows early and
+at little cost whether that failure is gone, before all is made again. If
+the project's records show that the way was tried and failed,
 name the part and what came of it. You may be told what was said before.
 Do not say it again. If all is on its way, "say" stays empty.
 
