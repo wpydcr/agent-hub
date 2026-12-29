@@ -237,7 +237,7 @@ func (v *verdict) read(raw string, given []Event) error {
 }
 
 // judged looks at a stop. The look counts before anybody is asked, and the verdict holds only while the session stands where it stood.
-// No message of theirs sends a session back twice: what it did not do the first time, it does not do for being told again.
+// What they said in one message sends a session back again only when it has gone on with the work in between.
 func judged(h host, c Call, s State, evs []Event, last string, err error, until time.Time, over func() bool) (a Answer) {
 	moved := func(now State) bool {
 		return now.Cut || !now.Ended.Equal(s.Ended) || !now.Word.Equal(s.Word) || over()
@@ -245,7 +245,7 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 	mine := false
 	_, bad := change(h.name, s.ID, func(now *State) {
 		if mine = now.due() && !moved(*now); mine {
-			now.Judged, now.Busy = true, 0
+			now.Judged, now.Busy, now.Looked, now.Backs = true, 0, time.Now(), 0
 			now.Looks++
 		}
 	})
@@ -279,8 +279,9 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 			outcome = "let go"
 			return
 		}
-		if now.Missing = short(v.Missing, 300, 0); slices.Contains(now.Sent, v.source) {
-			outcome = "let go, with this missing that it was sent back for before: " + now.Missing
+		now.Backs = s.Backs + 1
+		if now.Missing = short(v.Missing, 300, 0); slices.Contains(now.Sent, v.source) && !s.wentOn() {
+			outcome = "let go, with this missing that it was sent back for and did not go on with: " + now.Missing
 			return
 		}
 		now.Sent, now.Ended = append(now.Sent, v.source), time.Time{}

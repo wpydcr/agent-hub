@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -120,24 +121,95 @@ func TestFailedLookCounts(t *testing.T) {
 	}
 }
 
-func TestOneMessageSendsBackOnce(t *testing.T) {
+// Only what it did since it was sent back can send it back again, and that takes twice as long each time. Neither stopping again nor
+// reading nor a word that asks for nothing new does.
+func TestSentBackAgainOnlyAfterMoreWork(t *testing.T) {
+	onHosts(t, func(t *testing.T, st *stage) {
+		st.types("Repair the pump and write down what was wrong")
+		st.reply.Store(lacks("write down what was wrong", "Nothing says what was wrong.", "Write it down."))
+		st.write("pump.txt")
+		if st.stop("It runs.").Wake == "" {
+			t.Fatal("not sent back")
+		}
+		since := func(d time.Duration) { // it has changed something that long after the last look at a stop, and nobody looked meanwhile
+			st.write("pump.txt")
+			change(st.h.name, "s1", func(s *State) { s.Looked, s.Busy = s.Acted.Add(-d), 0 })
+		}
+		for i, want := range []time.Duration{3 * time.Minute, 6 * time.Minute, 12 * time.Minute, 24 * time.Minute, 48 * time.Minute, time.Hour, time.Hour} {
+			n := st.asks()
+			since(want - time.Second)
+			if a := st.stop("It runs well."); a.Wake != "" || st.asks() != n {
+				t.Fatalf("back %d came too early: %+v", i+2, a)
+			}
+			since(want + time.Second)
+			if i%2 == 0 { // which of their words the reviewer quotes makes no difference
+				st.reply.Store(lacks("Repair the pump", "The pump drips.", "Mend it."))
+			} else {
+				st.reply.Store(lacks("write down what was wrong", "Nothing says what was wrong.", "Write it down."))
+			}
+			if a := st.stop("It runs better."); a.Wake == "" || st.asks() != n+1 {
+				t.Fatalf("it went on and stopped without it, and nobody sent it back a time %d", i+2)
+			}
+		}
+		n := st.asks()
+		st.ran("cat pump.txt", "It runs better.")
+		change(st.h.name, "s1", func(s *State) { s.Looked, s.Acted, s.Busy = s.Used.Add(-2*time.Hour), s.Used.Add(-3*time.Hour), 0 })
+		if a := st.stop("I read it for two hours."); a.Wake != "" || st.asks() != n {
+			t.Errorf("reading alone brought another look: %+v", a)
+		}
+		st.types("What does the pump cost?")
+		st.ran("cat pump.txt", "40")
+		if a := st.stop("40."); a.Wake != "" {
+			t.Errorf("sent back though it did nothing since: %s", a.Wake)
+		}
+		if s := st.state(); s.Missing == "" {
+			t.Error("nobody can see what is missing")
+		}
+		since(4 * time.Minute)
+		if a := st.stop("It runs best."); a.Wake == "" {
+			t.Error("they spoke, and the spans did not start over")
+		}
+	})
+}
+
+// The version before did not count. One that it has sent back is looked at when it stops the next time.
+func TestUpdateAfterItWasSentBack(t *testing.T) {
 	st := onStage(t)
 	st.types("Repair the pump and write down what was wrong")
 	st.reply.Store(lacks("write down what was wrong", "Nothing says what was wrong.", "Write it down."))
 	st.write("pump.txt")
-	if st.stop("It runs.").Wake == "" {
-		t.Fatal("not sent back")
-	}
-	st.busyFor(2 * time.Hour)
+	st.stop("It runs.")
 	st.write("pump.txt")
-	st.asks()
-	st.busyFor(2 * time.Hour)
-	st.reply.Store(lacks("Repair the pump", "The pump drips, in other words.", "Mend it."))
-	if a := st.stop("It still runs."); a.Wake != "" {
-		t.Errorf("sent back twice for one message: %s", a.Wake)
+	b, _ := json.Marshal(st.state())
+	old := regexp.MustCompile(`"(Backs|Looked)":("[^"]*"|\d+),`).ReplaceAllString(string(b), "")
+	if strings.Contains(old, "Backs") {
+		t.Fatal(old)
 	}
-	if s := st.state(); !strings.Contains(s.Missing, "drips") {
-		t.Errorf("nobody can see what is missing: %q", s.Missing)
+	os.WriteFile(statePath("claude", "s1"), []byte(old+"\n"), 0o600)
+	if a := st.stop("It runs better."); a.Wake == "" {
+		t.Error("it stopped without it again and nobody sent it back")
+	}
+}
+
+// Once all is there, or when nobody could look, no more looks than before.
+func TestWorkAfterAStopThatWasFineBuysNoLook(t *testing.T) {
+	for name, reply := range map[string]string{"fine": `{"leave":true}`, "failed": ""} {
+		t.Run(name, func(t *testing.T) {
+			st := onStage(t)
+			st.types("Repair the pump and write down what was wrong")
+			st.reply.Store(lacks("write down what was wrong", "Nothing says what was wrong.", "Write it down."))
+			st.write("pump.txt")
+			st.stop("It runs.")
+			st.reply.Store(reply)
+			for range 3 {
+				st.write("notes.txt")
+				change("claude", "s1", func(s *State) { s.Looked, s.Busy = s.Acted.Add(-4*time.Minute), 0 })
+				st.stop("The seal was worn. It is in notes.txt.")
+			}
+			if n := st.asks(); n != 2 {
+				t.Errorf("asked %d times, one look at each of two stops was due", n)
+			}
+		})
 	}
 }
 

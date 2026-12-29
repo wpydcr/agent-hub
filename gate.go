@@ -282,8 +282,8 @@ func helped(h host, c Call) (a Answer) {
 	return a
 }
 
-// stopped is the only place where a session can be made to go on. Two things can do that, and each only once for the same reason:
-// helpers whose results would reach nobody, and work of theirs that the outsider finds missing.
+// stopped is the only place where a session can be made to go on. Two things can do that, and neither a second time unless it has done
+// something since: helpers whose results would reach nobody, and work of theirs that the outsider finds missing.
 func stopped(h host, c Call) (a Answer) {
 	began := time.Now()
 	left := func() bool { return false }
