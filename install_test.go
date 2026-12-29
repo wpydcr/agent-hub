@@ -52,6 +52,9 @@ func init() {
 			switch os.Getenv("AGENT_HUB_FAILS") {
 			case "ends":
 				os.Exit(0)
+			case "network":
+				fmt.Println(`{"type":"error","message":"Reconnecting... 4/5 (the harbour is closed)"}`)
+				time.Sleep(5 * time.Second)
 			case "long":
 				fmt.Fprintln(os.Stderr, "WARN a setting of theirs\nError: turn/start failed: Input exceeds the maximum length of 1048576 characters. (code -32602)")
 				os.Exit(1)

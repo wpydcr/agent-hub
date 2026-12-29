@@ -222,10 +222,7 @@ func before(h host, c Call) (a Answer) {
 			s.Root = r
 		}
 		a.Tell += s.left()
-		if s.Why != "" {
-			a.Show = firstOf(a.Show, "agent-hub could not check this turn: "+s.Why)
-			s.Why = ""
-		}
+		a.Show, s.Why = firstOf(a.Show, s.unchecked()), ""
 	})
 	if look && *c.lost == nil { // what is not written down would be paid for again and again
 		launch("look", h.name, c.Session)
@@ -330,6 +327,9 @@ func stopped(h host, c Call) (a Answer) {
 			}
 		case due && !overtaken(evs, last):
 			a = judged(h, c, s, evs, last, err, began.Add(h.stop), over)
+			if strings.Contains(h.shows, c.Event) { // it may never have a next action to say it at
+				seen(h, c, func(now *State) { a.Show, now.Why = now.unchecked(), "" })
+			}
 		}
 	}
 	if s = readState(statePath(h.name, c.Session)); s.grows() {

@@ -23,7 +23,7 @@ var codex = host{
 		return firstOf(ancestor("codex"), p)
 	},
 	wait: "wait_agent", self: func() string { exe, _ := os.Executable(); return cxRun(exe) }, shows: "news before stop",
-	stop: 52 * time.Second, // leave room for startup and the reply inside the 60 second hook
+	stop: 52 * time.Second, // inside 60 seconds, for hooks of a version that did not say how long they may take
 }
 
 type cxObject = map[string]any
@@ -175,10 +175,10 @@ func askCodex(ctx context.Context, s State, model, effort, prompt, material stri
 	said, why, over, began := "", "", false, time.Now()
 	last := func(line []byte) bool {
 		var row struct {
-			Type  string
-			Item  struct{ Type, Text string }
-			Error struct{ Message string }
-			Usage struct {
+			Type, Message string
+			Item          struct{ Type, Text string }
+			Error         struct{ Message string }
+			Usage         struct {
 				In     int `json:"input_tokens"`
 				Cached int `json:"cached_input_tokens"`
 				Out    int `json:"output_tokens"`
@@ -187,6 +187,9 @@ func askCodex(ctx context.Context, s State, model, effort, prompt, material stri
 		json.Unmarshal(line, &row)
 		if row.Item.Type == "agent_message" {
 			said = row.Item.Text
+		}
+		if row.Type == "error" { // it connects again by itself. Only when no answer comes does it matter why
+			why = head(oneLine(row.Message), 200)
 		}
 		if row.Type == "turn.failed" {
 			said, why = "", head(oneLine(row.Error.Message), 200)
@@ -200,6 +203,9 @@ func askCodex(ctx context.Context, s State, model, effort, prompt, material stri
 	_, errs, err := putTo(ctx, material, liveDir(), nil, last, firstOf(s.Exe, "codex"), append(args, "-")...)
 	if err != nil {
 		if ctx.Err() != nil {
+			if why != "" {
+				return "", fmt.Errorf("%w: %s", ctx.Err(), cxErrorSummary(why))
+			}
 			return "", ctx.Err()
 		}
 		return "", cxExecError(err, errs)

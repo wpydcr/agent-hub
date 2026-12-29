@@ -36,8 +36,8 @@ It keeps quiet when you have stopped the session, when you or the session has mo
 
 | App | Stop behavior |
 |---|---|
-| Codex | The check has 52 seconds. Codex does not wake a session when its helpers are done, so a session that stops before that is told once to wait for them. No model is asked for that. |
-| Claude Code | The check runs in the background, for a minute at most. You may see the reply before the session goes on. |
+| Codex | The check has three minutes; it usually takes 15 seconds. Codex does not wake a session when its helpers are done, so a session that stops before that is told once to wait for them. No model is asked for that. |
+| Claude Code | The check runs in the background, for three minutes at most. You may see the reply before the session goes on. |
 
 ## What does the session read?
 

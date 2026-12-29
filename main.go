@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -52,7 +53,7 @@ func run(dir, cmd string, a []string) error {
 	}
 	switch {
 	case cmd == "hook" && need(1):
-		hook(a[0])
+		hook(a)
 	case cmd == "look" && need(2):
 		lookAt(hosts[a[0]], a[1])
 	case cmd == "grow" && need(2):
@@ -176,7 +177,9 @@ func author() string {
 
 // hook answers one hook call. Whatever goes wrong in here, the session goes on: no output, exit code 0,
 // and a line in the log.
-func hook(name string) {
+// hook runs one hook of a host: its name, the event, and how many seconds the host allows for it, where it is a long one.
+func hook(a []string) {
+	name := a[0]
 	defer func() {
 		if r := recover(); r != nil {
 			note(fmt.Sprint(name, " panic: ", r))
@@ -187,10 +190,23 @@ func hook(name string) {
 	if err != nil {
 		return
 	}
+	if h, known := hosts[name]; known {
+		hosts[name] = h.within(a)
+	}
 	out, errs, code := called(name, raw)
 	os.Stdout.Write(out)
 	os.Stderr.WriteString(errs)
 	os.Exit(code)
+}
+
+// within gives the look at a stop the time that the hook says it has, less some room for startup and the reply.
+func (h host) within(a []string) host {
+	if len(a) > 2 {
+		if n, _ := strconv.Atoi(a[2]); n > 20 {
+			h.stop = time.Duration(n-10) * time.Second
+		}
+	}
+	return h
 }
 
 func called(name string, raw []byte) (out []byte, errs string, code int) {

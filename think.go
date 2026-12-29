@@ -24,10 +24,11 @@ var coursePrompt string
 //go:embed prompts/stop.md
 var stopPrompt string
 
-// All arbitrary. Of 91 answers on Claude Code half took 17 seconds and the longest 39; on Codex 45 to 48 have been seen.
+// All arbitrary. Half of the answers take 15 seconds. On a bad connection the host's program connects again and again by itself, and most
+// answers still come within two minutes: whoever gives up before that has paid for a look and lost it.
 const (
-	answerMax  = 60 * time.Second
-	lookingMax = 2 * time.Minute // whoever looks for longer is gone
+	answerMax  = 3 * time.Minute
+	lookingMax = answerMax + time.Minute // whoever looks for longer is gone
 	advisedMax = 3
 	looksMax   = 20 // kept of each session
 	looksAge   = 72 * time.Hour
@@ -199,6 +200,13 @@ func (s *State) failed(err error) string {
 	return "failed: " + err.Error()
 }
 
+func (s State) unchecked() string {
+	if s.Why == "" {
+		return ""
+	}
+	return "agent-hub could not check this turn: " + s.Why
+}
+
 // sees takes over what only the whole record tells.
 func (s *State) sees(h host, evs []Event) {
 	_, up := h.origin(s.Record, evs)
@@ -336,13 +344,32 @@ func ask(ctx context.Context, h host, s State, prompt, material string, good fun
 	if stale() {
 		return errStale
 	}
+	watched := make(chan struct{})
+	go func() { // nobody waits for an answer to what is over
+		defer close(watched)
+		for tick := time.NewTicker(time.Second); ; {
+			select {
+			case <-ctx.Done():
+				tick.Stop()
+				return
+			case <-tick.C:
+				if stale() {
+					stop()
+				}
+			}
+		}
+	}()
 	text, err := h.ask(ctx, s, s.Model, "low", prompt, material)
 	if err == nil {
 		err = good(text)
 	}
 	keep("looks", s, prompt+material+"\n\n# The answer\n"+veil(text)+fmt.Sprintln("\n#", err))
-	if err != nil && ctx.Err() != nil {
-		return errors.New("no answer in time")
+	late := ctx.Err() != nil
+	stop()
+	<-watched
+	if err != nil && late {
+		_, why, _ := strings.Cut(err.Error(), context.DeadlineExceeded.Error())
+		return errors.New("no answer in time" + why)
 	}
 	return err
 }

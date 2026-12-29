@@ -20,8 +20,9 @@ import (
 
 var cxEvents = []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "Interrupt", "SubagentStart"}
 
-// Seconds. Stop waits for the verdict, a little longer than what the gate itself allows. Interrupt cannot have more than 3.
-var cxTimeout = map[string]int{"SessionStart": 15, "UserPromptSubmit": 10, "PreToolUse": 10, "Stop": 60, "Interrupt": 3, "SubagentStart": 10}
+// Seconds. Stop waits for the verdict, a little longer than the gate, which the command tells how long that is: sessions that were open
+// before, and hooks that nobody has written anew, still have the time of their version. Interrupt cannot have more than 3.
+var cxTimeout = map[string]int{"SessionStart": 15, "UserPromptSubmit": 10, "PreToolUse": 10, "Stop": 200, "Interrupt": 3, "SubagentStart": 10}
 
 // Codex does not put a plugin's programs on the path.
 func cxRun(exe string) string {
@@ -31,7 +32,18 @@ func cxRun(exe string) string {
 	return "'" + strings.ReplaceAll(exe, "'", "'\\''") + "'"
 }
 
-func cxCommand(exe, name string) string { return cxRun(exe) + " hook codex " + name }
+func cxCommand(exe, name string) string {
+	command := cxRun(exe) + " hook codex " + name
+	if name == "Stop" {
+		command += fmt.Sprint(" ", cxTimeout[name])
+	}
+	return command
+}
+
+// cxOurs: the command is one that this version or an older one has written.
+func cxOurs(command, name string) bool {
+	return strings.HasSuffix(strings.TrimRight(command, " 0123456789"), " hook codex "+name)
+}
 
 // cxOwn finds the copy that Codex installed. Its path outlasts an update; the path of a copy that Claude
 // Code installed has the version in it.
@@ -90,7 +102,7 @@ func cxPlan(exe string, old []byte) ([]byte, error) {
 					continue
 				}
 				command, _ := h["command"].(string)
-				if own != nil || h["type"] != "command" || !strings.HasSuffix(command, " hook codex "+name) || len(hs) != 1 {
+				if own != nil || h["type"] != "command" || !cxOurs(command, name) || len(hs) != 1 {
 					return nil, fmt.Errorf("%s: our handler is duplicated or shares a group; separate it first", name)
 				}
 				own = h
@@ -152,7 +164,7 @@ func cxDrop(groups cxObject, name string) (gone bool, err error) {
 		if !slices.ContainsFunc(hs, func(v any) bool {
 			h, _ := v.(cxObject)
 			command, _ := h["command"].(string)
-			return h["statusMessage"] == "agent-hub: "+name && strings.HasSuffix(command, " hook codex "+name)
+			return h["statusMessage"] == "agent-hub: "+name && cxOurs(command, name)
 		}) {
 			continue
 		}
@@ -338,7 +350,7 @@ func removeCodex() (string, error) {
 		var hooks []cxHook
 		hooks, failed = cxList(call, home)
 		for _, h := range hooks {
-			if name, ok := strings.CutPrefix(h.StatusMessage, "agent-hub: "); ok && h.Source == "user" && strings.HasSuffix(h.Command, " hook codex "+name) {
+			if name, ok := strings.CutPrefix(h.StatusMessage, "agent-hub: "); ok && h.Source == "user" && cxOurs(h.Command, name) {
 				edits = append(edits, cxObject{"keyPath": "hooks.state." + cxJSON(h.Key), "mergeStrategy": "replace", "value": nil})
 			}
 		}

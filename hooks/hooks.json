@@ -88,7 +88,7 @@
               "hook",
               "claude"
             ],
-            "timeout": 120,
+            "timeout": 200,
             "asyncRewake": true
           }
         ]
