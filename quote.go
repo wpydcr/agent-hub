@@ -36,6 +36,25 @@ func (m *many[T]) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// plainMarks puts the marks of JSON back where a model that writes Chinese or Japanese has set their wide forms. What stands in
+// quotation marks stays as it is.
+func plainMarks(s string) string {
+	quoted, escaped := false, false
+	return strings.Map(func(r rune) rune {
+		switch {
+		case escaped:
+			escaped = false
+		case quoted && r == '\\':
+			escaped = true
+		case r == '"':
+			quoted = !quoted
+		case !quoted && strings.ContainsRune("［］｛｝：，", r):
+			return r - 0xFEE0
+		}
+		return r
+	}, s)
+}
+
 // object reads the first JSON object in a reply that may have words around it. What has the wrong shape in
 // there is left out: a whole answer must not be lost over that.
 func object(s string, v any) error {
@@ -46,7 +65,7 @@ func object(s string, v any) error {
 		}
 		i += j
 		var shape *json.UnmarshalTypeError
-		if err := json.NewDecoder(strings.NewReader(s[i:])).Decode(v); err == nil || errors.As(err, &shape) {
+		if err := json.NewDecoder(strings.NewReader(plainMarks(s[i:]))).Decode(v); err == nil || errors.As(err, &shape) {
 			return nil
 		}
 	}

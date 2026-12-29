@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -117,5 +118,35 @@ func TestWorkFromClaude(t *testing.T) {
 	rows = append(rows, `{"type":"attachment","attachment":{"type":"queued_command","origin":{"kind":"task-notification"},"prompt":"<task-notification><tool-use-id>cook</tool-use-id><status>completed</status><result>Ten plates.</result></task-notification>"}}`)
 	if got := read(); !strings.Contains(got, `reported "Ten plates."`) || strings.Contains(got, "receipt") || strings.Contains(got, "maple775") {
 		t.Fatal(got)
+	}
+}
+
+// However many helpers there have been, what the latest found can be read, and it takes no more room.
+func TestLatestReportsStayReadable(t *testing.T) {
+	ok := true
+	many := func(n int) (evs []Event) {
+		for i := range n {
+			to := fmt.Sprintf("/root/taster%d", i)
+			evs = append(evs, Event{Kind: "dispatch", Work: "helper", Note: fmt.Sprintf("taster%d", i), To: to, OK: &ok},
+				Event{Kind: "report", From: to, Text: fmt.Sprintf("Soup number %d was sent back by six tables out of nine, all of them for too much salt. ", i) + strings.Repeat("The room was warm and the spoons were clean. ", 9) + "Nothing was thrown away."})
+		}
+		return evs
+	}
+	evs := many(60)
+	evs = append(evs, Event{Kind: "report", From: "/root/taster3", Text: "Tasted again: soup number 3 is fine now."}) // an old helper with news
+	got := workEvidence(evs)
+	for _, want := range []string{"Soup number 59 was sent back by six tables out of nine, all of them for too much salt.", "Soup number 55 was sent back by six tables", "soup number 3 is fine now", `"taster40"`, " more"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("not there: %q", want)
+		}
+	}
+	if n := len([]rune(got)); n > 3500 {
+		t.Errorf("%d runes", n)
+	}
+	if few := workEvidence(many(3)); strings.Contains(few, "before these") || strings.Count(few, "six tables") != 3 {
+		t.Error(few)
+	}
+	if strings.Index(got, "number 58 was") > strings.Index(got, "number 59 was") {
+		t.Error("the latest does not stand last")
 	}
 }

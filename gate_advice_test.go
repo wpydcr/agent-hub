@@ -131,6 +131,8 @@ func TestAdviceOnlySpeaksAboutAProblem(t *testing.T) {
 		{`{"in_hand":[{"what":"Buying candles","course":"against them","against":"No candles"}],"say":"Drop the candles."}`, ""},
 		{`{"in_hand":[{"what":"Booking a band","course":"against them","against":"No musicians"}],"say":"Drop the band."}`, "Drop the band."},
 		{`{"in_hand":[{"what":"Proofreading","course":"on its way"},{"what":"Sending files to a closed printer","course":"lost sight"}],"say":"The printer is closed.\nFind another printer."}`, "The printer is closed. / Find another printer."},
+		{`{"in_hand":[{"what":"Clearing out the cellar","course":"too early"}],"say":"Nobody has seen the list yet."}`, "Nobody has seen the list yet."},
+		{`{"in_hand":［{"what":"寄出请柬","course"："lost sight"}］，"say":"名单［初稿］还没定，先等。","share":［］}`, "名单［初稿］还没定，先等。"},
 	} {
 		var c Course
 		if err := c.read(tc.reply, evs); err != nil {
