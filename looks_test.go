@@ -369,3 +369,22 @@ func TestNothingInHandYet(t *testing.T) {
 		t.Error("an answer about nothing passes for a look")
 	}
 }
+
+// A check whose beginning was cut away looks like one that was not made. While there is room it is shown whole; with a lot of
+// actions each keeps its end, and the whole does not grow.
+func TestResultsWhileThereIsRoom(t *testing.T) {
+	ok, listing := true, "price list: from wool.csv\n"+strings.Repeat("a skein of blue wool, 4 euros\n", 30)+"total 120"
+	of := func(n int) string {
+		evs := []Event{{Kind: "user", Text: "Add up the wool"}}
+		for i := range n {
+			evs = append(evs, Event{Kind: "run", Text: fmt.Sprint("sum part ", i), OK: &ok, Out: listing})
+		}
+		return section(Material{Events: evs}.atStop(""), itsActions)
+	}
+	if few := of(2); strings.Count(few, "from wool.csv") != 2 || strings.Count(few, "total 120") != 2 {
+		t.Errorf("there was room for all of it:\n%s", few)
+	}
+	if many := of(150); strings.Count(many, "total 120") != 150 || strings.Contains(many, "from wool.csv") || !strings.Contains(many, "…") || len([]rune(many)) > lookMaxActs*3/2 {
+		t.Errorf("%d characters, %d results", len([]rune(many)), strings.Count(many, "total 120"))
+	}
+}

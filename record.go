@@ -165,7 +165,7 @@ func inquiry(input map[string]any) string {
 }
 
 const (
-	outMax  = 400  // arbitrary: conclusions and errors tend to sit at the end of a result
+	outMax  = 2000 // arbitrary: conclusions and errors tend to sit at the end of a result
 	readMax = 3000 // arbitrary: a file the user handed over says what it is about at the top
 )
 

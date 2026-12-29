@@ -699,8 +699,8 @@ func (m ForMap) String() string {
 // else. When there is not enough room the longest give way first, and when there are too many the oldest go. The rest is there in brief.
 func latest(evs []Event, looked time.Time, room, count int, includeDispatch bool) (lines []string) {
 	type act struct {
-		name, body, end string
-		edit            bool
+		name, body, end, out, then string
+		edit                       bool
 	}
 	var did []act
 	var opened []string
@@ -708,7 +708,7 @@ func latest(evs []Event, looked time.Time, room, count int, includeDispatch bool
 		if len(opened) > 0 && len(did) == 0 {
 			did = []act{{name: "looked at " + most(opened)}}
 		} else if len(opened) > 0 {
-			did[len(did)-1].end += "\n  then looked at " + most(opened)
+			did[len(did)-1].then = "\n  then looked at " + most(opened)
 		}
 		opened = nil
 	}
@@ -760,18 +760,24 @@ func latest(evs []Event, looked time.Time, room, count int, includeDispatch bool
 			a.name, a.body = a.name+sep, strings.ReplaceAll(body, "\n", "\n  ")
 		}
 		if e.Kind != "edit" && e.Out != "" || e.OK != nil && !*e.OK {
-			a.end = " → " + e.mark() + tail(short(veil(e.Out), outMax, 0), 160)
+			a.end, a.out = " → "+e.mark(), short(veil(e.Out), outMax, 0)
 		}
 		did = append(did, a)
 	}
 	then()
 	room = max(room, 100*len(did)) // arbitrary: so much is left of each when there are very many
-	left, sizes := room, []int(nil)
+	const least = 160              // arbitrary: so much of each result is always there
+	left, sizes, more := room, []int(nil), []int(nil)
 	for _, a := range did {
-		left -= len([]rune(a.name + a.end))
-		sizes = append(sizes, len([]rune(a.body)))
+		out := len([]rune(a.out))
+		left -= len([]rune(a.name+a.end+a.then)) + min(out, least)
+		sizes, more = append(sizes, len([]rune(a.body))), append(more, max(0, out-least))
 	}
-	each := level(sizes, left)
+	each := level(slices.Clone(sizes), left)
+	for _, n := range sizes {
+		left -= min(n, each)
+	}
+	result := least + level(more, left) // the room that is over: a check that was cut away looks like one that was not made
 	for _, a := range did {
 		body := a.body
 		if a.edit {
@@ -784,7 +790,11 @@ func latest(evs []Event, looked time.Time, room, count int, includeDispatch bool
 		} else {
 			body = trim(body, each)
 		}
-		lines = append(lines, a.name+body+a.end)
+		out := tail(a.out, result)
+		if out != strings.TrimSpace(a.out) {
+			out = "…" + out
+		}
+		lines = append(lines, a.name+body+a.end+out+a.then)
 	}
 	lines = fit(lines, room*6/5, 0, 0) // arbitrary: the marks where something was cut and the ends of lines take room too
 	if slices.ContainsFunc(evs[:from], func(e Event) bool { return action(e) && !known(e) }) {
