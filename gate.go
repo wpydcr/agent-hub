@@ -304,6 +304,9 @@ func stopped(h host, c Call) (a Answer) {
 	if out { // the host gets it going again when they are done. What it hands over then is what counts
 		return a
 	}
+	if s.Word.IsZero() && !s.Used.IsZero() { // a script may have started it. If not, this is the only trace
+		note(s.name() + " stop: not looked at, as nobody is known to have given it work")
+	}
 	due := s.due()
 	if due || h.wait != "" {
 		last := c.Text
@@ -367,13 +370,19 @@ func overtaken(evs []Event, last string) bool {
 // into a dialog, or while they refuse an action, none runs at all.
 func arrivals(h host, c Call) {
 	s := readState(statePath(h.name, c.Session))
-	record, from := firstOf(c.Record, s.Record), s.Read
+	record, from, size := firstOf(c.Record, s.Record), s.Read, int64(0)
 	if record != s.Record || from == 0 { // new to us, or the host goes on in another file
 		if st, err := os.Stat(record); err == nil {
-			from = max(0, st.Size()-1<<20) // arbitrary: a long record takes seconds to read
+			size = st.Size()
+			from = max(0, size-1<<20) // arbitrary: a long record takes seconds to read
 		}
 	}
 	evs, next, err := h.read(record, from)
+	// What gave it work may stand further back, or be longer than that with a picture in it. Unfound, nobody would ever look at this session.
+	for back := int64(4 << 20); back <= 64<<20 && err == nil && size > 0 && from > 0 && s.Word.IsZero() && !slices.ContainsFunc(evs, Event.human); back *= 4 { // arbitrary: under a second
+		from = max(0, size-back)
+		evs, next, err = h.read(record, from)
+	}
 	if err != nil || next == s.Read {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			note(fmt.Sprintf("%s: its record cannot be read: %v", s.name(), err))

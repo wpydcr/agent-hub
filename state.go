@@ -293,7 +293,18 @@ func (s *State) parse(b []byte) error {
 	if m := summed.FindSubmatch(b); m != nil && string(m[1]) != sum(b[len(m[0]):]) {
 		return errors.New("half written")
 	}
-	return json.Unmarshal(b, s)
+	err := json.Unmarshal(b, s)
+	if !bytes.Contains(b, []byte(`"Word":`)) { // an older version has written it, perhaps in the middle of a turn that goes on under this one
+		if n := len(s.Said); n > 0 {
+			s.Word = s.Said[n-1].At
+		} else {
+			s.Read = 0 // another session gave it work, and only the record says which
+		}
+		if s.Used.IsZero() {
+			s.Used = s.Acted
+		}
+	}
+	return err
 }
 
 // change reads, edits and writes a state and returns the result. It is written in place. Every new file gets looked at by a

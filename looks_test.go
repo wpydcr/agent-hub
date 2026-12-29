@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -386,5 +387,92 @@ func TestResultsWhileThereIsRoom(t *testing.T) {
 	}
 	if many := of(150); strings.Count(many, "total 120") != 150 || strings.Contains(many, "from wool.csv") || !strings.Contains(many, "…") || len([]rune(many)) > lookMaxActs*3/2 {
 		t.Errorf("%d characters, %d results", len([]rune(many)), strings.Count(many, "total 120"))
+	}
+}
+
+// A new version may come in the middle of a turn. What the one before has written down (testdata/older: written by 2026-12-28b in made-up
+// sessions, only paths, ids and the day are changed) says what they asked for, but not in the words of this version, and what it has read
+// is not read again. It must not take them to say something again until somebody looks.
+func TestUpdateInTheMiddleOfATurn(t *testing.T) {
+	asked := "Write the price list for the cafe."
+	for name, x := range map[string]struct {
+		on    func(*testing.T) *stage
+		given func(*stage)
+	}{
+		"claude": {onStage, func(st *stage) {
+			st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": asked}})
+		}},
+		"codex": {onCodex, func(st *stage) { st.line(cxSaid(time.Now(), asked)) }},
+		"child": {onCodex, func(st *stage) {
+			st.line(cxObject{"type": "response_item", "timestamp": time.Now().Add(-lookMost), "payload": cxObject{"type": "function_call_output", "name": "create_thread",
+				"output": "<codex_delegation>\n  <source_thread_id>the-owner</source_thread_id>\n  <input>" + asked + "</input>\n</codex_delegation>"}})
+			st.ran("cat prices.csv", strings.Repeat("bread 3\n", 1<<18)) // more than is read of a record that is new to us
+		}},
+	} {
+		for _, acts := range []bool{true, false} { // it may stop without doing another thing
+			t.Run(fmt.Sprint(name, " acts ", acts), func(t *testing.T) {
+				st := x.on(t)
+				x.given(st)
+				st.reply.Store(lacks(asked, "The price list is not there.", "Write it."))
+				b, err := os.ReadFile(filepath.Join("testdata", "older", name+".json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				size, _ := os.Stat(st.path)
+				old := strings.NewReplacer(`"RECORD"`, asJSON(st.path), `"ROOT"`, asJSON(st.root)).Replace(string(b))
+				old = regexp.MustCompile(`"Read":\d+`).ReplaceAllString(old, fmt.Sprint(`"Read":`, size.Size()))
+				os.MkdirAll(liveDir(), 0o755)
+				os.WriteFile(statePath("claude", "s1"), []byte(old), 0o600)
+				looks := 0
+				if acts {
+					st.works("menu.md")
+					if looks = st.asks(); looks != 1 {
+						t.Errorf("an hour of work and %d looks", looks)
+					}
+				}
+				if a := st.stop("The menu is written."); !strings.Contains(a.Wake, "price list") || st.asks() != looks+1 {
+					t.Errorf("it stopped and nobody looked: %+v, %d", a, st.asks())
+				}
+			})
+		}
+	}
+}
+
+// What they send with a picture can be longer than what is read of a record that is new to us.
+func TestFirstWordsWithALargePicture(t *testing.T) {
+	for name, picture := range map[string]int{"small": 1 << 10, "large": 3 << 20} {
+		t.Run(name, func(t *testing.T) {
+			st := onCodex(t)
+			row := cxSaid(time.Now(), "Paint the gate like this").(cxObject)
+			p := row["payload"].(cxObject)
+			p["content"] = append(p["content"].([]any), cxObject{"type": "input_image", "image_url": "data:image/png;base64," + strings.Repeat("A", picture)})
+			from := p["internal_chat_message_metadata_passthrough"].(cxObject)
+			from["content_item_metadata"] = append(from["content_item_metadata"].([]any), cxObject{"provenance": cxObject{"type": "user"}})
+			st.line(row)
+			st.reply.Store(lacks("Paint the gate like this", "The gate is bare.", "Paint it."))
+			st.write("gate.md")
+			if a := st.stop("The brushes are clean."); a.Wake == "" {
+				t.Errorf("nobody looked: %+v", st.state())
+			}
+		})
+	}
+}
+
+// Whom nobody is known to have given work is not looked at. That must not go without a trace: it may be a mistake.
+func TestStopWithoutWorkFromAnybodyLeavesATrace(t *testing.T) {
+	for _, spoke := range []bool{true, false} {
+		st := onCodex(t)
+		if spoke {
+			st.types("Count the chairs")
+		}
+		st.write("chairs.md")
+		st.stop("40.")
+		b, _ := os.ReadFile(filepath.Join(filepath.Dir(liveDir()), "log.txt"))
+		if strings.Contains(string(b), "not looked at") == spoke {
+			t.Errorf("spoke %v: %s", spoke, b)
+		}
+		if n := st.asks(); (n == 1) != spoke {
+			t.Errorf("spoke %v, asked %d times", spoke, n)
+		}
 	}
 }
