@@ -18,7 +18,7 @@ The plugin says so once, at the start of a session. **It never blocks a tool** a
 
 ## When the session stops
 
-A separate model call compares the reply and recorded results with your instructions. If the guide is missing, the hook can ask the session to finish it within the permissions you already gave. **It is sent back again only after it has gone on with the work**, and each time that takes longer. A session that does nothing about it is left alone, so it can stop with work still missing.
+A separate model call compares the reply and recorded results with your instructions. If the guide is missing, the hook can ask the session to finish it within the permissions you already gave. **It is sent back again only after it has gone on working**, and each time that takes longer. A session that does nothing about it is left alone, so it can stop with work still missing.
 
 [How the checks work](docs/how-it-works.md) explains when they run, what they see and when they stay silent.
 

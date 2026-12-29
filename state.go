@@ -121,11 +121,11 @@ type State struct {
 
 	// What a look at the session may cost hangs on these. Only somebody who gives it work sets them back: see renew.
 	Word    time.Time     // when somebody last gave it work or put it right
-	Looks   int           // looks at it since then
+	Looks   int           // looks at it at work since then
 	Busy    time.Duration // how long it has been at work since the last one, or since then
-	Judged  bool          // one of them was at a stop
-	Looked  time.Time     // when that last was
-	Backs   int           // how often in a row something was missing then
+	Stops   int           // looks at a stop since then. Neither kind puts the other off: they ask different things
+	Since   time.Duration // how long it has been at work since the last of these, whoever has spoken meanwhile
+	Looked  time.Time     // when that was
 	Looking time.Time     // since when somebody looks at its work
 	Saw     time.Time     // up to when somebody has seen what it did
 	Sent    []string      `json:",omitempty"` // messages it was sent back for, by their sums
@@ -191,24 +191,24 @@ func outline(t Tree, all []State) string {
 // answers or does because of that, a timer and a helper's report are not that, so none of them can set off a look or a look after a look.
 func (s *State) renew(at time.Time) {
 	if at.After(s.Word) {
-		s.Word, s.Looks, s.Busy, s.Judged, s.Backs = at, 0, min(s.Busy, max(0, time.Since(at))), false, 0
+		s.Word, s.Looks, s.Busy, s.Stops = at, 0, min(s.Busy, max(0, time.Since(at))), 0
 		s.Advice, s.Tells, s.Missing = "", "", ""
 	}
 }
 
 // gap is how long it may work until somebody looks again: twice as long each time, an hour at most.
-func (s State) gap() time.Duration { return min(lookFirst<<min(s.Looks, 10), lookMost) }
+func gap(looks int) time.Duration { return min(lookFirst<<min(looks, 10), lookMost) }
 
-// due says whether a stop may be looked at: the first one after somebody has given it work, and later ones only when it has worked for
-// long enough again, or has gone on with what was missing. Where no tool was ever used they talk, and they see the answer themselves.
+// due says whether a stop may be looked at: the first one after somebody has given it work, and later ones only when it has gone on
+// for long enough since. Where no tool was ever used they talk, and they see the answer themselves.
 func (s State) due() bool {
-	return !s.Used.IsZero() && !s.Word.IsZero() && (!s.Judged || s.Busy > s.gap() || s.Backs > 0 && s.wentOn())
+	return !s.Used.IsZero() && !s.Word.IsZero() && (s.Stops == 0 || s.wentOn())
 }
 
-// wentOn says whether it has changed something for long enough since the last look at a stop to be sent back again. To be told again
-// brings nothing new, what it did does. The span doubles each time, so that nobody is kept at it for nothing.
+// wentOn says whether it has worked for long enough since the last look at a stop, and not only read. Stopping again or being told
+// again brings nothing new, what it did does. The span doubles each time, so that nobody is kept at it for nothing.
 func (s State) wentOn() bool {
-	return s.Acted.Sub(s.Looked) > min(lookFirst<<min(max(0, s.Backs-1), 10), lookMost)
+	return s.Acted.After(s.Looked) && s.Since > gap(max(0, s.Stops-1))
 }
 
 // takes notes what the record says somebody has said to it.
@@ -311,9 +311,6 @@ func (s *State) parse(b []byte) error {
 		if s.Used.IsZero() {
 			s.Used = s.Acted
 		}
-	}
-	if s.Judged && len(s.Sent) > 0 && !bytes.Contains(b, []byte(`"Backs":`)) {
-		s.Backs = 1 // the same. At worst somebody looks once more
 	}
 	return err
 }

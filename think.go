@@ -245,8 +245,8 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 	mine := false
 	_, bad := change(h.name, s.ID, func(now *State) {
 		if mine = now.due() && !moved(*now); mine {
-			now.Judged, now.Busy, now.Looked, now.Backs = true, 0, time.Now(), 0
-			now.Looks++
+			now.Since, now.Looked = 0, time.Now()
+			now.Stops++
 		}
 	})
 	if !mine || bad != nil {
@@ -279,7 +279,6 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 			outcome = "let go"
 			return
 		}
-		now.Backs = s.Backs + 1
 		if now.Missing = short(v.Missing, 300, 0); slices.Contains(now.Sent, v.source) && !s.wentOn() {
 			outcome = "let go, with this missing that it was sent back for and did not go on with: " + now.Missing
 			return

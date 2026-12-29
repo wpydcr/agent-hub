@@ -132,12 +132,12 @@ func TestSentBackAgainOnlyAfterMoreWork(t *testing.T) {
 			t.Fatal("not sent back")
 		}
 		since := func(d time.Duration) { // it has changed something that long after the last look at a stop, and nobody looked meanwhile
+			change(st.h.name, "s1", func(s *State) { s.Ended, s.Active, s.Since, s.Busy = time.Time{}, time.Now().Add(-d), 0, -2*lookMost })
 			st.write("pump.txt")
-			change(st.h.name, "s1", func(s *State) { s.Looked, s.Busy = s.Acted.Add(-d), 0 })
 		}
 		for i, want := range []time.Duration{3 * time.Minute, 6 * time.Minute, 12 * time.Minute, 24 * time.Minute, 48 * time.Minute, time.Hour, time.Hour} {
 			n := st.asks()
-			since(want - time.Second)
+			since(want - 5*time.Second)
 			if a := st.stop("It runs well."); a.Wake != "" || st.asks() != n {
 				t.Fatalf("back %d came too early: %+v", i+2, a)
 			}
@@ -153,7 +153,7 @@ func TestSentBackAgainOnlyAfterMoreWork(t *testing.T) {
 		}
 		n := st.asks()
 		st.ran("cat pump.txt", "It runs better.")
-		change(st.h.name, "s1", func(s *State) { s.Looked, s.Acted, s.Busy = s.Used.Add(-2*time.Hour), s.Used.Add(-3*time.Hour), 0 })
+		change(st.h.name, "s1", func(s *State) { s.Since, s.Acted, s.Busy = 2*time.Hour, s.Looked.Add(-time.Hour), 0 })
 		if a := st.stop("I read it for two hours."); a.Wake != "" || st.asks() != n {
 			t.Errorf("reading alone brought another look: %+v", a)
 		}
@@ -179,20 +179,24 @@ func TestUpdateAfterItWasSentBack(t *testing.T) {
 	st.reply.Store(lacks("write down what was wrong", "Nothing says what was wrong.", "Write it down."))
 	st.write("pump.txt")
 	st.stop("It runs.")
-	st.write("pump.txt")
 	b, _ := json.Marshal(st.state())
-	old := regexp.MustCompile(`"(Backs|Looked)":("[^"]*"|\d+),`).ReplaceAllString(string(b), "")
-	if strings.Contains(old, "Backs") {
+	old := regexp.MustCompile(`"Stops":1,"Since":\d+,"Looked":"[^"]*"`).ReplaceAllString(string(b), `"Judged":true`)
+	if !strings.Contains(old, "Judged") {
 		t.Fatal(old)
 	}
 	os.WriteFile(statePath("claude", "s1"), []byte(old+"\n"), 0o600)
+	if a := st.stop("It runs."); a.Wake != "" {
+		t.Error("it did nothing and was sent back")
+	}
+	st.write("pump.txt")
+	change("claude", "s1", func(s *State) { s.Since = 4 * time.Minute })
 	if a := st.stop("It runs better."); a.Wake == "" {
 		t.Error("it stopped without it again and nobody sent it back")
 	}
 }
 
-// Once all is there, or when nobody could look, no more looks than before.
-func TestWorkAfterAStopThatWasFineBuysNoLook(t *testing.T) {
+// Once all is there, or when nobody could look, the spans get longer all the same.
+func TestLooksAtStopsGetFewer(t *testing.T) {
 	for name, reply := range map[string]string{"fine": `{"leave":true}`, "failed": ""} {
 		t.Run(name, func(t *testing.T) {
 			st := onStage(t)
@@ -201,15 +205,34 @@ func TestWorkAfterAStopThatWasFineBuysNoLook(t *testing.T) {
 			st.write("pump.txt")
 			st.stop("It runs.")
 			st.reply.Store(reply)
-			for range 3 {
+			for i, want := range []int{2, 2, 3, 3, 3} {
 				st.write("notes.txt")
-				change("claude", "s1", func(s *State) { s.Looked, s.Busy = s.Acted.Add(-4*time.Minute), 0 })
+				change("claude", "s1", func(s *State) { s.Since, s.Busy = s.Since+4*time.Minute, 0 })
 				st.stop("The seal was worn. It is in notes.txt.")
-			}
-			if n := st.asks(); n != 2 {
-				t.Errorf("asked %d times, one look at each of two stops was due", n)
+				if n := st.asks(); n != want {
+					t.Errorf("%d minutes on: %d looks and not %d", 4*(i+1), n, want)
+				}
 			}
 		})
+	}
+}
+
+// One that stops again and again is also asked where its work leads: a stop only shows what is missing.
+func TestStopsDoNotPutOffTheLookAtWork(t *testing.T) {
+	st := onStage(t)
+	st.types("Make the garden gate close by itself")
+	st.reply.Store(lacks("close by itself", "It stays open.", "Mend it."))
+	for i := range 3 {
+		st.write("gate.txt")
+		change("claude", "s1", func(s *State) { s.Since, s.Busy = lookMost+time.Second, s.Busy+61*time.Second })
+		if a := st.stop("It nearly closes."); a.Wake == "" {
+			t.Fatalf("stop %d: not sent back", i)
+		}
+	}
+	n := st.asks()
+	st.write("gate.txt")
+	if got := st.asks(); got != n+1 {
+		t.Errorf("three minutes of work and %d looks at it", got-n)
 	}
 }
 

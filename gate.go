@@ -149,6 +149,7 @@ func seen(h host, c Call, f func(*State)) State {
 		}
 		if s.Ended.IsZero() && !s.Active.IsZero() && c.Event != "start" && !c.User { // until they came back it may have been dead for days: no hook tells of an error
 			s.Busy += time.Since(s.Active)
+			s.Since += time.Since(s.Active)
 		}
 		s.Active = time.Now()
 		f(s)
@@ -207,7 +208,7 @@ func before(h host, c Call) (a Answer) {
 		if what != "read" && what != "question" {
 			s.Acted = s.Used
 		}
-		if look = !s.Cut && !s.Word.IsZero() && s.Busy > s.gap() && time.Since(s.Looking) > lookingMax; look {
+		if look = !s.Cut && !s.Word.IsZero() && s.Busy > gap(s.Looks) && time.Since(s.Looking) > lookingMax; look {
 			// It counts from now on. Whoever looks may fail or be killed, and that must not set off the next one.
 			s.Looking, s.Busy = s.Used, 0
 			s.Looks++
