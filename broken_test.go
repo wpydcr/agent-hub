@@ -16,8 +16,8 @@ func logged() string {
 	return string(b)
 }
 
-// Nothing can be written down: the disk is full, or a program sits on the file. They have to see that at once, and nobody may say that
-// the reply had been looked at before.
+// Nothing can be written down: the disk is full, or a program sits on the file. They have to see that at once, and nobody is sent
+// back: it would be for the same thing each time.
 func TestCannotWriteItDown(t *testing.T) {
 	long := patience
 	defer func() { patience = long }()
@@ -28,17 +28,16 @@ func TestCannotWriteItDown(t *testing.T) {
 				patience = 20 * time.Millisecond              // nobody else holds it, so there is nothing to wait for
 				os.MkdirAll(statePath("claude", "s1"), 0o755) // no file can be there
 			}
-			said := st.call("news", Call{User: true, Text: "Order the flour for Friday"})
+			st.reply.Store(lacks("Order the flour for Friday", "The order", "Send it."))
+			said := st.types("Order the flour for Friday")
 			acts := st.write("order.md")
-			st.call("stop", Call{Text: "The flour is ordered."})
-			st.busy.Wait()
+			if a := st.call("stop", Call{Text: "The flour is ordered."}); (a.Wake == "") != broken { // or it is sent back for the same each time
+				t.Errorf("%s, broken %v, it stops: %+v", name, broken, a)
+			}
 			for what, a := range map[string]Answer{"they speak": said, "it acts": acts} {
 				if strings.Contains(a.Show, "could not write") != broken {
 					t.Errorf("%s, broken %v, %s: %+v", name, broken, what, a)
 				}
-			}
-			if broken && strings.Contains(logged(), "it was done before") {
-				t.Errorf("%s: the log says what is not so: %s", name, logged())
 			}
 		}
 	}
@@ -97,12 +96,12 @@ func TestGrowsAgainLater(t *testing.T) {
 func TestBrokenStateIsLogged(t *testing.T) {
 	st := onStage(t)
 	const says = "s1: what was written down about it"
-	change("claude", "s1", func(s *State) { s.Seq = 4 })
+	change("claude", "s1", func(s *State) { s.Looks = 4 })
 	change("claude", "s1", func(s *State) {})
 	if strings.Contains(logged(), says) {
 		t.Error("nothing was broken:", logged())
 	}
-	os.WriteFile(statePath("claude", "s1"), []byte(`{"Sum":"00000000","ID":"s1","Seq":4}`+"\n"), 0o600)
+	os.WriteFile(statePath("claude", "s1"), []byte(`{"Sum":"00000000","ID":"s1","Looks":4}`+"\n"), 0o600)
 	for range 2 {
 		change("claude", "s1", func(s *State) {})
 	}

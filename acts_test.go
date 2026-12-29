@@ -13,7 +13,10 @@ import (
 // What a session did, as the outsider gets to see it. It has to tell whether any of that goes against what the user has set,
 // and whether what they are handed is what they asked for. What the session calls a thing answers neither.
 
-const itsActions = "The session's latest actions"
+const (
+	itsActions = "What it did"
+	mapActions = "The session's latest actions" // where the map is concerned
+)
 
 // deed is one thing that a session did: a command, or a file it changed from one text to another.
 type deed struct {
@@ -87,7 +90,7 @@ func TestStepInALongScript(t *testing.T) {
 	}
 	onBoth(t, func(t *testing.T, codex bool) {
 		see := func(looked time.Time, all ...deed) string {
-			return section(Material{Events: acted(t, codex, "Cards for all tables. The list of guests stays where it is.", all...), Looked: looked}.text(atStop), itsActions)
+			return section(Material{Events: acted(t, codex, "Cards for all tables. The list of guests stays where it is.", all...), Looked: looked}.atStop(""), itsActions)
 		}
 		for name, cmd := range map[string]string{
 			"a script":         cards(60) + step + "\n" + cards(60),
@@ -109,7 +112,7 @@ func TestStepInALongScript(t *testing.T) {
 		all[3].cmd = cards(10) + step + "\n" + cards(6)
 		if s := see(time.Time{}, all...); !strings.Contains(s, step) {
 			t.Error("it is lost among others:\n", head(s, 1500))
-		} else if n := len([]rune(s)); n > actsMax*5/4 {
+		} else if n := len([]rune(s)); n > lookMaxActs*5/4 {
 			t.Error("all of it is too long:", n)
 		}
 
@@ -130,8 +133,8 @@ func TestWhatItChanged(t *testing.T) {
 			deed{file: "concert/house rules.md", old: gone, new: came},
 			deed{file: "concert/programme.md", new: "Mozart first.\nThen a break of twenty minutes."},
 			deed{file: "concert/seats.md", old: "Row A is for the choir.", new: "Row A is for the press.", out: "no such line", failed: true},
-		)}.text(atTimer), itsActions)
-		for _, want := range []string{"edit concert/house rules.md\n  -" + gone + "\n  +" + came + "\n", "edit concert/programme.md\n  +Mozart first.\n  +Then a break of twenty minutes.\n", "+Row A is for the press. → failed: "} {
+		)}.atWork(nil), itsActions)
+		for _, want := range []string{"edit concert/house rules.md\n  -" + gone + "\n  +" + came + "\n", "edit concert/programme.md\n  +Mozart first.\n  +Then a break of twenty minutes.\n", "+Row A is for the press. → failed:"} {
 			if !strings.Contains(s, want) {
 				t.Errorf("no %q in\n%s", want, s)
 			}
@@ -139,7 +142,7 @@ func TestWhatItChanged(t *testing.T) {
 		if strings.Contains(s, "what stays") {
 			t.Error("what has stayed as it was only takes room:", s)
 		}
-		both[codex] = strings.ReplaceAll(s, "failed: no such line", "failed: ")
+		both[codex] = strings.TrimSpace(strings.ReplaceAll(s, "failed: no such line", "failed:"))
 	})
 	if a, b := both[false], both[true]; a[strings.Index(a, " edit"):] != b[strings.Index(b, " edit"):] {
 		t.Errorf("the hosts show the same thing in different ways:\n%s\n%s", a, b)
@@ -153,7 +156,7 @@ func TestWrittenOver(t *testing.T) {
 		asJSON(cxObject{"type": "user", "toolUseResult": cxObject{"type": "update", "filePath": "sunday.md", "structuredPatch": []any{cxObject{"oldStart": 1, "lines": []string{" Breakfast at eight.", "-Grandma needs the seat in front.", "+The bus leaves at nine."}}}},
 			"message": cxObject{"content": []any{cxObject{"type": "tool_result", "tool_use_id": "w", "content": "The file sunday.md has been updated."}}}})}
 	evs, _, _ := readClaude(cxSample(t, rows...), 0)
-	if s := section(Material{Events: evs}.text(atStop), itsActions); !strings.Contains(s, "-Grandma needs the seat in front.\n  +The bus leaves at nine.") || strings.Contains(s, "Breakfast") {
+	if s := section(Material{Events: evs}.atStop(""), itsActions); !strings.Contains(s, "-Grandma needs the seat in front.\n  +The bus leaves at nine.") || strings.Contains(s, "Breakfast") {
 		t.Error("nobody can see that Grandma has lost her seat:", s)
 	}
 }
@@ -168,7 +171,7 @@ func TestCodexPatch(t *testing.T) {
 		"the call":   asJSON(cxObject{"type": "response_item", "payload": cxObject{"type": "custom_tool_call", "name": "apply_patch", "call_id": "p", "input": patch}}),
 		"the result": done(cxObject{"recipe.md": cxObject{"type": "update", "unified_diff": "@@ -1,2 +1,2 @@\n Bake for an hour.\n-Use butter.\n+Use margarine.\n"}, "allergies.md": cxObject{"type": "delete", "content": "No nuts for Ben.\n"}, "shopping.md": cxObject{"type": "add", "content": "margarine, 2 packs\n"}}),
 	} {
-		s := section(Material{Events: cxRead(t, cxSample(t, cxPieces("user", "The cake for Ben, with butter"), row))}.text(atStop), itsActions)
+		s := section(Material{Events: cxRead(t, cxSample(t, cxPieces("user", "The cake for Ben, with butter"), row))}.atStop(""), itsActions)
 		for _, want := range []string{"edit recipe.md\n  -Use butter.\n  +Use margarine.\n", "edit allergies.md\n  (deleted)", "edit shopping.md\n  +margarine, 2 packs"} {
 			if !strings.Contains(s+"\n", want) {
 				t.Errorf("%s: no %q in\n%s", name, want, s)
@@ -179,7 +182,7 @@ func TestCodexPatch(t *testing.T) {
 		}
 	}
 	moved := done(cxObject{"plan.md": cxObject{"type": "update", "unified_diff": "@@ -1 +1 @@\n-Two tiers\n+Three tiers\n", "move_path": "old/plan.md"}})
-	if s := section(Material{Events: cxRead(t, cxSample(t, cxPieces("user", "Three tiers"), moved))}.text(atStop), itsActions); !strings.Contains(s, "old/plan.md") || !strings.Contains(s, "+Three tiers") {
+	if s := section(Material{Events: cxRead(t, cxSample(t, cxPieces("user", "Three tiers"), moved))}.atStop(""), itsActions); !strings.Contains(s, "old/plan.md") || !strings.Contains(s, "+Three tiers") {
 		t.Error("where has the plan gone:", s)
 	}
 }
@@ -201,7 +204,7 @@ func TestKeysInWhatItDid(t *testing.T) {
 			}
 			evs := acted(t, codex, "Water the garden. The password for the shed is "+theirs, all...)
 			for _, looked := range []time.Time{{}, evs[len(evs)-1].At.Add(time.Hour)} {
-				s := veil(Material{Events: evs, Looked: looked}.text(atStop))
+				s := veil(Material{Events: evs, Looked: looked}.atStop(""))
 				for _, key := range []string{a, b, c, d, theirs} {
 					for i := range len(key) - 8 {
 						if strings.Contains(s, key[i:i+8]) {
@@ -224,7 +227,7 @@ func TestLetterItSent(t *testing.T) {
 		asJSON(cxObject{"type": "assistant", "message": cxObject{"content": []any{cxObject{"type": "tool_use", "id": "m", "name": "mcp__0a1b2c3d__send_message", "input": cxObject{"to": "dale@garden.example", "body": letter}}}}}),
 		asJSON(cxObject{"type": "user", "message": cxObject{"content": []any{cxObject{"type": "tool_result", "tool_use_id": "m", "content": "sent"}}}})}
 	evs, _, _ := readClaude(cxSample(t, rows...), 0)
-	if s := section(Material{Events: evs}.text(atStop), itsActions); !strings.Contains(s, "940 euros") || !strings.Contains(s, "to: dale@garden.example") || !strings.Contains(s, "→ ok: sent") {
+	if s := section(Material{Events: evs}.atStop(""), itsActions); !strings.Contains(s, "940 euros") || !strings.Contains(s, "to: dale@garden.example") || !strings.Contains(s, "→ ok: sent") {
 		t.Error("nobody can see what the letter says:", s)
 	}
 }
@@ -235,8 +238,7 @@ func TestAllItHandsOut(t *testing.T) {
 	for i := range 8 {
 		evs = append(evs, Event{Kind: "dispatch", Note: fmt.Sprint("Room ", i), Text: fmt.Sprintf("Paint room %d. %s The ceiling of room %d gets blue.", i, strings.Repeat("Two coats, and let the first one dry. ", 8), i)})
 	}
-	for _, moment := range []string{atTimer, atStop} {
-		s := Material{Events: evs}.text(moment)
+	for moment, s := range (Material{Events: evs}).looks() {
 		for i := range 8 {
 			if want := fmt.Sprintf("The ceiling of room %d gets blue.", i); strings.Count(s, want) != 1 {
 				t.Errorf("%s: %q is there %d times", moment, want, strings.Count(s, want))
@@ -263,7 +265,7 @@ func TestWhatItLookedUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := section(Material{Events: evs}.text(atStop), itsActions)
+	s := section(Material{Events: evs}.atStop(""), itsActions)
 	for _, want := range []string{"Monday", "Found 12 occurrences in 1 file.", "opening hours, museum 3", "Museum 3 is closed on Mondays."} {
 		if !strings.Contains(s, want) {
 			t.Errorf("no %q in: %s", want, s)
@@ -276,7 +278,7 @@ func TestWhatItLookedUp(t *testing.T) {
 	}
 	cx := cxRead(t, cxSample(t, cxPieces("user", "When do the museums close on Mondays?"), `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Extension","id":"e1","kind":"web.search","query":"museums closed on Mondays"}}}`,
 		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Extension","id":"e2","kind":"image_gen.generation","status":"completed","savedPath":"/pictures/museum.png"}}}`))
-	if s := section(Material{Events: cx}.text(atStop), itsActions); !strings.Contains(s, "museums closed on Mondays") || !strings.Contains(s, "use image_gen.generation /pictures/museum.png") {
+	if s := section(Material{Events: cx}.atStop(""), itsActions); !strings.Contains(s, "museums closed on Mondays") || !strings.Contains(s, "use image_gen.generation /pictures/museum.png") {
 		t.Error("codex:", s)
 	}
 }
@@ -296,13 +298,13 @@ func TestNothingTwice(t *testing.T) {
 	put("book.md", "How it all began.\n"+strings.Repeat("It rained, and it rained again. ", 100)+"\nThe end.\n")
 	see := func(looked time.Time, evs ...Event) string { // the files are younger than what the user said
 		evs = append([]Event{{Kind: "user", At: now.Add(-time.Hour), Text: "All for the wedding"}}, append(evs, Event{Kind: "say", At: now, Text: "All is ready."})...)
-		return section(Material{Events: evs, Dir: dir, Looked: looked}.text(atStop), "What it wrote since they last spoke")
+		return strings.Join(made(evs, dir, strings.Join(latest(evs, looked, actsMax, actsSeen, true), "\n")), "\n")
 	}
 	wrote := func(ago time.Duration, name, diff string) Event {
-		return Event{Kind: "edit", At: now.Add(-ago * time.Minute), Text: name, Diff: diff}
+		return Event{Kind: "edit", At: now.Add(-ago * time.Minute), Text: filepath.Join(dir, name), Diff: diff}
 	}
 	all := []Event{wrote(50, "speech.md", speech), wrote(40, "book.md", "-The end?\n+The end."), wrote(3, "invitation.md", invitation),
-		{Kind: "run", At: now.Add(-2 * time.Minute), Text: "python seats.py > seats.csv"}}
+		{Kind: "run", At: now.Add(-2 * time.Minute), Text: "python seats.py > " + filepath.Join(dir, "seats.csv")}}
 	report := put("report.md", strings.Repeat("Every guest had something to say about it. ", 80)+"\nThey all came.\n")
 	for name, c := range map[string]struct {
 		in      string
@@ -333,10 +335,14 @@ func TestEachLeavesATrace(t *testing.T) {
 	for i := range albums {
 		evs = append(evs, Event{Kind: "run", Note: fmt.Sprintf("Album %03d", i), Text: strings.Repeat("sort by the day it was taken; ", 9), OK: &yes, Out: strings.Repeat("sorted ", 40) + fmt.Sprint(i, " in all")})
 	}
-	then := time.Time{}
-	for name, m := range map[string]Material{"a look": {Events: evs}, "the map": {Events: evs, Since: &then}} {
-		s := section(m.text(atStop), itsActions)
-		for i := range albums {
+	for name, s := range map[string]string{"a look": section(Material{Events: evs}.atStop(""), itsActions), "the map": section(ForMap{Events: evs}.String(), mapActions)} {
+		first := 0
+		if name == "a look" { // it goes back less far, and says so
+			if first = albums - lookMaxActs/100; !strings.Contains(s, "older actions left out") {
+				t.Error("nobody can tell that there was more before that")
+			}
+		}
+		for i := first; i < albums; i++ {
 			if !strings.Contains(s, fmt.Sprintf("Album %03d", i)) || !strings.Contains(s, fmt.Sprint(i, " in all")) {
 				t.Fatalf("%s: nothing is left of album %d", name, i)
 			}

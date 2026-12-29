@@ -272,36 +272,14 @@ func TestCodexStale(t *testing.T) {
 	}
 }
 
-// Codex writes the results down when the model has written out all it had decided on.
-func TestCodexBatch(t *testing.T) {
-	t.Setenv("AGENT_HUB_HOME", t.TempDir())
-	record := filepath.Join(t.TempDir(), "rollout.jsonl")
-	call := `{"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"%d"}}` + "\n"
-	lines := fmt.Sprintf(call, 1)
-	os.WriteFile(record, []byte(lines), 0o600)
-	s, _ := change("codex", "b1", func(s *State) {
-		s.Record, s.Read = record, int64(len(lines))
-		s.handed()
-	})
-	lines += fmt.Sprintf(call, 2)
-	os.WriteFile(record, []byte(lines), 0o600)
-	if !s.unread(codex) {
-		t.Error("the second action of a batch passes for one decided afterwards")
-	}
-	lines += `{"type":"response_item","payload":{"type":"function_call_output","call_id":"1","output":"held"}}` + "\n"
-	os.WriteFile(record, []byte(lines), 0o600)
-	if s.unread(codex) {
-		t.Error("the model has read it, yet it is held")
-	}
-}
-
 // A session in Codex cannot call the program by its name, and hooks must not point to a copy that the
 // next update of the Claude Code plugin takes away.
 func TestCodexProgram(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)
 	t.Setenv("AGENT_HUB_HOME", t.TempDir())
-	if a := begin(codex, Call{Event: "start", Session: "p1", Dir: home}); strings.Contains(a.Tell, "`agent-hub ") || !strings.Contains(a.Tell, " tree <id>`") {
+	edit(t, home, "user", Op{Do: "add", ID: "A", Name: "The orchard"})
+	if a := gate(codex, Call{Event: "start", Session: "p1", Dir: home}); strings.Contains(a.Tell, "`agent-hub ") || !strings.Contains(a.Tell, " tree <id>`") {
 		t.Error("the session is told a command it does not have:", a.Tell)
 	}
 	theirs := filepath.Join(t.TempDir(), "plugins", "cache", "agent-hub", "agent-hub", "abc123", "bin", "agent-hub.exe")
@@ -390,39 +368,16 @@ func TestAdviceLeavesPermissionsToHost(t *testing.T) {
 	}
 }
 
-// The host shows no more than the two ends of what is longer than 10,000 bytes. What stands in the middle are the demands.
+// Codex cuts what is longer than ten thousand bytes in the middle, and nobody learns that. What the gate hands over stays below that,
+// whatever the language.
 func TestCodexWhole(t *testing.T) {
-	long := "What they want: a menu for the harvest supper\nThey say yes when:\n"
-	for i := range 30 {
-		long += fmt.Sprintf("- %d: %s\n", i, strings.Repeat("€", 60+i*20)) // three bytes each
-	}
-	long += "\nIf what you were about to do is part of that, do it again.\nIt is kept in a file."
-	short := "What they want: " + strings.Repeat("soup ", 1900) + "\nand bread"
-	for event, a := range map[string]func(string) Answer{
-		"PreToolUse":   func(s string) Answer { return Answer{Tell: s} },
-		"SessionStart": func(s string) Answer { return Answer{Tell: s} },
-		"Stop":         func(s string) Answer { return Answer{Wake: s} },
-	} {
-		sent := func(s string) string {
-			var out struct {
-				Reason string
-				Hook   struct{ AdditionalContext string } `json:"hookSpecificOutput"`
-			}
-			b, _, _ := codexAnswer(cxIn(t, event, nil), a(s))
-			json.Unmarshal(b, &out)
-			return firstOf(out.Hook.AdditionalContext, out.Reason)
-		}
-		if got := sent(short); got != short {
-			t.Errorf("%s: one that the host hands on as it is got changed: %d of %d", event, len(got), len(short))
-		}
-		got := sent(long)
-		if len(got) > 10000 || !strings.HasPrefix(got, head(long, 200)) || !strings.HasSuffix(got, "do it again.\nIt is kept in a file.") {
-			t.Errorf("%s: %d bytes, and the ends are gone: %s … %s", event, len(got), head(got, 100), tail(got, 100))
-		}
-		for i := range 30 {
-			if !strings.Contains(got, fmt.Sprintf("\n- %d: €€€€", i)) {
-				t.Errorf("%s: demand %d is not there any more", event, i)
-			}
+	st := onCodex(t)
+	st.worked("Write a menu for the harvest supper")
+	change("claude", "s1", func(s *State) { s.Advice = strings.Repeat("湯", 9000) })
+	st.reply.Store(lacks("Write a menu for the harvest supper", strings.Repeat("湯", 9000), strings.Repeat("湯", 9000)))
+	for event, a := range map[string]Answer{"PreToolUse": st.write("menu.md"), "Stop": st.call("stop", Call{Text: "Written."})} {
+		if b, _, _ := codexAnswer(cxIn(t, event, nil), a); len(b) < 1000 || len(b) > 10000 {
+			t.Errorf("%s: %d bytes", event, len(b))
 		}
 	}
 }

@@ -85,14 +85,14 @@ func TestCopyOfAnother(t *testing.T) {
 	}
 }
 
-// Many short letters fit in, and the one that gave out the work stays whatever comes after it.
+// The first letter gave out the work, and many short ones after it leave no room only when they are really many.
 func TestAllLetters(t *testing.T) {
 	evs := []Event{{Kind: "user", Text: "Listen to the head chef"}, {Kind: "peer", From: "head-chef", Text: "Make a dinner for sixty, no nuts in anything"}}
 	for i := range 12 {
 		evs = append(evs, Event{Kind: "peer", From: "waiter", Text: fmt.Sprint("table ", i, " is laid")})
 	}
 	evs = append(evs, Event{Kind: "say", Text: "Good."})
-	in := Material{Events: evs}.text(atStop)
+	in := ForMap{Events: evs}.String()
 	for _, x := range []string{"no nuts in anything", "table 0 is", "table 5 is", "table 11 is"} {
 		if !strings.Contains(in, x) {
 			t.Error("lost although there was room:", x)
@@ -119,7 +119,7 @@ func TestMadeByCommand(t *testing.T) {
 	put("out/seats.txt", "table one", time.Now())
 	evs := []Event{{Kind: "user", At: then, Text: "A menu and a plan of the seats"}, {Kind: "run", At: time.Now(), Text: "python make.py guests.csv -o menu.csv"},
 		{Kind: "use", At: time.Now(), Note: "js", Text: `code: fs.writeFileSync("out/seats.txt", all)`}, {Kind: "say", Text: "Both are there."}}
-	in := section(Material{Events: evs, Dir: dir}.text(atStop), "What it wrote since they last spoke")
+	in := strings.Join(made(evs, dir, ""), "\n")
 	if !strings.Contains(in, "soup, no nuts") || !strings.Contains(in, "table one") {
 		t.Error("the result itself is not there:", in)
 	}
@@ -192,7 +192,7 @@ func TestPackedScript(t *testing.T) {
 				continue
 			}
 			evs := append([]Event{{Kind: "user", At: time.Now(), Text: "Go on"}}, read(c.cmd)...)
-			in := veil(Material{Events: evs}.text(atTimer))
+			in := veil(Material{Events: evs}.atWork(nil))
 			if !strings.Contains(in, c.shows) {
 				t.Errorf("%s, %s: nobody sees what it ran: %s", host, name, section(in, "The session's latest actions"))
 			}
@@ -203,25 +203,9 @@ func TestPackedScript(t *testing.T) {
 	}
 }
 
-// It has stopped without a word, or is about to ask: they do not have a reply in front of them.
-func TestWhatIsInFrontOfThem(t *testing.T) {
-	evs := []Event{{Kind: "say", Text: "Hello"}, {Kind: "user", Text: "Is the oven on?"}, {Kind: "run", Text: "oven --status"}}
-	if in := section(Material{Events: evs}.text(atStop), "Now"); !strings.Contains(in, "has not said a word") || strings.Contains(in, "last reply in front of them") {
-		t.Error(in)
-	}
-	evs = append(evs, Event{Kind: "say", Text: "Which oven?"})
-	if in := section(Material{Events: evs, Asks: true}.text(atStop), "Now"); !strings.Contains(in, "about to ask them") || strings.Contains(in, "has stopped") {
-		t.Error(in)
-	}
-	if in := section(Material{Events: evs}.text(atStop), "Now"); !strings.Contains(in, "last reply in front of them") {
-		t.Error(in)
-	}
-}
-
 // Somebody has to be able to find out what it had read when it judged wrong.
 func TestLooksAreKept(t *testing.T) {
 	st := onStage(t)
-	st.says(map[string]string{"news": moveBrief, "letter": `{"changes": false}`})
 	kept := func() (texts []string) {
 		files, _ := filepath.Glob(filepath.Join(filepath.Dir(liveDir()), "looks", "*"))
 		for _, f := range files {
@@ -231,16 +215,17 @@ func TestLooksAreKept(t *testing.T) {
 		return texts
 	}
 	key := strings.Repeat("Ab1", 12)
-	st.call("news", Call{User: true, Text: "Move the clinic. We have to open by March. The key is " + key})
+	st.worked("Move the clinic. We have to open by March. The key is " + key)
+	st.course.Store(lostSight)
+	st.works("sign.svg")
 	st.busy.Wait()
-	if l := kept(); len(l) != 1 || strings.Contains(l[0], key) || !strings.Contains(l[0], "We have to open by March. The key is "+leftOut) || !strings.Contains(l[0], "Whether the lease allows a clinic") {
+	if l := kept(); len(l) != 1 || strings.Contains(l[0], key) || !strings.Contains(l[0], "We have to open by March. The key is "+leftOut) || !strings.Contains(l[0], "The lease is still not signed.") {
 		t.Fatal("what it read or what it said is not there, or a key is:", l)
 	}
-	for i := range looksMax {
-		st.types(fmt.Sprint("Include box ", i))
-		st.busy.Wait()
+	for range looksMax {
+		keep("looks", st.state(), "All is well.")
 	}
-	if l := kept(); len(l) != looksMax || strings.Contains(strings.Join(l, "\n"), "Whether the lease allows a clinic") {
+	if l := kept(); len(l) != looksMax || strings.Contains(strings.Join(l, "\n"), "The lease is still not signed.") {
 		t.Errorf("%d looks are kept, or not the latest", len(l))
 	}
 }
@@ -254,22 +239,19 @@ func TestLooksAreKept(t *testing.T) {
 
 // They ask, and it stops without a word. That is no answer.
 
-// What they want comes first, and all of it stays below what the host hands on in one piece.
+// However much there is on the map: all of it stays below what a host hands on in one piece, and what it is about comes with it.
 func TestOpening(t *testing.T) {
-	st := onStage(t)
-	st.says(map[string]string{"news": moveBrief})
-	for i := range 150 {
-		edit(t, st.root, "claude/11111111", Op{Do: "add", ID: fmt.Sprint("n", i), Name: fmt.Sprint("Room number ", i), State: "doing", Now: "somebody is painting the walls in there"})
-	}
-	st.call("news", Call{User: true, Text: "We have to open by March. Move the clinic."})
-	st.busy.Wait()
-	a := st.call("start", Call{})
-	if n := len([]rune(a.Tell)); n > 9800 {
-		t.Error("the host hands on only the beginning of so much:", n)
-	}
-	if want, project := strings.Index(a.Tell, "What they want: Move the clinic"), strings.Index(a.Tell, "# The project\n"); want < 0 || project < want {
-		t.Error("the map comes before what they want:", want, project)
-	}
+	onHosts(t, func(t *testing.T, st *stage) {
+		ops := []Op{{Do: "add", ID: "film", Name: "A film about the lighthouse", State: "doing"}}
+		for i := range 150 {
+			ops = append(ops, Op{Do: "add", In: "film", Name: fmt.Sprint("Scene ", i, ", at the top of the stairs"), State: "doing", Now: "somebody is painting the walls in there"})
+		}
+		edit(t, st.root, "claude/11111111", ops...)
+		a := st.call("start", Call{})
+		if n := len([]rune(a.Tell)); n >= tellMax || !strings.Contains(a.Tell, "A film about the lighthouse") || !strings.Contains(a.Tell, "tree <id>") {
+			t.Error("too long, or something is missing:", n, a.Tell)
+		}
+	})
 }
 
 // They answer in a dialog and turn everything round with it. That is their word like any other.
@@ -290,42 +272,6 @@ func TestLeftBehind(t *testing.T) {
 	st.call("start", Call{})
 	if n := st.grown.Load(); n != 2 {
 		t.Errorf("the results of %d sessions are written down, one had died and one was stopped", n)
-	}
-}
-
-// Three sessions got the same words. Only what each does tells them apart. One died before anybody looked.
-func TestTellingThemApart(t *testing.T) {
-	st := onCodex(t)
-	home := t.TempDir()
-	dir := filepath.Join(home, "sessions", "2031", "04", "05")
-	os.MkdirAll(dir, 0o755)
-	os.WriteFile(filepath.Join(dir, "rollout-2031-04-05T05-00-00-s1.jsonl"), []byte("{}\n"), 0o600)
-	at := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
-	letter := `{"timestamp":"` + at() + `","type":"response_item","payload":{"type":"function_call_output","name":"send_message_to_thread","output":"<codex_delegation>\n<source_thread_id>s1</source_thread_id>\n<input>Taste every dish in your part of the kitchen</input>\n</codex_delegation>"}}`
-	for _, who := range []string{"soup", "fish", "cake"} {
-		rows := []string{`{"type":"session_meta"}`, letter}
-		if who == "cake" {
-			rows = append(rows, `{"timestamp":"`+at()+`","type":"event_msg","payload":{"type":"task_complete","turn_id":"x","error":{"message":"Selected model is at capacity."}}}`)
-		} else {
-			rows = append(rows, `{"timestamp":"`+at()+`","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c1","command":"taste `+who+`","status":"completed","exit_code":0}}}`)
-		}
-		p := filepath.Join(dir, "rollout-2031-04-05T06-00-00-"+who+".jsonl")
-		os.WriteFile(p, []byte(strings.Join(rows, "\n")+"\n"), 0o600)
-		change("codex", who, func(s *State) {
-			if s.Record, s.Active = p, time.Now(); who != "cake" {
-				s.Up, s.Looked = filepath.Join(dir, "rollout-2031-04-05T05-00-00-s1.jsonl"), time.Now()
-			}
-		})
-	}
-	change("codex", "oven", func(s *State) { s.Up, s.Active, s.Record = "rollout-fish.jsonl", time.Now(), st.path })
-	change("codex", "fish", func(s *State) { s.Ended = time.Now() })
-	lines, _ := State{Host: "codex", ID: "s1"}.below()
-	all := strings.Join(lines, "\n")
-	if len(lines) != 3 || !strings.Contains(all, "taste soup") || !strings.Contains(all, "taste fish") || strings.Count(all, "Taste every dish") != 3 || !strings.Contains(all, "at capacity") {
-		t.Error("nobody can tell which is which:", all)
-	}
-	if strings.Count(all, "still at work under it: 1 session") != 1 {
-		t.Error("one has stopped, and something under it goes on:", all)
 	}
 }
 
@@ -374,39 +320,28 @@ func TestSameLetterAgain(t *testing.T) {
 // They refuse what the session wants to do and say why. Whoever is at work for it hears that too.
 func TestRefusalReachesHelpers(t *testing.T) {
 	st := onStage(t)
-	st.reply.Store(moveBrief)
-	st.call("news", Call{User: true, Text: "Move the clinic."})
-	st.write("todo.md")
-	st.call("batch", Call{})
-	st.write("todo.md")
+	st.worked("Move the clinic.")
 	st.call("helper", Call{Agent: "a1"})
 	time.Sleep(5 * time.Millisecond)
 	st.line(cxObject{"type": "user", "timestamp": now(), "toolDenialKind": "user-rejected", "message": cxObject{"content": []any{cxObject{"type": "tool_result", "tool_use_id": "c1", "is_error": true, "content": "Rejected. To tell you how to proceed, the user said:\nThe old sign stays"}}}})
-	do := func() string {
-		st.busy.Wait()
-		return st.call("before", Call{Agent: "a1", Tool: "Write", Input: cxObject{"file_path": "b.md"}}).Tell
-	}
-	if a, b := do(), do(); !strings.Contains(a+b, "The old sign stays") {
-		t.Error("the helper takes the old sign down:", a, b)
+	if a := st.call("before", Call{Agent: "a1", Tool: "Write", Input: cxObject{"file_path": "b.md"}}).Tell; !strings.Contains(a, "The old sign stays") {
+		t.Error("the helper takes the old sign down:", a)
 	}
 }
 
-// agent-hub came in when the work was half done. What they had said until then counts next door too.
+// agent-hub came in when the work was half done. What they had said until then counts too, once each and in order.
 func TestSaidBeforeItCame(t *testing.T) {
 	st := onStage(t)
-	st.reply.Store(moveBrief)
-	at := func(h time.Duration) string { return time.Now().Add(-h * time.Hour).UTC().Format(time.RFC3339Nano) }
-	for h, text := range map[time.Duration]string{100: "Long ago", 3: "Not a word to the landlord"} {
-		st.line(cxObject{"type": "user", "timestamp": at(h), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": text}})
+	st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "Not a word to the landlord"}})
+	st.types("Move the clinic")
+	for range 2 {
+		st.write("todo.md")
 	}
-	st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "Move the clinic"}})
-	st.call("news", Call{User: true, Text: "Move the clinic"})
-	st.busy.Wait()
 	got := ""
 	for _, w := range st.state().Said {
 		got += w.Text + "|"
 	}
-	if got != "Good morning|Not a word to the landlord|Move the clinic|" && got != "Not a word to the landlord|Good morning|Move the clinic|" {
+	if got != "Good morning|Not a word to the landlord|Move the clinic|" {
 		t.Error(got)
 	}
 }
@@ -427,18 +362,3 @@ func TestSaidBeforeItCame(t *testing.T) {
 
 // Somebody takes over from a session that owes them fourteen things. All of them are in view and not only the first few. Of the
 // others that one has launched, the first few do.
-
-// Each of their messages counts, also two that were thought about in one go: the last one may correct it.
-func TestEachMessageCounts(t *testing.T) {
-	st := onStage(t)
-	st.reply.Store(strings.Replace(moveBrief, `"size"`, `"again":true,"size"`, 1))
-	change("claude", "s1", func(s *State) { s.Beat = time.Now() }) // somebody is at it already
-	st.call("news", Call{User: true, Text: "Move the clinic."})
-	st.call("news", Call{User: true, Text: "By March, I told you."})
-	change("claude", "s1", func(s *State) { s.Beat = time.Time{} })
-	st.write("todo.md")
-	st.busy.Wait()
-	if b, _ := os.ReadFile(tallyFile()); string(b) != "01" {
-		t.Errorf("two messages, the second a correction: %q", b)
-	}
-}

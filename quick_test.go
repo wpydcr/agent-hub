@@ -100,15 +100,6 @@ func TestSenderStandsAtTheBeginning(t *testing.T) {
 	}
 }
 
-// On Codex nobody clears a conversation.
-func TestNothingClearedOnCodex(t *testing.T) {
-	path := cxSample(t, cxTyped("Tune the piano"))
-	State{Host: "codex", ID: "s1", Record: path}.around(nil)
-	if _, looked := ccPlaces.Load(path); looked {
-		t.Error("it has gone through all of the record for that")
-	}
-}
-
 func TestTail(t *testing.T) {
 	for _, s := range []string{"", "  ", "note", "  the last bar  \n", "Klavier für Zürich", "钢琴搬到阁楼", "a\xffb\xfe"} {
 		for n := range 9 {

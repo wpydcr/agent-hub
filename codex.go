@@ -17,13 +17,12 @@ import (
 // Codex's side of the hooks.
 var codex = host{
 	child: cxChild,
-	name:  "codex", call: codexCall, answer: codexAnswer, read: readCodex, records: cxRecords, origin: originCodex, calls: cxInOut, ask: askCodex, kind: codexKind, opens: cxOpens,
+	name:  "codex", call: codexCall, answer: codexAnswer, read: readCodex, records: cxRecords, origin: originCodex, ask: askCodex, kind: codexKind, opens: cxOpens,
 	exe: func() string {
 		p, _ := exec.LookPath("codex")
 		return firstOf(ancestor("codex"), p)
 	},
-	silent: true, wait: "wait_agent", alarm: cxAlarm, delivered: cxDelivered, self: func() string { exe, _ := os.Executable(); return cxRun(exe) }, shows: "news before stop",
-	room: 4500, byteRoom: cxMost, // arbitrary: it puts what is longer than about 2,500 tokens into a file and shows the ends
+	wait: "wait_agent", self: func() string { exe, _ := os.Executable(); return cxRun(exe) }, shows: "news before stop",
 	stop: 52 * time.Second, // leave room for startup and the reply inside the 60 second hook
 }
 
@@ -41,6 +40,7 @@ func codexCall(raw []byte) (Call, error) {
 		Tool    string          `json:"tool_name"`
 		Input   json.RawMessage `json:"tool_input"`
 		Last    string          `json:"last_assistant_message"`
+		Source  string          `json:"source"`
 	}
 	if err := readCall(raw, &in); err != nil {
 		return Call{}, err
@@ -52,18 +52,17 @@ func codexCall(raw []byte) (Call, error) {
 	}
 	switch in.Event {
 	case "SessionStart":
-		c.Event = "start"
+		c.Event, c.Fresh = "start", in.Source == "compact" || in.Source == "clear"
 	case "UserPromptSubmit":
 		c.Event, c.Text, c.Order = "news", cxClean(in.Prompt), true
 		// When the app gets it going again nothing is left of the text. A picture alone comes without any.
 		c.User = !cxLetter.MatchString(c.Text) && (c.Text != "" || in.Prompt == "")
 		if e := cxInput(Event{Kind: "user", Text: c.Text}); len(e) == 0 || e[0].Kind == "answer" {
-			c.Text, c.User, c.Replies = "", false, e
+			c.User = len(e) > 0 // they answered a question of the session
 		}
 	case "PreToolUse":
 		c.Event = "before"
-	case "PostToolUse":
-		c.Event = "after"
+	case "PostToolUse": // hooks of an older version, still in use in a session that was open when this one came
 	case "SubagentStart":
 		c.Event = "helper"
 	case "Stop":
@@ -82,13 +81,13 @@ func codexAnswer(c Call, a Answer) (stdout []byte, stderr string, exit int) {
 		out["systemMessage"] = a.Show
 	}
 	if text := a.Tell; text != "" && c.Event != "stop" && c.Event != "interrupt" {
-		spec["additionalContext"] = cxWhole(text)
+		spec["additionalContext"] = text
 	}
 	if a.Wake != "" {
-		out["decision"], out["reason"] = "block", cxWhole(a.Wake)
+		out["decision"], out["reason"] = "block", a.Wake
 	}
 	if len(spec) > 0 {
-		spec["hookEventName"] = map[string]string{"start": "SessionStart", "news": "UserPromptSubmit", "before": "PreToolUse", "after": "PostToolUse", "helper": "SubagentStart"}[c.Event]
+		spec["hookEventName"] = map[string]string{"start": "SessionStart", "news": "UserPromptSubmit", "before": "PreToolUse", "helper": "SubagentStart"}[c.Event]
 		out["hookSpecificOutput"] = spec
 	}
 	if len(out) == 0 {
@@ -96,18 +95,6 @@ func codexAnswer(c Call, a Answer) (stdout []byte, stderr string, exit int) {
 	}
 	stdout, _ = json.Marshal(out)
 	return stdout, "", 0
-}
-
-const cxMost = 9900 // bytes. Measured on 0.172 and 0.180: of a text above 10,000 the model gets the two ends and the name of a file
-
-// cxWhole brings a text down to what the host hands on as it is. The longest lines give way, and each of them stays in part: what
-// stands in the middle of a brief is what the user has set.
-func cxWhole(text string) string {
-	lines := strings.Split(text, "\n")
-	for room := cxMost; len(text) > cxMost && room > cxMost/8; room -= room / 10 { // in characters, of one to four bytes
-		text = strings.Join(fit(lines, room, len(lines), 3), "\n") // the last ones say what to do now
-	}
-	return text
 }
 
 var (
@@ -129,23 +116,6 @@ func cxOpens(record string) string {
 		return ""
 	}
 	return "create_thread"
-}
-
-// cxAlarm: only a timer of the app gets a thread going again. An hour, because those it launched report by themselves and this is for one
-// that cannot: of 479 rings of a timer of 15 minutes that an older version asked for, 15 led to a word to one of them. The app keeps each
-// timer in a file of its own.
-func cxAlarm(s State) string {
-	if cxOpens(s.Record) == "" {
-		return ""
-	}
-	files, _ := filepath.Glob(filepath.Join(codexHome(), "automations", "*", "automation.toml"))
-	for _, f := range files {
-		b, _ := os.ReadFile(f)
-		if t := string(b); strings.Contains(t, s.ID) && strings.Contains(t, `status = "ACTIVE"`) && strings.Contains(t, forThem) {
-			return ""
-		}
-	}
-	return "Set a timer with `automation_update`: a heartbeat on this thread, every 60 minutes, with this prompt, word for word and nothing else: " + forThem + "\nThey report to you themselves, so do not look in on them. Then stop. There is nothing to tell the user about this."
 }
 
 // The host's own tools that only look, as a hook is told of them: the name space and the name, with nothing in between. Read off the
@@ -202,12 +172,17 @@ func askCodex(ctx context.Context, s State, model, effort, prompt, material stri
 	}
 	os.MkdirAll(liveDir(), 0o755)
 	// Not in a folder made for the call: Windows deletes none that a program still runs in.
-	said, why, over := "", "", false
+	said, why, over, began := "", "", false, time.Now()
 	last := func(line []byte) bool {
 		var row struct {
 			Type  string
 			Item  struct{ Type, Text string }
 			Error struct{ Message string }
+			Usage struct {
+				In     int `json:"input_tokens"`
+				Cached int `json:"cached_input_tokens"`
+				Out    int `json:"output_tokens"`
+			}
 		}
 		json.Unmarshal(line, &row)
 		if row.Item.Type == "agent_message" {
@@ -215,6 +190,9 @@ func askCodex(ctx context.Context, s State, model, effort, prompt, material stri
 		}
 		if row.Type == "turn.failed" {
 			said, why = "", head(oneLine(row.Error.Message), 200)
+		}
+		if u := row.Usage; u.In > 0 {
+			note(fmt.Sprintf("codex exec %s %s: %s, %d tokens read (%d of them cached), %d written", model, effort, span(time.Since(began)), u.In, u.Cached, u.Out))
 		}
 		over = over || row.Type == "turn.completed" || row.Type == "turn.failed"
 		return over

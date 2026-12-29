@@ -36,7 +36,7 @@ func grow(ctx context.Context, h host, s State, evs, parent []Event) (touched []
 	}
 	evs, parent = only(evs, s.Root), only(parent, s.Root)
 	t, all := readTree(s.Root), append(others(s), s)
-	input := Material{Events: evs, Parent: parent, Kept: keptWords(), Here: saidHere(s.Root), Wrote: t.wrote(), Since: &s.Grew}.text(atStop) + "\n# The map now, kept in " + treeDir(s.Root) + "\n" + t.forOutsider(s, all)
+	input := ForMap{Events: evs, Parent: parent, Kept: keptWords(), Here: saidHere(s.Root), Wrote: t.wrote(), Since: s.Grew}.String() + "\n# The map now, kept in " + treeDir(s.Root) + "\n" + t.forOutsider(s, all)
 	if len(t) == 0 {
 		input += "\n\n# What the project had before there was a map\n" + firstOf(atHand(s.Root), "(nothing)")
 	}
@@ -71,16 +71,18 @@ func grow(ctx context.Context, h host, s State, evs, parent []Event) (touched []
 			out.Ops[i].ID = top[0].ID // nobody knows that part, but what was found must not get lost
 		}
 	}
-	touched, err = editTree(s.Root, s.name(), out.Ops)
-	if err == nil && gone != nil { // from now on sessions leave these alone
-		showLater(h, Call{Session: s.ID}, "agent-hub: on the project's map this counts as given up now: "+strings.Join(gone, ", ")+". If that is wrong, say so.")
+	if touched, err = editTree(s.Root, s.name(), out.Ops); err != nil { // nobody hears of what is not on the map
+		return touched, err
+	}
+	if gone != nil { // from now on sessions leave these alone
+		showLater(h, s.ID, "agent-hub: on the project's map this counts as given up now: "+strings.Join(gone, ", ")+". If that is wrong, say so.")
 	}
 	for _, o := range out.Ops {
 		if n := t.find(o.ID); n != nil && o.Do == "note" {
 			post(others(s), s.name(), n.ID, o.Text) // read again: a session may have begun meanwhile
 		}
 	}
-	return touched, err
+	return touched, nil
 }
 
 // atHand is what a project already has when its map is still empty: what it says about itself, or at least
@@ -135,13 +137,23 @@ func atHand(root string) string {
 	return b.String()
 }
 
-// growNow is what the background process does after a session has stopped with something done, or with a goal set.
+// grows says whether what a session got done has to go on the map now: once an hour at most, however often it stops. What comes after
+// that is put there when it stops later on, or when another session begins on the project. An attempt that failed counts too: Grows
+// stays then.
+func (s State) grows() bool {
+	return s.unwritten() && time.Since(s.Grew) > time.Hour && time.Since(s.Grows) > time.Hour
+}
+
+// unwritten: it got something done that is not on the map, and nobody is at it. Whoever was may have been killed.
+func (s State) unwritten() bool {
+	return s.Acted.After(s.Grew) && time.Since(s.Grows) > growMax+time.Minute
+}
+
+// growNow is what the background process does.
 func growNow(h host, id string) {
 	mine, began := false, time.Now()
 	s, err := change(h.name, id, func(s *State) {
-		// They may only have talked, and what it is all about must not get lost.
-		gave := s.Brief.Goal != nil && s.Brief.Size != "answer" && s.Brief.Goal.Set.After(s.Grew)
-		if mine = (gave || s.Acted.After(s.Grew)) && began.Sub(s.Grows) > growMax+time.Minute; mine { // it may have been killed the last time
+		if mine = s.unwritten(); mine {
 			s.Grows = began
 		}
 	})
@@ -161,7 +173,7 @@ func growNow(h host, id string) {
 	ids, err := grow(ctx, h, s, evs, parent)
 	note(fmt.Sprintf("%s tree: %v after %s, %v", s.name(), ids, span(time.Since(began)), err))
 	change(h.name, id, func(now *State) {
-		if now.Root = s.Root; err == nil { // else Grows stays: nobody tries again before that is old
+		if now.Root = s.Root; err == nil { // else Grows stays, and nobody tries again for an hour
 			now.Grew, now.Grows = began, time.Time{}
 		}
 		for _, id := range ids {
@@ -229,21 +241,18 @@ func (t Tree) forOutsider(s State, all []State) string {
 }
 
 // post gives the sessions on a node what somebody has just written there, and returns those that are at work now.
-// The host does not bring it to them: they get the words at their next action, and the outsider thinks about it.
+// The host does not bring it to them: they get the words at their next action. Nobody is asked about it and nobody is woken for it.
 func post(all []State, by, node, text string) (to []string) {
 	text = veil(text)
 	for _, s := range all {
 		if s.name() == by || time.Since(s.Active) > noteShown || !slices.Contains(s.Nodes, canon(node)) {
 			continue
 		}
-		// A note has an author, but it is neither a user turn here nor a task from a launcher.
 		s, err := change(s.Host, s.ID, func(s *State) {
-			s.news("other", "on "+canon(node)+" of the project's map, from "+by+": "+text)
 			s.Left = append(s.Left, node+", from "+by+": "+text)
 		})
 		if err == nil && s.works() && time.Since(s.Active) < atWorkMax {
 			to = append(to, s.name())
-			think(s)
 		}
 	}
 	return to

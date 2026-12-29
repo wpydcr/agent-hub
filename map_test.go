@@ -1,9 +1,7 @@
 package main
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -102,98 +100,60 @@ func TestOldFindingsStay(t *testing.T) {
 // A session can go on for hours without ever coming to an end: it is sent back, or it never stops. The map hears once an hour
 // of what it does.
 func TestMapWhileItGoesOn(t *testing.T) {
-	st := onStage(t)
-	st.reply.Store(moveBrief)
-	st.types("We have to open by March. Move the clinic.")
-	st.busy.Wait()
-	st.reply.Store(`{"leave":false,"quote":"Move the clinic","missing":"Boxes","action":"Move the boxes."}`)
-	st.write("todo.md")
-	st.call("batch", Call{})
-	back := func() {
-		if a := st.call("stop", Call{Text: "Half of it is there."}); a.Wake == "" {
-			t.Error("nobody sends it back, so this tries nothing")
-		}
-	}
-	look := func() {
-		st.later(lookEvery + time.Second)
-		st.calls.Store(0)
-		st.write("todo.md")
-		if st.busy.Wait(); st.calls.Load() != 1 {
-			t.Error("nobody looks at it, so this tries nothing")
-		}
-	}
 	for _, x := range []struct {
 		name string
 		grew time.Duration
-		do   func()
+		back bool
 		want int32
-	}{{"sent back, two hours after the last time", 2 * time.Hour, back, 1}, {"sent back, ten minutes after", 10 * time.Minute, back, 0},
-		{"still at it, two hours after", 2 * time.Hour, look, 1}, {"still at it, ten minutes after", 10 * time.Minute, look, 0}} {
-		change("claude", "s1", func(s *State) {
-			s.Grew, s.Acted = time.Now().Add(-x.grew), time.Now()
-			s.Woken, s.Reviewed, s.Feedback = 0, "", nil
-		})
+	}{{"sent back, two hours after the last time", 2 * time.Hour, true, 1}, {"sent back, ten minutes after", 10 * time.Minute, true, 0},
+		{"still at it, two hours after", 2 * time.Hour, false, 1}, {"still at it, ten minutes after", 10 * time.Minute, false, 0}} {
+		st := onStage(t)
+		st.worked("We have to open by March. Move the clinic.")
+		st.reply.Store(lacks("Move the clinic", "Boxes", "Move the boxes."))
+		change("claude", "s1", func(s *State) { s.Grew, s.Acted = time.Now().Add(-x.grew), time.Now() })
 		st.grown.Store(0)
-		x.do()
-		if st.busy.Wait(); st.grown.Load() != x.want {
-			t.Errorf("%s: %d times on the map, want %d", x.name, st.grown.Load(), x.want)
+		if x.back {
+			if a := st.call("stop", Call{Text: "Half of it is there."}); a.Wake == "" {
+				t.Error("nobody sends it back, so this tries nothing")
+			}
+		} else {
+			st.works("todo.md")
 		}
-		st.call("batch", Call{})
+		if st.busy.Wait(); st.calls.Load() != 1 {
+			t.Error("nobody looks at it, so this tries nothing")
+		}
+		if n := st.grown.Load(); n != x.want {
+			t.Errorf("%s: %d times on the map, want %d", x.name, n, x.want)
+		}
+	}
+}
+
+// An update that failed has used up its hour, whoever comes by: this session when it stops and the next one that begins. After that it
+// is tried again.
+func TestFailedMapWaitsAnHour(t *testing.T) {
+	for ago, want := range map[time.Duration]int32{30 * time.Minute: 0, 61 * time.Minute: 1} {
+		st := onStage(t)
+		st.worked("Move the clinic")
+		change("claude", "s1", func(s *State) { s.Grew = time.Now().Add(-5 * time.Hour) })
+		st.reply.Store("")
+		growNow(st.h, "s1")
+		if s := st.state(); st.calls.Load() != 1 || !s.Acted.After(s.Grew) || s.Grows.IsZero() {
+			t.Fatal("it did not fail, so this tries nothing:", s.Grew, s.Grows)
+		}
+		st.reply.Store(letGo)
+		st.later(ago)
+		for who, comes := range map[string]func(){
+			"it stops":           func() { st.call("stop", Call{Text: "The boxes are packed."}) },
+			"another one begins": func() { gate(st.h, Call{Event: "start", Session: "s2", Dir: st.root}) },
+		} {
+			change("claude", "s1", func(s *State) { s.Active = time.Now().Add(-2 * hangs) })
+			st.grown.Store(0)
+			if comes(); st.grown.Load() != want {
+				t.Errorf("%v after it failed, %s: tried %d times, want %d", ago, who, st.grown.Load(), want)
+			}
+		}
 	}
 }
 
 // Another session finds something out at a part that this one was given before. It hears of that once, and of nothing else that
 // stands there, whether or not the outsider has anything new to say.
-
-// Two projects number their parts alike.
-func TestSameNumberElsewhere(t *testing.T) {
-	garden, boat := project(t), t.TempDir()
-	edit(t, garden, "codex/22222222", Op{Do: "add", Name: "Garden"}, Op{Do: "tried", ID: "A", What: "roses in the shade", Result: "no blossoms"})
-	edit(t, boat, "codex/22222222", Op{Do: "add", Name: "Boat"}, Op{Do: "tried", ID: "A", What: "pine for the keel", Result: "it rots"})
-	s := State{Host: "claude", ID: "1", Root: garden, Brief: Brief{Parts: []string{"A"}}}
-	s.known(roomMax)
-	if s.Root = boat; !strings.Contains(s.known(roomMax), "it rots") {
-		t.Error("it was given a part of the garden, and gets none of the boat")
-	}
-}
-
-// Only the session gets the map. The part it is at gives way from its oldest end until it fits.
-// When there is no room at all it comes with the next brief.
-func TestPartFitsTheStart(t *testing.T) {
-	for name, on := range map[string]func(*testing.T) *stage{"claude": onStage, "codex": onCodex} {
-		for _, demands := range []int{1, 5} {
-			st := on(t)
-			edit(t, st.root, "claude/11111111", append(append([]Op{{Do: "add", ID: "m", Name: "Museum shop"}, {Do: "add", ID: "l", In: "m", Name: "Labels", State: "doing", Why: "one can read them from a metre away"}}, nights("l", 14)...),
-				Op{Do: "tried", ID: "l", What: "glossy paper", Result: "nobody can read it", Why: "the lamps are right above"})...)
-			b := Brief{Want: "Labels for all the shelves", Size: "work", Parts: []string{"A1"}}
-			for i := range demands {
-				b.Bar = append(b.Bar, Demand{Must: fmt.Sprintf("The labels of shelf %d: ", i) + strings.Repeat("large letters, few words, ", 4), There: "no"})
-				b.Owed = append(b.Owed, Demand{Must: fmt.Sprintf("A list for shelf %d: ", i) + strings.Repeat("what is on it, what it costs, ", 5), There: "no"})
-				b.Holds = append(b.Holds, Hold{Rule: fmt.Sprintf("Shelf %d: ", i) + strings.Repeat("nothing gets printed before they have seen it, ", 4), Until: "they have seen it"})
-			}
-			change("claude", "s1", func(s *State) { s.Root, s.Brief, s.N, s.Given = st.root, b, 1, 1 })
-			const newest = "glossy paper → nobody can read it (the lamps are right above)"
-			tell := st.call("start", Call{}).Tell
-			if n := len([]rune(tell)); n > cmp.Or(st.h.room, roomMax) {
-				t.Errorf("%s: %d characters, more than the host hands on", name, n)
-			}
-			if help := st.call("helper", Call{Agent: "a1"}).Tell; strings.Contains(help, "glossy paper") {
-				t.Errorf("%s: the project history leaked into a helper: %s", name, help)
-			}
-			if !strings.Contains(tell, newest) {
-				if demands == 1 {
-					t.Errorf("%s: there is room for it: %s", name, tell)
-				}
-				b.Want += ", and for the till"
-				text, _ := json.Marshal(b)
-				st.reply.Store(string(text))
-				st.call("news", Call{User: true, Text: "And the till."})
-				st.busy.Wait()
-				if a := st.write("labels.svg"); !strings.Contains(a.Tell, newest) {
-					t.Errorf("%s, %d demands: it was cut off, and it counts as given: %s", name, demands, a.Tell)
-				}
-			}
-			st.busy.Wait()
-		}
-	}
-}

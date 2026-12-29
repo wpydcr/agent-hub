@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// Use the arguments the hosts actually pass. Codex adds the event name to every
-// command. Only the second Claude Stop command asks whether to stay stopped.
+// Use the arguments the hosts actually pass. Codex adds the event name to every command. A hook that is registered and does nothing only
+// costs time: there is none after an action.
 func TestRegisteredHooks(t *testing.T) {
 	t.Setenv("AGENT_HUB_OFF", "")
 	t.Setenv("AGENT_HUB_SCRIPTS", "1")
@@ -24,10 +24,8 @@ func TestRegisteredHooks(t *testing.T) {
 			}
 		}
 		b, err := os.ReadFile("hooks/hooks.json")
-		after := "PostToolBatch"
 		if name == "codex" {
 			b, err = cxPlan("agent-hub", nil)
-			after = "PostToolUse"
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -35,7 +33,10 @@ func TestRegisteredHooks(t *testing.T) {
 		if err := json.Unmarshal(b, &file); err != nil {
 			t.Fatal(err)
 		}
-		for _, event := range []string{"SessionStart", "UserPromptSubmit", "PreToolUse", after, "SubagentStart", "Stop", "Interrupt"} {
+		if len(file.Hooks) != 6 {
+			t.Errorf("%s registers %d events, and this looks at 6", name, len(file.Hooks))
+		}
+		for _, event := range []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "SubagentStart", "Stop", "Interrupt"} {
 			groups := file.Hooks[event]
 			if len(groups) != 1 || len(groups[0].Hooks) == 0 {
 				t.Errorf("%s has no single group for %s", name, event)
@@ -59,29 +60,25 @@ func TestRegisteredHooks(t *testing.T) {
 					if event == "SubagentStart" {
 						in["agent_id"] = "chef"
 					}
+					edit(t, st.root, "user", Op{Do: "add", ID: "A", Name: "A dinner"})
 					change(name, "s1", func(s *State) {
 						switch event {
 						case "PreToolUse":
 							s.Ended = time.Now()
-						case "PostToolUse":
-							s.N = 1
 						case "Stop":
 							s.Used, s.Cut = time.Now(), true
 						}
 					})
 					raw, _ := json.Marshal(in)
-					out, errs, code := called(args[1], raw, args[2:]...)
+					out, errs, code := called(args[1], raw)
 					st.busy.Wait()
 					s := readState(statePath(name, "s1"))
-					syncStop := name == "claude" && !h.AsyncRewake
 					ok := map[string]bool{
 						"SessionStart":     len(out) > 0 && len(s.Maps) > 0,
-						"UserPromptSubmit": len(s.Said) > 0,
-						"PreToolUse":       s.Ended.IsZero() && !s.Began.IsZero(),
-						"PostToolUse":      s.Given == 1,
-						"PostToolBatch":    !s.Used.IsZero(),
+						"UserPromptSubmit": len(out) > 0 && s.Put,
+						"PreToolUse":       s.Ended.IsZero() && !s.Used.IsZero(),
 						"SubagentStart":    !s.Told["chef"].IsZero(),
-						"Stop":             s.Ended.IsZero() == syncStop && s.Stood.IsZero() != syncStop,
+						"Stop":             !s.Ended.IsZero(),
 						"Interrupt":        s.Cut && !s.Ended.IsZero(),
 					}
 					if !ok[event] || code != 0 || errs != "" {

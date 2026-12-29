@@ -204,7 +204,7 @@ func TestStaysOutOfTheirSession(t *testing.T) {
 func TestModuleKnowsThePlace(t *testing.T) {
 	js, _ := os.ReadFile("hooks/ask.js")
 	hooks, _ := os.ReadFile("hooks/hooks.json")
-	for in, all := range map[string][]string{string(js): {"'AGENT_HUB_HOME'", "/.agent-hub`", "/" + filepath.Base(asksDir()) + "/", "-here`", "'.ask'", "'said'", "'.line'"}, string(hooks): {`"modules": ["./ask.js"]`}} {
+	for in, all := range map[string][]string{string(js): {"'AGENT_HUB_HOME'", "/.agent-hub`", "/" + filepath.Base(asksDir()) + "/", "-here`", "'.ask'", "'said'", "'.line'"}, strings.Join(strings.Fields(string(hooks)), ""): {`"modules":["./ask.js"]`}} {
 		for _, s := range all {
 			if !strings.Contains(in, s) {
 				t.Error("nothing says", s)
@@ -213,30 +213,24 @@ func TestModuleKnowsThePlace(t *testing.T) {
 	}
 }
 
-// Nobody can think, message after message and reply after reply. They read why once, and once more when it had worked in between.
+// Nobody can think, message after message and stop after stop. They read why once, and once more when it had worked in between.
 func TestToldOnceThatNobodyThinks(t *testing.T) {
-	for name, on := range map[string]func(*testing.T) *stage{"claude": onStage, "codex": onCodex} {
-		for _, acts := range []bool{true, false} { // or it only answers
-			st := on(t)
-			for _, day := range []string{"on the first day", "after it had worked again"} {
-				n := 0
-				st.reply.Store("")
-				for _, row := range []string{"one", "two", "three"} {
-					said := st.call("news", Call{User: true, Text: "Water the orchard, row " + row}).Show
-					if acts {
-						said += st.write(row + ".md").Show
-					}
-					n += strings.Count(said+st.call("stop", Call{Text: "Done."}).Show, "could not")
-					st.busy.Wait()
-				}
-				st.reply.Store(`{"leave": true}`)
-				n += strings.Count(st.call("news", Call{User: true, Text: "And the hedge"}).Show, "could not")
-				if st.busy.Wait(); n != 1 {
-					t.Errorf("%s, acts %v, %s they are told %d times", name, acts, day, n)
-				}
+	onHosts(t, func(t *testing.T, st *stage) {
+		n := 0
+		turn := func(job, reply string) {
+			st.reply.Store(reply)
+			said := st.types(job).Show + st.write("orchard.md").Show
+			n += strings.Count(said+st.call("stop", Call{Text: "Done."}).Show, "could not check")
+		}
+		for day := 1; day <= 2; day++ {
+			for _, row := range []string{"one", "two", "three"} {
+				turn("Water the orchard, row "+row, "")
+			}
+			if turn("And the hedge", letGo); n != day {
+				t.Errorf("after %d times that nobody could think they are told %d times", day, n)
 			}
 		}
-	}
+	})
 }
 
 // The desktop app folds up what a hook shows, so each line for them is left for the module as well: once, at once, also by a hook that

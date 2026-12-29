@@ -106,7 +106,7 @@ func TestVeiledFiles(t *testing.T) {
 	for name, text := range map[string]string{"key.txt": "tulips", "till.txt": "Zk4v9Qm2Lx8Rt6Wp1Ns7Yb3Hc", "cake.md": brief, "short.md": "No nuts.", "door.md": "Ring twice.\npassword: rose\nMind the cat."} {
 		os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600)
 	}
-	in := veil(Material{Dir: dir, Events: []Event{{Kind: "user", Text: "The key is in key.txt, what I want is in cake.md and short.md\nThe till is till.txt\nThe door has a password, see door.md"}}}.text(atNews))
+	in := veil(Material{Dir: dir, Events: []Event{{Kind: "user", Text: "The key is in key.txt, what I want is in cake.md and short.md\nThe till is till.txt\nThe door has a password, see door.md"}}}.atWork(nil))
 	for _, no := range []string{"tulips", "Zk4v9", "basil99", "rose"} {
 		if strings.Contains(in, no) {
 			t.Error("shown:", no)
@@ -125,15 +125,11 @@ func TestVeiledFiles(t *testing.T) {
 // Nothing that goes out and nothing that is written down has the password in it.
 func TestNoSecretLeaves(t *testing.T) {
 	st := onStage(t)
-	st.reply.Store(moveBrief)
-	line := func(text string) {
-		st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": text}})
-	}
+
 	os.WriteFile(filepath.Join(st.root, "alarm.md"), []byte("# The alarm\npassword: basil99\nIt rings after ten seconds."), 0o600)
 	const said = "Move the clinic. We have to open by March. The alarm's password: basil99, more in alarm.md"
-	line(said)
-	st.call("news", Call{User: true, Text: said})
-	st.write("todo.md")
+	st.worked(said)
+	st.works("todo.md")
 	st.busy.Wait() // Check what the asynchronous reviewer actually received.
 	st.line(cxObject{"type": "assistant", "timestamp": now(), "message": cxObject{"content": []any{cxObject{"type": "tool_use", "id": "c1", "name": "Bash", "input": cxObject{"command": "cat alarm.txt"}}}}})
 	st.line(cxObject{"type": "user", "timestamp": now(), "message": cxObject{"content": []any{cxObject{"type": "tool_result", "tool_use_id": "c1", "content": "password=basil99"}}}})
@@ -141,7 +137,7 @@ func TestNoSecretLeaves(t *testing.T) {
 		func() {},
 		func() { st.call("stop", Call{Text: "The alarm is set."}) },
 		func() {
-			change("claude", "s1", func(s *State) { s.acts() })
+			change("claude", "s1", func(s *State) { s.Acted = time.Now() })
 			edit(t, st.root, "you", Op{Do: "add", ID: "d", Name: "Door", Now: "the door's password: basil99"}) // a person may put it there
 			st.reply.Store(`{"ops": [{"do": "add", "id": "A", "name": "Alarm", "state": "works"}], "keep": ["We have to open by March. The alarm's password: ‹left out›"]}`)
 			growNow(st.h, "s1")
@@ -167,24 +163,26 @@ func TestNoSecretLeaves(t *testing.T) {
 // What they typed while no hook was there to hear it and a command that is still going are written down like all the rest.
 func TestNoSecretIsWrittenDown(t *testing.T) {
 	st := onStage(t)
-	st.call("news", Call{User: true, Text: "Print the flyer."})
-	st.ran("ls", "flyer.pdf")
-	st.call("batch", Call{})
-	at := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
-	st.line(cxObject{"type": "user", "timestamp": at, "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "The password for the till is rose47, and print the prices too."}})
-	st.call("batch", Call{})
-	st.call("batch", Call{})
+	st.worked("Print the flyer.")
+	st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "The password for the till is rose47, and print the prices too."}})
+	for range 2 {
+		st.write("prices.md")
+	}
 	if n := strings.Count(fmt.Sprint(st.state().Said), "the prices"); n != 1 {
 		t.Error("the same words are taken for", n)
 	}
+	st.reply.Store(lacks("Print the flyer.", "The price list", "Print it."))
 	st.call("stop", Call{Text: "It prints.", Running: []Job{{What: "till --password tulip7 --watch"}}})
+	if in := st.asked.Load().(string); strings.Contains(in, "tulip7") || !strings.Contains(in, "--watch") {
+		t.Error("a command that is still going goes out as it is, or nobody hears of it")
+	}
 	b, _ := os.ReadFile(statePath("claude", "s1"))
 	for _, secret := range []string{"rose47", "tulip7"} {
 		if strings.Contains(string(b), secret) {
 			t.Error("written down with the rest:", secret)
 		}
 	}
-	for _, rest := range []string{"print the prices too", "--watch"} {
+	for _, rest := range []string{"print the prices too"} {
 		if !strings.Contains(string(b), rest) {
 			t.Error("not written down at all:", rest)
 		}

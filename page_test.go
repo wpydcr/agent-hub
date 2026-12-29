@@ -184,7 +184,7 @@ func TestPageShows(t *testing.T) {
 		Op{Do: "add", ID: "k", In: "f", Name: "Kiln", State: "dropped"}, Op{Do: "add", In: "k", Name: "Power line", State: "broken", Now: "it trips"}, Op{Do: "add", In: "k", Name: "Clay", State: "todo"})
 	session := func(id, want string, last time.Duration, f func(*State)) {
 		change("claude", id, func(s *State) {
-			s.Root, s.Active, s.Brief = root, time.Now().Add(-last), Brief{Want: want, Size: "work", Bar: []Demand{{Must: "seen by them", There: "seen"}, {Must: want + ", on paper", There: "claimed"}}}
+			s.Root, s.Active, s.About, s.Missing = root, time.Now().Add(-last), want, want+", on paper"
 			if f != nil {
 				f(s)
 			}
@@ -200,13 +200,13 @@ func TestPageShows(t *testing.T) {
 	session("broken-off", "The menu", 30*time.Hour, nil)
 	session("fourth", "Name tags", 6*24*time.Hour, stopped)
 	session("fifth", "Insurance", 6*24*time.Hour+time.Hour, stopped)
-	session("all-there", "The poster", time.Hour, func(s *State) { stopped(s); s.Done = true })
-	session("only-asked", "Which day it is", time.Hour, func(s *State) { stopped(s); s.Brief.Size = "answer" })
+	session("all-there", "The poster", time.Hour, func(s *State) { stopped(s); s.Missing = "" })
+	session("only-asked", "Which day it is", time.Hour, func(s *State) { stopped(s); s.Missing = "" })
 	session("long-ago", "Last year's fair", 9*24*time.Hour, stopped)
 	kid := func(s *State) { s.Up = "/records/the-boss.jsonl" }
-	session("the-boss", "The whole fair", 2*time.Hour, func(s *State) { stopped(s); s.Done = true }) // done with its own part, and others are at work for it
+	session("the-boss", "The whole fair", 2*time.Hour, func(s *State) { stopped(s); s.Missing = "" }) // done with its own part, and others are at work for it
 	session("the-kid1", "Tents", time.Minute, kid)
-	session("the-kid2", "Chairs", 9*time.Hour, func(s *State) { stopped(s); kid(s); s.Done = true })
+	session("the-kid2", "Chairs", 9*time.Hour, func(s *State) { stopped(s); kid(s); s.Missing = "" })
 	d := look(root)
 	d.Sessions = slices.DeleteFunc(d.Sessions, func(p pageSession) bool {
 		boss, kid := p.Name == "claude/the-boss", p.Name == "claude/the-kid1"
@@ -290,7 +290,7 @@ func TestPageTitles(t *testing.T) {
 	} {
 		want[c.name] = c.by
 		change(c.host, c.id, func(s *State) {
-			s.Root, s.Active, s.Record, s.Brief = root, time.Now(), records.put(c.id, c.rows), Brief{Want: "Take over the whole wedding", Size: "work", Bar: []Demand{{Must: "all of it is settled", There: "no"}}}
+			s.Root, s.Active, s.Record, s.About = root, time.Now(), records.put(c.id, c.rows), "Take over the whole wedding"
 			if c.up != "" {
 				s.Up = records.file(c.up)
 			}
@@ -315,7 +315,7 @@ func TestPageInParts(t *testing.T) {
 			h.ServeHTTP(rec, r)
 			var all map[string]any
 			json.Unmarshal(rec.Body.Bytes(), &all)
-			all["Tally"] = 5
+			all["Deaf"] = nil
 			json.NewEncoder(w).Encode(all)
 		})
 	})

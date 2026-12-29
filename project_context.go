@@ -82,7 +82,7 @@ func projectParts(s State, t Tree) (parts []projectPart) {
 		return nil
 	}
 	focus, path, needs := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	for _, id := range slices.Concat([]string(s.Brief.Parts), s.Nodes) {
+	for _, id := range s.Nodes {
 		if n := t[canon(id)]; n != nil {
 			focus[n.ID] = true
 			for _, ref := range strings.Fields(n.Needs) {

@@ -1,5 +1,7 @@
 {
-  "modules": ["./ask.js"],
+  "modules": [
+    "./ask.js"
+  ],
   "hooks": {
     "SessionStart": [
       {
@@ -32,21 +34,6 @@
       }
     ],
     "PreToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/agent-hub",
-            "args": [
-              "hook",
-              "claude"
-            ],
-            "timeout": 90
-          }
-        ]
-      }
-    ],
-    "PostToolBatch": [
       {
         "hooks": [
           {
@@ -101,18 +88,8 @@
               "hook",
               "claude"
             ],
-            "timeout": 86400,
+            "timeout": 120,
             "asyncRewake": true
-          },
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/agent-hub",
-            "args": [
-              "hook",
-              "claude",
-              "stop"
-            ],
-            "timeout": 10
           }
         ]
       }

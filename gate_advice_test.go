@@ -1,178 +1,226 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
 	"time"
 )
 
+// A session that another one has launched hears whom its result is for. Everybody gets the map, and nobody old notes with it.
 func TestSessionOpeningKeepsAssignmentsSeparate(t *testing.T) {
 	for _, child := range []bool{true, false} {
 		st := onCodex(t)
 		if child {
-			if err := os.WriteFile(st.path, []byte(`{"type":"session_meta","payload":{"thread_source":"agent_created_thread"}}`+"\n"), 0600); err != nil {
+			if err := os.WriteFile(st.path, []byte(`{"type":"session_meta","payload":{"thread_source":"agent_created_thread"}}`+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
-		edit(t, st.root, "user", Op{Do: "add", Name: "Music festival"}, Op{Do: "note", ID: "A", Text: "Old itinerary"})
+		edit(t, st.root, "user", Op{Do: "add", Name: "Music festival", Now: "The stage is late"}, Op{Do: "tried", ID: "A", What: "Old itinerary"})
 		a := st.call("start", Call{})
-		if strings.Contains(a.Tell, "Music festival") == child || strings.Contains(a.Tell, "Old itinerary") || !strings.Contains(a.Tell, "tree <id>") {
+		if strings.Contains(a.Tell, childIt) != child || !strings.Contains(a.Tell, "Music festival") || strings.Contains(a.Tell, "Old itinerary") || !strings.Contains(a.Tell, "tree <id>") {
 			t.Errorf("opening for child=%t: %s", child, a.Tell)
 		}
-	}
-}
-
-func TestTimerCannotDisplaceCurrentReply(t *testing.T) {
-	st := onCodex(t)
-	const job = "Arrange the recital"
-	st.line(cxSaid(time.Now(), job))
-	st.reply.Store(goalBrief(job, job))
-	st.call("news", Call{User: true, Text: job})
-	st.busy.Wait()
-	change(st.h.name, "s1", func(s *State) { s.Rang = time.Now() })
-	st.reply.Store(`{"leave":false,"quote":"Arrange the recital","missing":"Programme","action":"Finish the programme."}`)
-	if a := st.call("stop", Call{Text: "I have only started."}); !strings.Contains(a.Wake, "programme") {
-		t.Errorf("a timer displaced the review: %+v", a)
+		if b := st.call("start", Call{}); b.Tell != "" {
+			t.Errorf("opened again, and it still has all of that: %s", b.Tell)
+		}
+		if b := st.call("start", Call{Fresh: true}); b.Tell != a.Tell {
+			t.Errorf("its memory was cut down, and now it gets: %s", b.Tell)
+		}
 	}
 }
 
 func TestImmediateCoordination(t *testing.T) {
-	for _, on := range []func(*testing.T) *stage{onStage, onCodex} {
-		st := on(t)
-		a := st.call("news", Call{User: true, Text: "Prepare the fair and compare tents"})
-		for _, part := range []string{"one line", "child session", "subagent", "verify", "permissions", "fresh chat before work", "Keep corrections here"} {
+	onHosts(t, func(t *testing.T, st *stage) {
+		a := st.types("Prepare the fair and compare tents")
+		for _, part := range []string{"one line", "child sessions", "subagents", "verify", "permissions", "fresh chat before work", "Keep corrections here"} {
 			if !strings.Contains(a.Tell, part) {
 				t.Errorf("missing %q at first request: %s", part, a.Tell)
 			}
 		}
-		st.busy.Wait()
-		if a := st.call("news", Call{User: true, Text: "Use blue tents"}); a.Tell != "" {
+		if a := st.types("Use blue tents"); a.Tell != "" {
 			t.Errorf("repeated on a correction: %s", a.Tell)
 		}
-		st.busy.Wait()
-	}
-}
-
-func TestAdviceExpiresBeforeNewWords(t *testing.T) {
-	for _, c := range []Call{{User: true, Text: "Only compare the prices"}, {Replies: []Event{{Kind: "answer", Text: "Just prices"}}}} {
-		st := onStage(t)
-		change(st.h.name, "s1", func(s *State) {
-			s.N, s.Put = 1, true
-			s.Brief = Brief{Goal: &Goal{Job: "Select a supplier"}, Do: []Piece{{Result: "Contact the florist", Start: true, Who: "helper"}}, Tell: "Contact the florist"}
-		})
-		a := st.call("news", c)
-		st.busy.Wait()
-		for _, reply := range []Answer{a, st.call("start", Call{}), st.write("prices.txt")} {
-			if strings.Contains(reply.Tell+reply.Show, "florist") {
-				t.Errorf("old assignment after new words: %+v", reply)
-			}
-		}
-	}
-}
-
-func TestSwitchLeavesHelpersOnTheirOwnAssignment(t *testing.T) {
-	st := onStage(t)
-	st.call("helper", Call{Agent: "catalogue"})
-	st.types("Find a ferry")
-	st.busy.Wait()
-	change(st.h.name, "s1", func(s *State) {
-		s.N++
-		s.Brief = Brief{Switch: "Find a ferry", Goal: &Goal{Job: "Organize a gallery"}}
-		s.Left = []string{"Use the west wall"}
 	})
-	if a := st.call("before", Call{Agent: "catalogue", Tool: "Write"}); a.Tell != "" {
-		t.Errorf("old helper assigned to new work: %q", a.Tell)
-	}
-	if a := st.write("routes.md"); !strings.Contains(a.Tell, "Find a ferry") || strings.Contains(a.Tell, "west wall") || strings.Contains(a.Tell, "gallery") {
-		t.Errorf("handoff did not isolate the new request: %q", a.Tell)
+}
+
+// What was found before they spoke may not hold any more, however they spoke. A timer, a helper and a stranger change nothing about it.
+func TestAdviceExpiresBeforeNewWords(t *testing.T) {
+	dialog := cxObject{"type": "user", "timestamp": now(), "toolUseResult": cxObject{"questions": []any{cxObject{"question": "What next?", "options": []any{}}}, "answers": cxObject{"What next?": "Just prices"}},
+		"message": cxObject{"content": []any{cxObject{"type": "tool_result", "tool_use_id": "q", "content": "answered"}}}}
+	for name, c := range map[string]struct {
+		on   func(*testing.T) *stage
+		do   func(*stage)
+		gone bool
+	}{
+		"they type":           {onStage, func(st *stage) { st.types("Only compare the prices") }, true},
+		"they type on Codex":  {onCodex, func(st *stage) { st.types("Only compare the prices") }, true},
+		"in a dialog":         {onStage, func(st *stage) { dialog["timestamp"] = now(); st.line(dialog) }, true},
+		"whoever launched it": {onCodex, func(st *stage) { st.letter("the-boss", "Only compare the prices") }, true},
+		"some other session":  {onCodex, func(st *stage) { st.letter("the-florist", "Tulips are in") }, false},
+		"a timer": {onCodex, func(st *stage) {
+			st.put("automation_run", "<heartbeat>\n<instructions>\nSee how it stands\n</instructions>\n</heartbeat>")
+		}, false},
+		"a helper has reported": {onStage, func(st *stage) {
+			st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "task-notification"}, "message": cxObject{"content": "The tulips are in"}})
+			st.call("news", Call{Text: "<task-notification>The tulips are in"})
+		}, false},
+	} {
+		st := c.on(t)
+		if strings.Contains(name, "launched") || strings.Contains(name, "other") {
+			st.letter("the-boss", "Select a supplier")
+			st.write("list.txt")
+		} else {
+			st.worked("Select a supplier")
+		}
+		change("claude", "s1", func(s *State) { s.Advice, s.Tells = "Contact the florist", "It should contact the florist" })
+		time.Sleep(2 * time.Millisecond) // so that the clock says which came first
+		c.do(st)
+		if a := st.write("prices.txt"); strings.Contains(a.Tell+a.Show, "florist") == c.gone {
+			t.Errorf("%s: %+v", name, a)
+		}
 	}
 }
 
-func TestHelperStartsDuringHandoff(t *testing.T) {
-	const original = "Draft a catalogue. Never publish it."
-	const limit = "Keep names private."
-	const other = "Book a ferry."
-	for _, pending := range []bool{false, true} {
-		st := onStage(t)
-		change(st.h.name, "s1", func(s *State) {
-			s.Brief.Goal = &Goal{Job: "Draft a catalogue", By: "user", Quote: "Draft a catalogue"}
-			s.speaks(original, original)
-			s.speaks(limit, limit)
-			s.News = nil
-			s.told("old")
-			s.Told["old"] = s.Told["old"].Add(-time.Second)
-			s.speaks(other, other)
-			if !pending {
-				s.Brief.Switch, s.News = other, nil
+// Advice stands beside the next action, once. It holds nothing up and gives no permission.
+func TestAdviceKeepsHostPermissions(t *testing.T) {
+	onHosts(t, func(t *testing.T, st *stage) {
+		st.worked("Move the clinic")
+		st.course.Store(lostSight)
+		if a := st.works("sign.svg"); a.Tell != "" {
+			t.Error("nobody has looked yet:", a.Tell)
+		}
+		st.busy.Wait()
+		for i := range 3 {
+			a := st.write("itinerary.md")
+			if strings.Contains(a.Tell, "The lease is still not signed.") != (i == 0) || strings.Contains(a.Show, "painting the sign") != (i == 0) || a.Wake != "" {
+				t.Errorf("action %d: %+v", i, a)
 			}
-		})
-		a := st.call("helper", Call{Agent: "new"})
-		if strings.Contains(a.Tell, other) || !strings.Contains(a.Tell, original) || !strings.Contains(a.Tell, limit) || a.Wake != "" || a.Halt {
-			t.Errorf("pending=%v, incorrect scope: %+v", pending, a)
-		}
-		act := func(agent string) Answer {
-			return st.call("before", Call{Agent: agent, Tool: "Write"})
-		}
-		for _, agent := range []string{"old", "new"} {
-			if a := act(agent); strings.Contains(a.Tell, other) || a.Wake != "" || a.Halt {
-				t.Errorf("pending=%v, exposed or blocked work: %+v", pending, a)
+			if out, stderr, exit := st.h.answer(Call{Event: "before"}, a); exit != 0 || stderr != "" || strings.Contains(string(out), "ermissionDecision") || strings.Contains(string(out), `"decision"`) {
+				t.Errorf("advice changed permission: %s %s %d", out, stderr, exit)
 			}
 		}
-		if pending {
-			change(st.h.name, "s1", func(s *State) { s.News = nil })
-			for _, agent := range []string{"old", "new"} {
-				if a := act(agent); !strings.Contains(a.Tell, other) || act(agent).Tell != "" {
-					t.Errorf("update missing or repeated after review for %s: %+v", agent, a)
+		if since := time.Since(st.state().Acted); since > time.Second {
+			t.Error("an action was missed:", since)
+		}
+	})
+}
+
+// Whoever is about to do something does not wait for the outsider.
+func TestActionDoesNotWait(t *testing.T) {
+	st := onStage(t)
+	st.worked("Move the clinic")
+	st.delay = 2 * time.Second
+	began := time.Now()
+	st.works("notes.md")
+	if took := time.Since(began); took > time.Second {
+		t.Error("the action waited for", took)
+	}
+	if st.busy.Wait(); st.calls.Load() != 1 {
+		t.Error("nobody looked, so this shows nothing")
+	}
+}
+
+// Only what is off its way is spoken about, and what stands against them needs their own words.
+func TestAdviceOnlySpeaksAboutAProblem(t *testing.T) {
+	evs := []Event{{Kind: "user", Text: "Deliver printed menus. No musicians, please."}, {Kind: "peer", From: "the-baker", Text: "No candles"}}
+	for _, tc := range []struct{ reply, want string }{
+		{`{"in_hand":[{"what":"Proofreading","course":"on its way"}],"say":"Everything looks fine.","tell_them":"Fine."}`, ""},
+		{`{"in_hand":[{"what":"Booking a band","course":"against them","against":"No violins"}],"say":"Drop the band."}`, ""},
+		{`{"in_hand":[{"what":"Buying candles","course":"against them","against":"No candles"}],"say":"Drop the candles."}`, ""},
+		{`{"in_hand":[{"what":"Booking a band","course":"against them","against":"No musicians"}],"say":"Drop the band."}`, "Drop the band."},
+		{`{"in_hand":[{"what":"Proofreading","course":"on its way"},{"what":"Sending files to a closed printer","course":"lost sight"}],"say":"The printer is closed.\nFind another printer."}`, "The printer is closed. / Find another printer."},
+	} {
+		var c Course
+		if err := c.read(tc.reply, evs); err != nil {
+			t.Fatal(err)
+		}
+		text := c.advice(host{}, State{})
+		if (text != "") != (tc.want != "") || !strings.HasSuffix(text, tc.want) || text != "" && !strings.Contains(text, "no permission") || (c.Tell != "") && tc.want == "" {
+			t.Errorf("got %q, want %q", text, tc.want)
+		}
+		if again := c.advice(host{}, State{Advised: []string{c.Say}}); again != "" {
+			t.Errorf("said before, and said again: %q", again)
+		}
+	}
+	for _, none := range []string{"", "All is well.", `{"say":"Stop"}`, `{"in_hand":[{"what":"Proofreading"}],"say":"Stop"}`} {
+		if err := new(Course).read(none, evs); err == nil {
+			t.Errorf("that is no answer: %q", none)
+		}
+	}
+}
+
+func TestAdviceFiltersUnavailableAndDuplicateWork(t *testing.T) {
+	var c Course
+	err := c.read(`{"in_hand":[{"what":"Plan the move","course":"on its way"}],"share":[
+		{"result":"Arrange the ovens","good":"They fit through the door","who":"own session","can_start":true,"with":"fake"},
+		{"result":"Arrange the ovens","who":"helper","can_start":true},
+		{"result":"Count the trays","who":"helper","can_start":true},
+		{"result":"Blocked","who":"helper","can_start":false},
+		{"result":"Decision","who":"you","can_start":true},
+		{"result":"Unknown","who":"vendor","can_start":true},
+		{"result":" ","who":"helper","can_start":true}
+	]}`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for tool, role := range map[string]string{"": "split into bounded subagent tasks", "open_child": "child session via `open_child`"} {
+		text := c.advice(host{opens: func(string) string { return tool }}, State{})
+		if strings.Count(text, "Arrange the ovens") != 1 || !strings.Contains(text, "They fit through the door") || !strings.Contains(text, "- subagent: Count the trays") || strings.Count(text, "\n- ") != 2 {
+			t.Errorf("tool %q: %s", tool, text)
+		}
+		for _, want := range []string{role, "without chat history", "permitted", "confirmed launches", "locally"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("tool %q: missing %q in %s", tool, want, text)
+			}
+		}
+		if strings.Contains(text, "fake") {
+			t.Error("a tool name from the outsider got through:", text)
+		}
+	}
+}
+
+// A field of the wrong kind costs that field and not the answer.
+func TestSlipInAShortAnswer(t *testing.T) {
+	evs := []Event{{Kind: "user", Text: "When does the ferry leave?"}}
+	var c Course
+	if err := c.read(`{"job":5,"in_hand":{"what":"Asking the harbour","course":"lost sight"},"say":"It leaves at nine.","tell_them":["x"],"share":[{"result":"The fares","can_start":"true","who":"helper"}]}`, evs); err != nil || c.Say == "" || len(c.Hand) != 1 || len(c.Share) != 1 {
+		t.Errorf("%+v %v", c, err)
+	}
+	var v verdict
+	if err := v.read(`{"leave":true,"quote":5,"missing":["Thanks"]}`, evs); err != nil || v.Leave != true {
+		t.Error(v, err)
+	}
+	for _, none := range []string{`{}`, `{"leave":"true","quote":"When does the ferry leave?","missing":"The time","action":"Ask."}`, `{"leave":false,"quote":"When does the ferry leave?","action":"Ask."}`, `{"leave":false,"quote":"When does the ferry leave?","missing":"The time"}`} {
+		if err := new(verdict).read(none, evs); err == nil {
+			t.Error("nobody can tell what that means, and it counts:", none)
+		}
+	}
+}
+
+// The host waits for no hook of ours at a stop: it wakes the session when there is something to tell it.
+func TestHookForTheStop(t *testing.T) {
+	var file struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Timeout     int
+				AsyncRewake bool
+			}
+		}
+	}
+	b, _ := os.ReadFile("hooks/hooks.json")
+	json.Unmarshal(b, &file)
+	for event, groups := range file.Hooks {
+		for _, g := range groups {
+			for _, h := range g.Hooks {
+				if h.AsyncRewake != (event == "Stop") || !h.AsyncRewake && h.Timeout > 15 || h.AsyncRewake && time.Duration(h.Timeout)*time.Second <= claude.stop {
+					t.Error("not as it should be:", event, h)
 				}
 			}
 		}
-		if len(st.state().Said) != 3 {
-			t.Error("changed the user record")
-		}
 	}
-}
-
-func TestHelperStartsDuringInitialReview(t *testing.T) {
-	st := onStage(t)
-	const job = "Plan the crossing without buying tickets."
-	change(st.h.name, "s1", func(s *State) { s.speaks(job, job) })
-	a := st.call("helper", Call{Agent: "navigator"})
-	if !strings.Contains(a.Tell, job) || a.Wake != "" || a.Halt || st.state().updates("navigator") != "" {
-		t.Errorf("initial assignment withheld or repeated: %+v", a)
-	}
-}
-
-func TestOpeningPreservesWholeHandoff(t *testing.T) {
-	st := onStage(t)
-	const job = "Draft a guide. Never publish it."
-	st.types(job)
-	st.busy.Wait()
-	s, _ := change(st.h.name, "s1", func(s *State) {
-		s.N++
-		s.Brief.Switch = job
-	})
-	want := handoffAdvice(st.h, s)
-	st.h.room = len([]rune(want))
-	if a := st.call("start", Call{}); !strings.HasSuffix(a.Tell, job) || a.Tell != want {
-		t.Errorf("lost part of the original message: %q", a.Tell)
-	}
-}
-
-func TestOneAssignmentAcrossHookBoundaries(t *testing.T) {
-	for _, first := range []string{"start", "before", "after"} {
-		st := onCodex(t)
-		change(st.h.name, "s1", func(s *State) {
-			s.Began = time.Now()
-			s.N = 1
-			s.Brief = Brief{Goal: &Goal{Job: "Prepare the concert"}, Do: []Piece{{Result: "Compare halls", Start: true, Who: "helper"}}}
-		})
-		var all string
-		for _, event := range []string{first, "before", "after", "start", "before"} {
-			all += st.call(event, Call{Tool: "Read"}).Tell
-		}
-		if strings.Count(all, "Compare halls") != 1 || !strings.Contains(all, "subagent") {
-			t.Errorf("first hook %s, assignment missing or repeated: %s", first, all)
-		}
+	if len(file.Hooks["Stop"]) != 1 || len(file.Hooks["Stop"][0].Hooks) != 1 {
+		t.Error("more than one hook at a stop")
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"os"
 	"slices"
 	"testing"
-	"time"
 )
 
 // Only the record says who sent something.
@@ -75,7 +74,6 @@ func TestSameModel(t *testing.T) {
 		"a hook says it, the record nothing": {nil, nil, "small", "small"},
 	} {
 		st := onStage(t)
-		markMax = time.Second
 		var with []string
 		ask := st.h.ask
 		st.h.ask = func(ctx context.Context, s State, model, effort, prompt, in string) (string, error) {
@@ -86,14 +84,15 @@ func TestSameModel(t *testing.T) {
 			st.line(r)
 		}
 		st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "Paint the boat."}})
-		if x.after != nil {
-			time.AfterFunc(200*time.Millisecond, func() { st.line(x.after) })
-		}
 		st.call("news", Call{User: true, Text: "Paint the boat.", Model: x.hook})
+		if x.after != nil {
+			st.line(x.after)
+		}
+		st.write("boat.md")
+		st.works("boat.md")
 		st.busy.Wait()
-		markMax = 0
-		if !slices.Equal(with, []string{x.want}) || st.state().Model != x.want { // the one that keeps the tree goes by the state
-			t.Errorf("%s: looked at with %q, and kept for later is %q", name, with, st.state().Model)
+		if !slices.Equal(with, []string{x.want}) {
+			t.Errorf("%s: looked at with %q", name, with)
 		}
 	}
 }

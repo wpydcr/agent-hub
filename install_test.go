@@ -315,7 +315,7 @@ func TestCodexOnAndOff(t *testing.T) {
 				}
 			}
 
-			if said, err := installCodex(exe); err != nil || !strings.Contains(said, "now trusts") || len(trust) != 7 {
+			if said, err := installCodex(exe); err != nil || !strings.Contains(said, "now trusts") || len(trust) != 6 {
 				t.Fatalf("%q %v, trusted: %v", said, err, trust)
 			} else if opensNew(t, said); !strings.Contains(said, "open it as “Codex”") || !strings.Contains(said, "“Work”") {
 				t.Error("they are not told which sessions it is in:", said)
@@ -365,7 +365,7 @@ func TestCodexOnAndOff(t *testing.T) {
 			if said, err := printed(t, home, "codex", "off"); err != nil || !strings.Contains(said, "no ") {
 				t.Errorf("a second time: %v %q", err, said)
 			}
-			if said, err := installCodex(exe); err != nil || strings.Count(text(), "hook codex ") != 7 || !strings.Contains(said, "now trusts") {
+			if said, err := installCodex(exe); err != nil || strings.Count(text(), "hook codex ") != 6 || !strings.Contains(said, "now trusts") {
 				t.Errorf("on again: %v %q\n%s", err, said, text())
 			}
 			whole("on again")
@@ -384,7 +384,7 @@ func TestCodexOffLeavesNothing(t *testing.T) {
 		`{"hooks":{"Stop":[]},"a, b":[1,2]}`:                      "{\n  \"hooks\": {},\n  \"a, b\": [\n    1,\n    2\n  ]\n}",
 	} {
 		b, err := cxPlan(exe, []byte(old))
-		if err != nil || !json.Valid(b) || strings.Count(string(b), "hook codex ") != 7 {
+		if err != nil || !json.Valid(b) || strings.Count(string(b), "hook codex ") != 6 {
 			t.Fatalf("%v %s", err, b)
 		}
 		if b, err = cxWithout(b); err != nil || string(b) != want {
@@ -462,9 +462,9 @@ func TestPromptIsNotTheirs(t *testing.T) {
 			t.Setenv("AGENT_HUB_PLAY", "a model")
 			saw := filepath.Join(t.TempDir(), "saw")
 			t.Setenv("AGENT_HUB_SAW", saw)
-			for prompt, material := range map[string]string{coursePrompt: "They said: paint the boat", arrivedPrompt: "The bakery: the oven is in"} {
+			for prompt, material := range map[string]string{coursePrompt: "They said: paint the boat", stopPrompt: "The bakery: the oven is in"} {
 				var got sawn
-				_, err := ask(t.Context(), hosts[name], State{Exe: exe}, "low", prompt, material, func(string) error { return nil }, func() bool { return false })
+				err := ask(t.Context(), hosts[name], State{Exe: exe}, prompt, material, func(string) error { return nil }, func() bool { return false })
 				if b, _ := os.ReadFile(saw); json.Unmarshal(b, &got) != nil || err != nil {
 					t.Fatal(name, err, string(b))
 				}

@@ -427,22 +427,6 @@ func ended(evs []Event) {
 var ccBack = regexp.MustCompile(`(?s)<tool-use-id>([^<]+)</tool-use-id>.*?<status>([^<]+)</status>`)
 var ccResult = regexp.MustCompile(`(?s)<result>(.*?)</result>`)
 
-func ccInOut(row []byte) (made, back []string, turn bool) {
-	var l ccLine
-	if json.Unmarshal(row, &l) != nil || l.IsSidechain {
-		return nil, nil, false
-	}
-	for _, b := range ccBlocks(l.Message.Content) {
-		switch b.Type {
-		case "tool_use":
-			made = append(made, b.ID)
-		case "tool_result":
-			back = append(back, b.ToolUseID)
-		}
-	}
-	return made, back, l.Type == "user" && len(back) == 0 && !l.IsMeta
-}
-
 func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 	calls := map[string][]int{} // call id -> places in evs
 	back := func(o ccOrigin, text string) {

@@ -1,0 +1,371 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// These hold down the one rule that keeps the program from setting itself off: only somebody who gives work pays for looks.
+
+func (st *stage) asks() int { st.busy.Wait(); return int(st.calls.Load()) }
+
+func (st *stage) stop(text string) Answer { return st.call("stop", Call{Text: text}) }
+
+// busyFor says how long it has been at it since somebody looked.
+func (st *stage) busyFor(d time.Duration) {
+	st.write("before.txt") // what they last said is read at an action, and the time counts from there
+	change("claude", "s1", func(s *State) { s.Busy = d })
+}
+
+// What a session does because it was sent back must not get it looked at again, however often it stops.
+func TestOwnDoingsBuyNoLook(t *testing.T) {
+	onHosts(t, func(t *testing.T, st *stage) {
+		st.types("Plan the garden party. The guest list goes into guests.txt.")
+		st.reply.Store(lacks("The guest list goes into guests.txt.", "There is no guest list.", "Write it."))
+		st.write("menu.txt")
+		if a := st.stop("The menu is done."); !strings.Contains(a.Wake, "no guest list") {
+			t.Fatalf("not sent back: %+v", a)
+		}
+		for i := range 6 {
+			st.call("before", Call{Tool: "Read", Input: map[string]any{"file_path": filepath.Join(st.root, "menu.txt")}})
+			st.line(cxObject{"type": "assistant", "timestamp": now(), "message": cxObject{"content": []any{cxObject{"type": "text", "text": fmt.Sprint("Read it again ", i)}}}})
+			if a := st.stop("I read it again."); a.Wake != "" {
+				t.Fatalf("stop %d: sent back once more: %s", i, a.Wake)
+			}
+		}
+		if n := st.asks(); n != 1 {
+			t.Errorf("asked %d times about one message", n)
+		}
+		st.types("And the music?")
+		st.write("music.txt")
+		st.stop("Here is the music.")
+		if n := st.asks(); n != 2 {
+			t.Errorf("they spoke again and nobody looked: %d", n)
+		}
+	})
+}
+
+func TestLooksGetFewer(t *testing.T) {
+	st := onStage(t)
+	st.types("Translate the cookbook")
+	for i, want := range []time.Duration{3, 6, 12, 24, 48, 60, 60} {
+		want *= time.Minute
+		st.busyFor(want - 10*time.Second)
+		st.write("a.txt")
+		if n := st.asks(); n != i {
+			t.Fatalf("look %d came before %v of work", i, want)
+		}
+		st.busyFor(want + time.Second)
+		st.write("b.txt")
+		if n := st.asks(); n != i+1 {
+			t.Fatalf("no look %d after %v of work", i, want)
+		}
+	}
+	st.types("Leave out the desserts")
+	st.busyFor(lookFirst + time.Second)
+	st.write("c.txt")
+	if n := st.asks(); n != 8 {
+		t.Errorf("a new word of theirs starts it over: %d", n)
+	}
+}
+
+func TestHooksAtOnceAskOnce(t *testing.T) {
+	st := onStage(t)
+	st.types("Sort the photographs by year")
+	st.busyFor(time.Hour)
+	all := func(f func()) {
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				f()
+			}()
+		}
+		wg.Wait()
+	}
+	all(func() { st.write("a.txt") })
+	if n := st.asks(); n != 1 {
+		t.Errorf("%d looks at once", n)
+	}
+	st.delay = 100 * time.Millisecond
+	all(func() { st.stop("Sorted.") })
+	if n := st.asks(); n != 2 {
+		t.Errorf("%d looks at one stop", n-1)
+	}
+}
+
+func TestFailedLookCounts(t *testing.T) {
+	st := onStage(t)
+	st.types("Book the ferry")
+	st.reply.Store("")
+	st.busyFor(lookFirst + time.Second)
+	st.write("a.txt")
+	st.asks()
+	st.write("b.txt")
+	for range 3 {
+		if a := st.stop("Booked."); a.Wake != "" {
+			t.Errorf("sent back without a verdict: %s", a.Wake)
+		}
+	}
+	if n := st.asks(); n != 2 {
+		t.Errorf("asked %d times, one look at work and one at the stop were due", n)
+	}
+}
+
+func TestOneMessageSendsBackOnce(t *testing.T) {
+	st := onStage(t)
+	st.types("Repair the pump and write down what was wrong")
+	st.reply.Store(lacks("write down what was wrong", "Nothing says what was wrong.", "Write it down."))
+	st.write("pump.txt")
+	if st.stop("It runs.").Wake == "" {
+		t.Fatal("not sent back")
+	}
+	st.busyFor(2 * time.Hour)
+	st.write("pump.txt")
+	st.asks()
+	st.busyFor(2 * time.Hour)
+	st.reply.Store(lacks("Repair the pump", "The pump drips, in other words.", "Mend it."))
+	if a := st.stop("It still runs."); a.Wake != "" {
+		t.Errorf("sent back twice for one message: %s", a.Wake)
+	}
+	if s := st.state(); !strings.Contains(s.Missing, "drips") {
+		t.Errorf("nobody can see what is missing: %q", s.Missing)
+	}
+}
+
+func TestVerdictNeedsTheirWords(t *testing.T) {
+	st := onStage(t)
+	st.types("Draw a map of the island")
+	st.reply.Store(lacks("Draw it in three colours", "There is one colour.", "Add two."))
+	st.write("map.txt")
+	if a := st.stop("Drawn."); a.Wake != "" {
+		t.Errorf("sent back for something they never said: %s", a.Wake)
+	}
+}
+
+// A verdict on a stop that is over reaches nobody.
+func TestLateVerdictIsDropped(t *testing.T) {
+	for name, then := range map[string]func(*stage){
+		"they spoke":    func(st *stage) { st.types("Never mind the shed") },
+		"interrupted":   func(st *stage) { st.call("interrupt", Call{}) },
+		"it went on":    func(st *stage) { st.write("more.txt") },
+		"nothing moved": func(*stage) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := onStage(t)
+			st.types("Paint the shed")
+			st.write("shed.txt")
+			ask := st.h.ask
+			h := st.h
+			h.ask = func(ctx context.Context, s State, a, b, c, d string) (string, error) {
+				then(st)
+				return ask(ctx, s, a, b, c, d)
+			}
+			st.reply.Store(lacks("Paint the shed", "It is not painted.", "Paint it."))
+			a := gate(h, Call{Event: "stop", Session: "s1", Dir: st.root, Record: st.path, Text: "Half done."})
+			if got, want := a.Wake != "", name == "nothing moved"; got != want {
+				t.Errorf("sent back: %v", got)
+			}
+			if name != "nothing moved" && len(st.state().Sent) != 0 {
+				t.Error("it counts as told and nobody was")
+			}
+		})
+	}
+}
+
+func TestAdviceComesOnceAndNotTooLate(t *testing.T) {
+	st := onStage(t)
+	st.types("Move the clinic")
+	st.course.Store(lostSight)
+	st.write("first.txt")
+	st.works("a.txt")
+	st.asks()
+	if a := st.write("b.txt"); !strings.Contains(a.Tell, "lease is still not signed") {
+		t.Fatalf("not told: %q", a.Tell)
+	}
+	if a := st.write("c.txt"); a.Tell != "" {
+		t.Errorf("told twice: %q", a.Tell)
+	}
+	st.course.Store(strings.Replace(lostSight, "still not signed", "lost", 1))
+	st.works("d.txt")
+	st.asks()
+	st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "The sign is what I want first"}}) // typed while it works: no hook tells of it
+	if a := st.write("e.txt"); strings.Contains(a.Tell, "lease") {
+		t.Errorf("advice from before they spoke: %q", a.Tell)
+	}
+}
+
+func TestTalkIsNotLookedAt(t *testing.T) {
+	st := onStage(t)
+	st.types("What is a good name for a goat?")
+	st.stop("Clover.")
+	if n := st.asks(); n != 0 {
+		t.Errorf("asked %d times about an answer that took no work", n)
+	}
+}
+
+func TestSessionGetsLittleToRead(t *testing.T) {
+	st := onStage(t)
+	st.types("Move the clinic")
+	st.write("first.txt")
+	long := strings.Repeat("The lease has to be signed by the owner. ", 400)
+	change("claude", "s1", func(s *State) { s.Advice, s.Left = long, []string{long, long} })
+	if n := len([]rune(st.write("a.txt").Tell)); n == 0 || n > tellMax+1 {
+		t.Errorf("%d characters at once", n)
+	}
+	st.reply.Store(lacks("Move the clinic", long, long))
+	if a := st.stop("Moved."); a.Wake == "" || len([]rune(a.Wake)) > tellMax+1 {
+		t.Errorf("%d characters to send it back", len([]rune(a.Wake)))
+	}
+}
+
+// Opened again it still has the map. Only when its memory was cut down does it get it again.
+func TestMapComesOnce(t *testing.T) {
+	st := onStage(t)
+	if a := st.call("start", Call{}); a.Tell != "" {
+		t.Errorf("there is no map and it reads: %q", a.Tell)
+	}
+	if _, err := editTree(st.root, "claude/x", []Op{{Do: "add", ID: "A", Name: "The clinic", Why: "It has to move"}}); err != nil {
+		t.Fatal(err)
+	}
+	change("claude", "s1", func(s *State) { s.Maps = nil })
+	first := st.call("start", Call{}).Tell
+	if !strings.Contains(first, "The clinic") {
+		t.Fatalf("no map: %q", first)
+	}
+	if again := st.call("start", Call{}).Tell; again != "" {
+		t.Errorf("the map again: %q", again)
+	}
+	if cut := st.call("start", Call{Fresh: true}).Tell; cut != first {
+		t.Errorf("its memory was cut down and it got %q", cut)
+	}
+}
+
+// Letters of others give no work. Those of the session that launched this one do.
+func TestOnlyWhoGivesWorkPays(t *testing.T) {
+	st := onCodex(t)
+	st.letter("boss", "Count the seats in the hall")
+	st.write("seats.txt")
+	st.stop("212 seats.")
+	if n := st.asks(); n != 1 {
+		t.Fatalf("its task was looked at %d times", n)
+	}
+	st.letter("neighbour", "I counted the doors")
+	st.write("doors.txt")
+	st.stop("Noted.")
+	if n := st.asks(); n != 1 {
+		t.Errorf("a letter from somebody else set off a look: %d", n)
+	}
+	st.letter("boss", "Now the balcony")
+	st.write("balcony.txt")
+	st.stop("40 more.")
+	if n := st.asks(); n != 2 {
+		t.Errorf("more work from the same one and no look: %d", n)
+	}
+}
+
+// What an older version has left behind neither breaks the state nor lets it ask at once.
+func TestStateOfAnOlderVersion(t *testing.T) {
+	st := onStage(t)
+	st.types("Sort the seeds")
+	path := statePath("claude", "s1")
+	os.WriteFile(path, []byte(`{"Host":"claude","ID":"s1","Record":`+asJSON(st.path)+`,"Began":"2020-01-01T00:00:00Z","Busy":60000000000,"N":7,"Given":7,"Seq":9,"News":[{"N":9,"Kind":"user","Text":"Sort the seeds"}],"Brief":{"goal":{"job":"Sort the seeds"},"owed":[{"must":"Sort"}]},"Said":[{"At":"2020-01-01T00:00:00Z","Text":"Sort the seeds"}],"Woken":2,"Lacks":[{"must":"x"}],"Put":true}`), 0o600)
+	if a := st.write("a.txt"); a.Tell != "" || a.Wake != "" {
+		t.Errorf("%+v", a)
+	}
+	if s := st.state(); !s.Put || s.ID != "s1" || s.Active.IsZero() {
+		t.Errorf("not taken over: %+v", s)
+	}
+	if n := st.asks(); n != 0 {
+		t.Errorf("asked %d times right after the update", n)
+	}
+}
+
+// Helpers that are out and would wake nobody: it is told once to wait, whatever else, and nobody is asked for that.
+func TestHelpersOutCostNoLook(t *testing.T) {
+	st := onCodex(t)
+	st.types("Compare the three moving firms")
+	st.write("firms.txt")
+	st.line(cxObject{"type": "event_msg", "timestamp": now(), "payload": cxObject{"type": "item_completed", "item": cxObject{"type": "SubAgentActivity", "id": "a1", "kind": "started", "agent_thread_id": "t1", "agent_path": "/root/firm_one"}}})
+	if evs, _ := readHere(st.h, st.path); len(stillOut(evs)) != 1 {
+		t.Fatalf("the sample does not send out a helper: %+v", evs)
+	}
+	var wg sync.WaitGroup
+	told := make(chan string, 4)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			told <- st.stop("I sent somebody.").Wake
+		}()
+	}
+	wg.Wait()
+	close(told)
+	n := 0
+	for w := range told {
+		if strings.Contains(w, "wait_agent") {
+			n++
+		} else if w != "" {
+			t.Errorf("sent back for something else: %s", w)
+		}
+	}
+	if st.stop("Still waiting.").Wake != "" || n != 1 {
+		t.Errorf("told %d times", n)
+	}
+	if n := st.asks(); n != 0 {
+		t.Errorf("asked %d times while a helper is out", n)
+	}
+}
+
+// They wrote again before the hook of the last stop got to run: that reply says nothing about what they want now.
+func TestReplyFromBeforeTheySpoke(t *testing.T) {
+	st := onStage(t)
+	st.types("Water the plants")
+	st.write("plants.txt")
+	st.line(cxObject{"type": "assistant", "timestamp": now(), "message": cxObject{"stop_reason": "end_turn", "content": []any{cxObject{"type": "text", "text": "All watered."}}}})
+	st.types("And feed the cat")
+	st.stop("All watered.")
+	if n := st.asks(); n != 0 {
+		t.Errorf("their new message was judged by the reply before it")
+	}
+	st.write("cat.txt")
+	st.line(cxObject{"type": "assistant", "timestamp": now(), "message": cxObject{"stop_reason": "end_turn", "content": []any{cxObject{"type": "text", "text": "Fed."}}}})
+	st.stop("Fed.")
+	if n := st.asks(); n != 1 {
+		t.Errorf("its own reply was looked at %d times", n)
+	}
+}
+
+func TestVerdictOfTheWrongKind(t *testing.T) {
+	for raw, bad := range map[string]bool{
+		`{"leave":true}`: false,
+		`{"leave":"true","quote":"Sweep the hall","missing":"x","action":"y"}`: true,
+		`{"quote":"Sweep the hall","missing":"x","action":"y"}`:                true,
+		`{"leave":false,"quote":"Sweep the hall","missing":"x","action":"y"}`:  false,
+		`{"leave":false,"quote":"Sweep the hall","missing":"","action":"y"}`:   true,
+	} {
+		var v verdict
+		if err := v.read(raw, []Event{{Kind: "user", Text: "Sweep the hall"}}); (err != nil) != bad {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+}
+
+// It has only just begun: that is no failure, and nothing may be said about it.
+func TestNothingInHandYet(t *testing.T) {
+	said := []Event{{Kind: "user", Text: "Mend the fence"}}
+	var c Course
+	if err := c.read(`{"job":"Mend the fence","in_hand":[],"say":"Hurry up","tell_them":"x"}`, said); err != nil || c.Say != "" || c.Tell != "" {
+		t.Errorf("%v, %+v", err, c)
+	}
+	if err := (&Course{}).read(`{"in_hand":[]}`, said); err == nil {
+		t.Error("an answer about nothing passes for a look")
+	}
+}

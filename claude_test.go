@@ -30,21 +30,17 @@ func TestClaudeCall(t *testing.T) {
 	if c := ccIn(t, "UserPromptSubmit", cxObject{"prompt": "<task-notification>\n<task-id>a1</task-id>"}); c.User {
 		t.Error("a helper's report was taken for the user")
 	}
-	if c := ccIn(t, "PostToolBatch", nil); c.Event != "batch" {
-		t.Errorf("%+v", c)
-	}
 	c := ccIn(t, "Stop", cxObject{"last_assistant_message": "The hotels are being checked.", "background_tasks": []any{cxObject{"type": "subagent", "description": "check hotel lifts"}}})
 	if c, err := claudeCall([]byte(`{"hook_event_name":"UserPromptSubmit","prompt":"<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\nagent-hub read what"}`)); err != nil || c.Event != "" {
 		t.Error("waking a session is no news", c, err)
 	}
-	if c.Event != "stop" || len(c.Running) != 1 || c.Running[0].What != "check hotel lifts" || c.Running[0].Watch || c.Timer {
+	if c.Event != "stop" || len(c.Running) != 1 || c.Running[0].What != "check hotel lifts" {
 		t.Errorf("%+v", c)
 	}
-	if c := ccIn(t, "Stop", cxObject{"session_crons": []any{cxObject{"id": "c1", "schedule": "0 9 * * *", "prompt": "Look at the fares"}}}); !c.Timer {
-		t.Error("it has set itself a timer, and nobody knows")
-	}
-	if c := ccIn(t, "Stop", cxObject{"background_tasks": []any{cxObject{"type": "monitor", "description": "comments on the page"}}}); !c.Running[0].Watch {
-		t.Error("it only looks out for something, and counts as work")
+	for source, fresh := range map[string]bool{"startup": false, "resume": false, "compact": true, "clear": true} {
+		if c := ccIn(t, "SessionStart", cxObject{"source": source}); c.Event != "start" || c.Fresh != fresh {
+			t.Errorf("%s: %+v", source, c)
+		}
 	}
 }
 

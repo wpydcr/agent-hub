@@ -31,7 +31,7 @@ codex plugin add agent-hub@agent-hub
 
 Open a new session after the third command. In the app, choose **Codex** so the session runs local hooks.
 
-The third command writes seven hooks to `~/.codex/hooks.json` and **marks them as trusted for you**. It preserves other hooks. You can review or revoke trust in `/hooks`.
+The third command writes six hooks to `~/.codex/hooks.json` and **marks them as trusted for you**. It preserves other hooks. You can review or revoke trust in `/hooks`.
 
 ## The download does not finish
 
@@ -119,6 +119,6 @@ Codex on macOS and Linux:
 codex plugin remove agent-hub@agent-hub
 ```
 
-The first line takes the seven hooks and their trust out again and leaves yours alone. Without it Codex reports a failed hook at every step. Is the plugin gone already? Install it once more, then run both. After that, open new sessions.
+The first line takes the hooks and their trust out again and leaves yours alone. Without it Codex reports a failed hook at every step. Is the plugin gone already? Install it once more, then run both. After that, open new sessions.
 
 `~/.agent-hub` and the `.agent-hub/` folders in your projects stay until you delete them.

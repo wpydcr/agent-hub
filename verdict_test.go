@@ -5,12 +5,6 @@ import (
 	"time"
 )
 
-// Only a look at what a session has handed over can send it back. The brief from the beginning says what was missing before
-// anything was done, and it is no verdict.
-
-// That a session has only answered means something once it is known what they wanted. Before that a promise, or half of
-// what they asked for, looks the same.
-
 // One session can start another in its shell. The note is from the one that runs the command, and that is the one that has
 // acted last.
 func TestWhoseNote(t *testing.T) {

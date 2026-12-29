@@ -65,7 +65,7 @@ type pageNode struct {
 
 type pageSession struct {
 	Name, On string // as the app calls it, and what it is for
-	Missing  []string
+	Missing  string
 	Nodes    []string
 	From     string // the session that launched it, also as the app calls it
 	Child    bool   // even when its parent is no longer on the page
@@ -80,7 +80,6 @@ type pageData struct {
 	Nodes    []pageNode
 	Sessions []pageSession // those at work, those that others work for, and those that stopped before all was there
 	Files    []string
-	Tally    string            // the last hundred messages: 1 had to correct a session, 0 did not
 	Heard    map[string]string // when a hook last ran in each host; empty: never
 	Deaf     map[string]string // hosts where sessions do things and no hook runs; when they last did
 	Run      string            // what sets up the hooks of Codex
@@ -106,7 +105,7 @@ func look(root string) pageData {
 	all := lastWeek(d.Root)
 	busy := func(s State) bool { return !s.Cut && s.works() && time.Since(s.Active) < 15*time.Minute } // arbitrary
 	for _, s := range all {
-		p := pageSession{On: s.Brief.Want, Nodes: s.Nodes, Ago: ago(s.Active), Works: busy(s)}
+		p := pageSession{On: s.About, Missing: s.Missing, Nodes: s.Nodes, Ago: ago(s.Active), Works: busy(s)}
 		out, boss := 0, State{}
 		for _, c := range all {
 			if c.launched(s) {
@@ -118,23 +117,14 @@ func look(root string) pageData {
 		if i := slices.Index(s.List.State, "in_progress"); i >= 0 && p.Works {
 			p.On = s.List.What[i]
 		}
-		if open := s.Brief.open(); !s.Done && (p.Works || !s.Brief.idle()) {
-			for i, x := range open {
-				if i == 5 { // arbitrary
-					p.Missing = append(p.Missing, fmt.Sprintf("and %d more", len(open)-i))
-					break
-				}
-				p.Missing = append(p.Missing, x.Must)
-			}
-		}
-		if p.Works || p.Missing != nil || time.Since(s.Active) < 24*time.Hour { // arbitrary: each one costs a look into its record
+		if p.Works || p.Missing != "" || time.Since(s.Active) < 24*time.Hour { // arbitrary: each one costs a look into its record
 			p.Stuck = s.stuck()
 		}
 		switch {
 		case p.Works:
 		case out > 0:
 			p.Works, p.Ago = true, plural(out, "session")+" that it launched at work"
-		case p.Missing == nil && p.Stuck == "":
+		case p.Missing == "" && p.Stuck == "":
 			continue
 		case s.Waits:
 			p.Ago = "waits for its helpers"
@@ -153,8 +143,6 @@ func look(root string) pageData {
 	}
 	d.Heard, d.Deaf = heard(d.Root, all)
 	d.Files = ownFiles(d.Root)
-	tally, _ := os.ReadFile(tallyFile())
-	d.Tally = tail(string(tally), 100)
 	return d
 }
 

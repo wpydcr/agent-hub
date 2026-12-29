@@ -17,26 +17,20 @@ import (
 
 // Call is one hook call, the same shape for both hosts.
 type Call struct {
-	Event   string // start news before after stop interrupt; helper: one begins; batch: the model gets the results of all it had decided on
+	Event   string // start news before stop interrupt; helper: one begins
 	Session string
 	Agent   string // set when a helper makes the call
 	Dir     string
 	Record  string // raw session record
 	Model   string
-	Text    string  // news: what arrived; stop: the last reply
-	User    bool    // news: the user typed it, not a helper, a timer or another session
-	Replies []Event // news: it is what they said to questions of the session, and Text is empty
-	Order   bool    // news: another session wrote, not a helper
-	Tool    string  // before, after
+	Text    string // news: what arrived; stop: the last reply
+	User    bool   // news: the user typed it, not a helper, a timer or another session
+	Order   bool   // news: another session wrote, not a helper
+	Fresh   bool   // start: the memory of the session was cut down or emptied
+	Tool    string // before
 	Input   map[string]any
-	Running []Job    // stop: helpers and commands still going
-	Sent    []Letter // batch: what it has written to sessions that the host lets wait for it until they stop
-	Shut    bool     // batch: the host may keep letters from this session, or ask its user about them first
-	Timer   bool     // stop: one that the session has set will get it going again
-	Again   bool     // stop: a hook at the last stop, of whoever it is, has made it go on
-
-	lost *error      // why something that it tells is not written down
-	over func() bool // stop: nobody is to hear from this hook any more. It may stand by for a day
+	Running []Job  // stop: helpers and commands still going
+	lost    *error // why something that it tells is not written down
 }
 
 // readCall reads what a host hands to a hook. When the host has changed what one field looks like, only that one is lost.
@@ -49,17 +43,9 @@ func readCall(raw []byte, in any) error {
 	return err
 }
 
-// Letter is what one session has written to another. To is the id of the other one, as the hooks know it.
-type Letter struct {
-	At             time.Time
-	From, To, Text string
-	Read           bool // the other one has had it from us, and the host has not brought its own copy yet
-}
-
 // Job is something a session waits for. The host keeps a helper's own record in File.
 type Job struct {
 	What, File string
-	Watch      bool // it looks out for something and may never end: no work
 }
 
 // name is what a session keeps of it from one stop to the next.
@@ -70,7 +56,6 @@ type Answer struct {
 	Tell string // the model reads this
 	Show string // one line for the user
 	Wake string // stop: go on, with this text
-	Halt bool   // stop: stay stopped, whatever else wants it to go on
 }
 
 // host is everything that differs between Claude Code and Codex.
@@ -86,72 +71,25 @@ type host struct {
 	// ask makes one call to the outsider: no tools, no history, no plugins. The prompt is ours and goes where the host puts its own
 	// instructions, never into the message with the material: see apart.
 	ask func(ctx context.Context, s State, model, effort, prompt, material string) (string, error)
-	// elsewhere puts the question to a model of another house first, only for a session that is named: see State.named. by says whose
-	// it was, and is empty when nobody there could be asked; then err says why.
-	elsewhere func(ctx context.Context, effort, prompt, material string) (text, by string, err error)
 	// draw puts a line for the user into the conversation as well, where the host folds up what a hook shows. nil: there is no way to.
 	draw func(session, line string)
-	// notify tells the user something while they are not looking. Only where idle is set.
-	notify func(session, text string)
 	// kind says what an action is: read change send question; target is the file, command, brief or question.
 	kind func(Call) (what, target string)
 	// exe is the host program itself, found through the hook's parent process.
 	exe func() string
 	// opens names the host's tool that opens a session, when this one can have it; helpers there are everywhere.
 	opens func(record string) string
-	// silent: the host does not tell us when a helper reports; we look into the record.
-	silent bool
-	// mute: what its own model finds at a stop, or while a session is at work, is written down and the session does not hear it. Nor does it
-	// hear what that model says the user never said.
-	mute bool
 	// wait is its tool to wait for helpers, where none of them gets a session going again that has stopped.
 	wait string
 	// leaves tells whether the host has put a conversation away since that was asked for: closed it, or gone on with another one. What a
 	// stop hook says after that would land in that other one. nil: nobody can tell.
 	leaves func(session string) (left func() bool)
-	// calls tells the calls that a row of the record makes, those it has the result of, and whether a turn begins or ends with it.
-	calls func(row []byte) (made, back []string, turn bool)
-	// alarm says how to set a timer that rings while sessions it launched are at work, or nothing when there is one or none can be set. nil:
-	// whoever stands by at a stop can get it going again.
-	alarm func(State) string
-	// delivered: was the model given a result since that place in the record? nil: the host tells us, with
-	// a batch event.
-	delivered func(record string, from int64) bool
 	// settle does what has to be done once on this computer and returns what to tell the user. May be nil.
 	settle func() string
 	// self is how a session there calls this program. nil: by its name.
-	self     func() string
-	shows    string // the events at which a line for the user gets to them
-	room     int    // how much of what a session gets when it begins the host hands on in one piece; 0: roomMax
-	byteRoom int    // additional byte limit for context that must arrive intact, if any
-
-	stop time.Duration // longest the stop hook waits for the verdict
-	// alone tells that nobody sits in front of a session, so that nobody stands by there for idle: a host that ends waits for its hooks.
-	// nil: nobody can tell.
-	alone func(session string) bool
-	idle  time.Duration // so long a session stands still before it is woken, or the user told that it waits for them; 0: nobody can wake one there
-}
-
-// forThem is what the timer says that a session sets for those it launched, and by which it is known again. The hook at the stop does
-// the looking: it needs no yes from anybody and costs nothing. No quotes in here: it has to look the same in the file of the timer.
-const forThem = "This timer has rung for the sessions you launched. Answer with DONT_NOTIFY and do nothing else: agent-hub looks after them when the turn ends, and tells you if one of them needs you."
-
-// inCall says whether a call has no result yet, by the rows of a record from there on.
-func (h host) inCall(record string, from int64) bool {
-	out := map[string]bool{}
-	eachLine(record, from, func(row []byte) {
-		made, back, turn := h.calls(row)
-		if turn { // whatever has not come back by then never does
-			clear(out)
-		}
-		for _, id := range made {
-			out[id] = true
-		}
-		for _, id := range back {
-			delete(out, id)
-		}
-	})
-	return len(out) > 0
+	self  func() string
+	shows string        // the events at which a line for the user gets to them
+	stop  time.Duration // longest the stop hook waits for the verdict
 }
 
 // calls are the questions under way. The program waits for them before it ends: one that was given up goes on until

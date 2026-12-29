@@ -111,31 +111,20 @@ func TestTakenBackBefore(t *testing.T) {
 	}
 }
 
-// A new session keeps only its own brief. Its parent and earlier records cannot replace its goal or limits.
-func TestNewSessionDoesNotInheritBrief(t *testing.T) {
-	want := Brief{Goal: &Goal{Job: "Current result"}, Want: "Current result", Owed: []Demand{{Must: "Current evidence"}}, Holds: []Hold{{Rule: "Current limit"}}}
-	s := State{Brief: want}
-	s.inherit([]string{"/old/session.jsonl"}, "/old/parent.jsonl")
-	if s.Brief.Goal == nil || s.Brief.Goal.Job != "Current result" || s.Brief.Want != "Current result" || len(s.Brief.Owed) != 1 || len(s.Brief.Holds) != 1 {
-		t.Fatalf("new session brief was replaced: %+v", s.Brief)
-	}
-}
-
-// They only said what it is all about, and nothing was done yet. That gets kept too. A question alone costs nothing.
+// What they said the project is for gets kept with the results. A question alone costs nothing.
 func TestAGoalAloneIsKept(t *testing.T) {
-	for size, want := range map[string]bool{"work": true, "answer": false} {
+	for _, acted := range []bool{true, false} {
 		st := onStage(t)
-		st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "The school play has a part for every child"}})
-		change("claude", "s1", func(s *State) {
-			s.Root, s.Record = st.root, st.path
-			s.Brief = Brief{Size: size, Goal: &Goal{Job: "Put on the play", Set: time.Now()}}
-		})
+		st.types("The school play has a part for every child")
+		if st.call("before", Call{Tool: "Read"}); acted {
+			st.write("cast.md")
+		}
 		st.reply.Store(`{"ops":[],"keep_here":["a part for every child"]}`)
 		for range 2 {
 			growNow(st.h, "s1")
 		}
-		if n, said := st.calls.Load(), saidHere(st.root); n != map[bool]int32{true: 1}[want] || (len(said) == 1) != want {
-			t.Errorf("%s: %d calls, kept %v", size, n, said)
+		if n, said := st.calls.Load(), saidHere(st.root); n != map[bool]int32{true: 1}[acted] || (len(said) == 1) != acted {
+			t.Errorf("acted %v: %d calls, kept %v", acted, n, said)
 		}
 	}
 }
@@ -157,7 +146,7 @@ func TestSaidHereHasAnEnd(t *testing.T) {
 	if len(said) != keptMax || !strings.HasPrefix(said[len(said)-1].Text, "Room 100 ") || !strings.HasPrefix(said[0].Text, fmt.Sprintf("Room %d ", 100+keptMax-1)) {
 		t.Errorf("%d are read, from %v to %v", len(said), said[0], said[len(said)-1])
 	}
-	if in := section(Material{Here: said}.text(atNews), hereTitle); len([]rune(in)) > hereMax*5/4 || !strings.Contains(in, "Room 100 ") {
+	if in := section(ForMap{Here: said}.String(), hereTitle); len([]rune(in)) > hereMax*5/4 || !strings.Contains(in, "Room 100 ") {
 		t.Error(len([]rune(in)), "characters")
 	}
 }

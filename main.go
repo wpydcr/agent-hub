@@ -13,7 +13,7 @@ import (
 
 // version is the day of the release; a second one on the same day gets a letter behind it. Each host has a copy of its
 // own, and nothing else tells which one is at work.
-const version = "2026-12-28b"
+const version = "2026-12-29"
 
 const usage = "agent-hub " + version + ` keeps sessions of Claude Code and Codex on what you asked for.
 
@@ -52,9 +52,9 @@ func run(dir, cmd string, a []string) error {
 	}
 	switch {
 	case cmd == "hook" && need(1):
-		hook(a[0], a[1:]...)
-	case cmd == "think" && need(2):
-		thinker(hosts[a[0]], a[1])
+		hook(a[0])
+	case cmd == "look" && need(2):
+		lookAt(hosts[a[0]], a[1])
 	case cmd == "grow" && need(2):
 		growNow(hosts[a[0]], a[1])
 	case cmd == "tree":
@@ -176,7 +176,7 @@ func author() string {
 
 // hook answers one hook call. Whatever goes wrong in here, the session goes on: no output, exit code 0,
 // and a line in the log.
-func hook(name string, at ...string) {
+func hook(name string) {
 	defer func() {
 		if r := recover(); r != nil {
 			note(fmt.Sprint(name, " panic: ", r))
@@ -187,14 +187,13 @@ func hook(name string, at ...string) {
 	if err != nil {
 		return
 	}
-	out, errs, code := called(name, raw, at...)
+	out, errs, code := called(name, raw)
 	os.Stdout.Write(out)
 	os.Stderr.WriteString(errs)
 	os.Exit(code)
 }
 
-// Codex appends an event name to every command. Only Claude's synchronous Stop hook uses the "stop" argument.
-func called(name string, raw []byte, at ...string) (out []byte, errs string, code int) {
+func called(name string, raw []byte) (out []byte, errs string, code int) {
 	if os.Getenv("AGENT_HUB_OFF") != "" || exists(offFile()) {
 		return
 	}
@@ -211,8 +210,6 @@ func called(name string, raw []byte, at ...string) (out []byte, errs string, cod
 	switch {
 	case err != nil:
 		note(name + ": " + err.Error())
-	case name == "claude" && c.Event == "stop" && slices.Equal(at, []string{"stop"}):
-		return h.answer(c, Answer{Halt: halts(h, c)})
 	case known:
 		return h.answer(c, gate(h, c))
 	case c.Event == "news":

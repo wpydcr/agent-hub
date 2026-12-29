@@ -326,29 +326,6 @@ func cxReceipt(e *Event, text string) {
 	}
 }
 
-// The results of all actions the model decided on together are written down when it has written out the
-// last of them, just before it reads them.
-func cxDelivered(path string, from int64) (yes bool) {
-	eachLine(path, from, func(b []byte) { yes = yes || bytes.Contains(b, []byte(`_call_output"`)) })
-	return yes
-}
-
-func cxInOut(row []byte) (made, back []string, turn bool) {
-	var r cxRow
-	if skip, _ := cxSkips(row); skip || !cxDecode(row, &r) {
-		return nil, nil, false
-	}
-	switch p := r.Payload; p.Type {
-	case "function_call", "custom_tool_call":
-		made = []string{p.Call}
-	case "function_call_output", "custom_tool_call_output":
-		back = []string{p.Call}
-	case "task_started", "task_complete", "turn_aborted":
-		turn = true
-	}
-	return made, back, turn
-}
-
 func readCodex(path string, from int64) (evs []Event, next int64, err error) {
 	all, row := cxMakes(path, from)
 	inTurn(func(line func([]byte)) {
@@ -735,13 +712,6 @@ func cxFirst(path string) (r cxRow) {
 		break
 	}
 	return r
-}
-
-// cxForked is the record of the thread that this one was forked from. Nobody has to read that again: all of it up to the
-// fork is in this one, copied at the time of the fork or as the file before it.
-func cxForked(path string) string {
-	p := cxFirst(path).Payload
-	return codexTranscript(path, firstOf(p.Forked, p.Base.ID))
 }
 
 // cxLines goes through a file up to a place in it. If that is inside a line, the half line is no JSON and

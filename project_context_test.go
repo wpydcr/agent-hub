@@ -115,9 +115,29 @@ func TestProjectNoteIsNotAnAssignment(t *testing.T) {
 	for _, by := range []string{"user", "codex/writer"} {
 		post([]State{editor}, by, "A", "Send to printer")
 		s := readState(statePath(editor.Host, editor.ID))
-		if len(assignments(withNews(nil, s.News))) != 0 || !strings.Contains(s.left(), by+": Send to printer") {
+		if len(s.Said) != 0 || !s.Word.IsZero() || !strings.Contains(s.left(), by+": Send to printer") {
 			t.Fatal("a note must reach the reader with its author, without assigning work")
 		}
+	}
+}
+
+// What one session writes on the map gets to the others without the key in it, and not at all when the map did not take it.
+func TestNotesThatMayNotArrive(t *testing.T) {
+	root := project(t)
+	edit(t, root, "user", Op{Do: "add", ID: "a", Name: "The market stall"})
+	change("codex", "editor", func(s *State) { s.Root, s.Nodes, s.Active = root, []string{"A"}, time.Now() })
+	left := func() []string { return readState(statePath("codex", "editor")).Left }
+	post(others(State{Root: root}), "user", "A", "The till opens with password: plum4411")
+	if l := left(); len(l) != 1 || !strings.Contains(l[0], "The till") || strings.Contains(l[0], "plum4411") {
+		t.Errorf("%q", l)
+	}
+	h := host{ask: func(context.Context, State, string, string, string, string) (string, error) {
+		os.RemoveAll(treeDir(root))
+		os.WriteFile(treeDir(root), nil, 0o644) // from now on nothing can be written there
+		return `{"ops":[{"do":"note","id":"A","text":"The awning leaks"}]}`, nil
+	}}
+	if _, err := grow(t.Context(), h, State{Host: "claude", ID: "1", Root: root}, []Event{{Kind: "user", Text: "Set up the stall"}}, nil); err == nil || len(left()) != 1 {
+		t.Errorf("%v, %q", err, left())
 	}
 }
 
@@ -129,7 +149,7 @@ func TestProjectContextFocus(t *testing.T) {
 		tr[id] = &Node{ID: id, Name: "Room " + id, Under: "A", State: "broken", Now: strings.Repeat("dark ", 90)}
 	}
 	tr["A100"].Where = filepath.Join("lamp", "bulb.png")
-	got := projectContext(State{Root: root, Brief: Brief{Parts: []string{"A100"}}}, tr)
+	got := projectContext(State{Root: root, Nodes: []string{"A100"}}, tr)
 	if !strings.Contains(got, "bulb.png") || strings.Contains(got, "Room A99") || len([]rune(got)) > cardMax {
 		t.Fatal("a large tree hides the requested result or crowds out the record", got)
 	}
@@ -140,11 +160,12 @@ func TestProjectRecordReachesReviewButCannotAssignWork(t *testing.T) {
 	edit(t, st.root, "user",
 		Op{Do: "add", ID: "draft", Name: "Travel guide", Where: []string{"guide.odt"}},
 		Op{Do: "note", ID: "draft", Text: "Post it to the club"})
-	st.reply.Store(`{"goal":{"quote":"Review the index","ends_in":"List of gaps"},"parts":["A"]}`)
-	st.types("Review the index")
+	st.course.Store(`{"in_hand":[{"what":"Reading the index","course":"on its way"}],"parts":["A"]}`)
+	st.worked("Review the index")
+	st.works("gaps.md")
 	st.busy.Wait()
 	if got := st.asked.Load().(string); !strings.Contains(got, "guide.odt") || !strings.Contains(got, "Post it to the club") {
-		t.Fatal("the initial review did not see the project")
+		t.Fatal("the look did not see the project")
 	}
 	if s := st.state(); len(s.Nodes) == 0 || s.Nodes[0] != "A" {
 		t.Fatal("the session did not take the part")

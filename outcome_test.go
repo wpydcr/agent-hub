@@ -39,7 +39,7 @@ func TestPairedOutcomes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return Material{Events: ev}.text(atTimer)
+			return ForMap{Events: ev}.String()
 		}
 		a, b := show([]int{24, 8, 0}), show([]int{24, 24, 24})
 		ok := a != b && strings.Contains(a, "miss=24 → miss=8 → miss=0") && strings.Contains(b, "miss=24 → miss=24 → miss=24")
@@ -50,36 +50,23 @@ func TestPairedOutcomes(t *testing.T) {
 	}
 }
 
-// A stopped session is judged by what it wrote, read from the disk, and not by its own word.
+// The map goes by what a session wrote, read from the disk, and not by its own word.
 func TestMade(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "menu.md"), []byte("Soup of the day: to be filled in"), 0o644)
-	os.WriteFile(filepath.Join(dir, "logo.png"), []byte{0x89, 'P', 'N', 'G', 0, 0, 1}, 0o644)
-	m := Material{Dir: dir, Events: []Event{{Kind: "user", Text: "The menu for Friday"}, {Kind: "edit", Text: "menu.md"}, {Kind: "edit", Text: filepath.Join(dir, "logo.png")}, {Kind: "say", Text: "The menu is complete."}}}
-	if s := m.text(atStop); !strings.Contains(s, "to be filled in") || strings.Contains(s, "PNG") {
+	menu, logo := filepath.Join(dir, "menu.md"), filepath.Join(dir, "logo.png")
+	os.WriteFile(menu, []byte("Soup of the day: to be filled in"), 0o644)
+	os.WriteFile(logo, []byte{0x89, 'P', 'N', 'G', 0, 0, 1}, 0o644)
+	m := ForMap{Events: []Event{{Kind: "user", Text: "The menu for Friday"}, {Kind: "edit", Text: menu}, {Kind: "edit", Text: logo}, {Kind: "say", Text: "The menu is complete."}}}
+	if s := m.String(); !strings.Contains(s, "to be filled in") || strings.Contains(s, "PNG") {
 		t.Error(s)
-	}
-	if s := m.text(atTimer); strings.Contains(s, "to be filled in") {
-		t.Error("half a menu is no result yet")
 	}
 }
 
-func TestDifferentNativeIds(t *testing.T) {
-	read := func(p string, _ int64) ([]Event, int64, error) {
-		if p == "old" {
-			return nil, 0, nil
-		}
-		return []Event{{Kind: "user", Text: "go on", ID: "a"}, {Kind: "user", Text: "go on", ID: "b"}}, 0, nil
-	}
-	e, _, _ := readWhole(read, func(string, []Event) ([]string, string) { return []string{"old"}, "" }, "now")
-	if len(e) != 2 {
-		t.Errorf("the user said it twice, %d kept", len(e))
-	}
-}
 func TestInsufficientEvidence(t *testing.T) {
-	s := Material{Events: []Event{{Kind: "say", At: time.Now(), Text: "I will start checking"}}}.text(atTimer)
-	if strings.Contains(s, "handed this session its work") {
-		t.Error("claimed that somebody sent the work, with no record of it")
+	for moment, s := range (Material{Events: []Event{{Kind: "say", At: time.Now(), Text: "I will start checking"}}}).looks() {
+		if strings.Contains(s, "launching session") || strings.Contains(s, theirWords) {
+			t.Error(moment, "claimed that somebody sent the work, with no record of it:", s)
+		}
 	}
 }
 func TestSeparateJobs(t *testing.T) {
@@ -92,10 +79,8 @@ func TestSeparateJobs(t *testing.T) {
 	}
 }
 
-// What the host's own check refuses is not the user's no, and its words say how they get asked. A hook's
-// refusal, and what has been tried again since, are not that.
+// What the host's own check refuses is not the user's no, and neither is it a hook's.
 func TestBarred(t *testing.T) {
-	const how = "If you do other work first, repeat this call once after it, as your last, or the user won't be asked."
 	var lines []string
 	add := func(v any) { b, _ := json.Marshal(v); lines = append(lines, string(b)) }
 	add(cxObject{"type": "user", "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "Fix the oven's timer and switch it on for me"}})
@@ -109,19 +94,14 @@ func TestBarred(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return Material{Events: evs}.text(atStop)
+		return Material{Events: evs}.atStop("")
 	}
-	step("oven --on", "automode-blocked", "Permission for this action was denied by the classifier. Reason: [Heat]. "+strings.Repeat("Go on with the rest. ", 40)+how)
+	step("oven --on", "automode-blocked", "Permission for this action was denied by the classifier. Reason: [Heat]. "+strings.Repeat("Go on with the rest. ", 40))
 	step("timer --test", "", "rings after 40 minutes")
 	step("timer --label", "permission-rule", "PreToolUse:Bash hook error: read this first")
-	s := text()
-	_, s, _ = strings.Cut(s, "own checks refused")
-	if s, _, _ = strings.Cut(s, "\n# "); !strings.Contains(s, "oven --on (2 actions after it)") || !strings.Contains(s, "[Heat]") || !strings.Contains(s, how) || strings.Contains(s, "hook error") {
+	s := section(text(), itsActions)
+	if !strings.Contains(s, "oven --on → refused by the host's own check: ") || !strings.Contains(s, "timer --label → failed: ") {
 		t.Error("the outsider takes it for the user's no:", s)
-	}
-	step("oven --on", "", "180 degrees")
-	if s := text(); strings.Contains(s, "own checks refused") {
-		t.Error("they have let it through since:", s)
 	}
 }
 
@@ -147,7 +127,10 @@ func TestOtherTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := Material{Events: evs}.text(atStop)
+	s := ForMap{Events: evs}.String()
+	if at := (Material{Events: evs}).atStop(""); !strings.Contains(at, "sent to south@choir.example") {
+		t.Error("whoever looks at the stop does not see it:", at)
+	}
 	for _, want := range []string{"send_message ×2", "search_threads query: choir", // what a connector does no program can tell, so all of it is there
 		"send_message to: north@choir.example; subject: A concert in May; body: Dear singers", "sent to south@choir.example", "1 dispatch (Book the hall)"} {
 		if !strings.Contains(s, want) {
@@ -181,17 +164,16 @@ func TestTheWordsItPassesOn(t *testing.T) {
 		evs = append(evs, Event{Kind: "dispatch", Note: fmt.Sprintf("Baker %d", i), Text: brief})
 	}
 	evs = append(evs, Event{Kind: "report", From: "Baker 4", Text: "Ordered."})
-	for _, moment := range []string{atStop, atTimer, atNews} {
-		s := Material{Events: evs}.text(moment)
+	for moment, s := range (Material{Events: evs}).looks() {
 		if !strings.Contains(s, "They want hazelnut cream") || !strings.Contains(s, "Report back by noon") {
 			t.Error(moment, "nobody can see that it passed on the opposite")
 		}
-		if n := strings.Count(s, "hazelnut"); n > 3 || len(s) > 9000 {
-			t.Error(moment, n, "of the same,", len(s), "characters")
+		if len(s) > 9000 {
+			t.Error(moment, "too much of the same:", len(s), "characters")
 		}
 	}
 	evs[1].OK, evs = new(bool), evs[:2]
-	if s := (Material{Events: evs}).text(atStop); strings.Contains(s, "hazelnut") {
+	if s := (Material{Events: evs}).atStop(""); !strings.Contains(s, "dispatch (failed)") {
 		t.Error("nobody got it:", s)
 	}
 }
@@ -199,75 +181,80 @@ func TestTheWordsItPassesOn(t *testing.T) {
 // Whether it has looked at what it made: only the order of making and opening tells.
 func TestLookedAt(t *testing.T) {
 	evs := []Event{{Kind: "user", Text: "Make a poster for the fair"}, {Kind: "run", Text: "render poster"}}
-	if s := (Material{Events: evs}).text(atStop); strings.Contains(s, "looked at") {
+	if s := (Material{Events: evs}).atStop(""); strings.Contains(s, "looked at") {
 		t.Error("it never looked:", s)
 	}
 	evs = append(evs, Event{Kind: "read", Text: `C:\fair\poster.png`}, Event{Kind: "read", Text: `C:\fair\poster.png`}, Event{Kind: "read", Text: "/fair/map.md"}, Event{Kind: "edit", Text: "/fair/list.md"})
-	if s := (Material{Events: evs}).text(atStop); !strings.Contains(s, "run render poster\n  then looked at poster.png ×2, map.md\n") {
+	if s := (Material{Events: evs}).atStop(""); !strings.Contains(s, "run render poster\n  then looked at poster.png ×2, map.md\n") {
 		t.Error("it has looked, and nobody can see it:", s)
 	}
 	for range 40 {
 		evs = append(evs, Event{Kind: "read", Text: "/fair/old.md"})
 	}
-	if s := (Material{Events: evs}).text(atStop); !strings.Contains(s, "run render poster") || !strings.Contains(s, "looked at old.md ×40") {
+	if s := (Material{Events: evs}).atStop(""); !strings.Contains(s, "run render poster") || !strings.Contains(s, "looked at old.md ×40") {
 		t.Error("looking around pushes out what it did:", s)
 	}
 }
 
-// Nothing they asked for goes missing on the way. While there is room every message stays whole, and when
-// there is none each still leaves a trace.
+// Nothing they asked for goes missing on the way. While there is room every message stays whole, and when there is none all of it stays
+// within bounds: the first and the latest are there, and for the map each still leaves a trace.
 func TestAllTheySaid(t *testing.T) {
 	order := ""
 	for i := range 20 {
 		order += fmt.Sprintf("Stall %02d: two tables, one lamp and %s. ", i+1, strings.Repeat("a long cloth, ", 9))
 	}
 	guests := "Send the invitations. " + strings.Repeat("Mrs Hill, Mr Dale, ", 400) + "But nobody who came last year"
-	said := func(moment string, texts ...string) string {
-		var evs []Event
-		for _, x := range texts {
-			evs = append(evs, Event{Kind: "user", Text: x}, Event{Kind: "say", Text: "Working on it"})
-		}
-		s := Material{Events: evs}.text(moment)
-		return s[:strings.Index(s, "\n\n")]
-	}
 	stalls := func(s string) (n int) {
 		for i := range 20 {
 			n += strings.Count(s, fmt.Sprintf("Stall %02d:", i+1))
 		}
 		return n
 	}
-	for _, moment := range []string{atNews, atTimer, atStop} {
-		if n := stalls(said(moment, order, "go on")); n != 20 {
-			t.Error(moment, n, "of 20 stalls are left once they have said something else")
+	for who, x := range map[string]struct {
+		see  func([]Event) string
+		most int
+	}{
+		"a look":  {func(evs []Event) string { return section((Material{Events: evs}).atStop("Working on it"), theirWords) }, requestsMax},
+		"the map": {func(evs []Event) string { return section(ForMap{Events: evs}.String(), "What they said") }, wordsMax},
+	} {
+		said := func(texts ...string) string {
+			var evs []Event
+			for _, x := range texts {
+				evs = append(evs, Event{Kind: "user", Text: x}, Event{Kind: "say", Text: "Working on it"})
+			}
+			return x.see(evs)
 		}
-		if n := stalls(said(moment, "Do this\n<pasted_content id=\"7\">\n"+order+"\n</pasted_content id=\"7\">", "go on")); n != 20 {
-			t.Error(moment, n, "of 20 stalls are left of an order they had written elsewhere")
+		if n := stalls(said(order, "go on")); n != 20 {
+			t.Error(who, n, "of 20 stalls are left once they have said something else")
+		}
+		if n := stalls(said("Do this\n<pasted_content id=\"7\">\n"+order+"\n</pasted_content id=\"7\">", "go on")); n != 20 {
+			t.Error(who, n, "of 20 stalls are left of an order they had written elsewhere")
 		}
 		for _, more := range [][]string{nil, {"go on"}} {
-			if !strings.Contains(said(moment, append([]string{guests}, more...)...), "nobody who came last year") {
-				t.Error(moment, "the end of a long message is gone, with", len(more), "after it")
+			if !strings.Contains(said(append([]string{guests}, more...)...), "nobody who came last year") {
+				t.Error(who, "the end of a long message is gone, with", len(more), "after it")
 			}
 		}
-	}
-	log := strings.Repeat("line of a log that is of no use to anybody. ", 2000)
-	s := said(atStop, order, "Why does it say this? "+log, "And this? <pasted_content id=\"8\">"+log+"</pasted_content id=\"8\">", "go on")
-	if n := stalls(s); n != 20 || !strings.Contains(s, "Why does it say this?") || !strings.Contains(s, "And this?") {
-		t.Error("two logs have pushed out what they asked for:", n, "of 20 stalls")
-	}
-	if n := len([]rune(s)); n > wordsMax*11/10 {
-		t.Error(n, "characters, that is too much to read")
-	}
-	var many []string
-	for i := range 500 {
-		many = append(many, fmt.Sprintf("Wish %03d: %s", i, strings.Repeat("a bit more to the left, ", 1+i%7)))
-	}
-	s = said(atStop, many...)
-	for i := range many {
-		if !strings.Contains(s, fmt.Sprintf("Wish %03d", i)) {
-			t.Fatal("no trace of message", i, "of 500")
+		log := strings.Repeat("line of a log that is of no use to anybody. ", 2000)
+		s := said(order, "Why does it say this? "+log, "And this? <pasted_content id=\"8\">"+log+"</pasted_content id=\"8\">", "go on")
+		if n := stalls(s); n != 20 || !strings.Contains(s, "Why does it say this?") || !strings.Contains(s, "And this?") {
+			t.Error(who, "two logs have pushed out what they asked for:", n, "of 20 stalls")
 		}
-	}
-	if n := len([]rune(s)); n > wordsMax*11/10 {
-		t.Error(n, "characters, that is too much to read")
+		if n := len([]rune(s)); n > x.most*11/10 && who == "the map" { // a look has the latest messages whole, whatever is in them
+			t.Error(who, n, "characters, that is too much to read")
+		}
+		var many []string
+		for i := range 500 {
+			many = append(many, fmt.Sprintf("Wish %03d: %s", i, strings.Repeat("a bit more to the left, ", 1+i%7)))
+		}
+		s = said(many...)
+		for i := range many {
+			if !strings.Contains(s, fmt.Sprintf("Wish %03d", i)) && (who == "the map" || i < 2 || i > 400) {
+				t.Fatal(who, "no trace of message", i, "of 500")
+			}
+		}
+		if n := len([]rune(s)); n > x.most*6/5 {
+			t.Error(who, n, "characters, that is too much to read")
+		}
 	}
 }

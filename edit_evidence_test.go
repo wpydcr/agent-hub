@@ -16,7 +16,7 @@ func TestEditsAreNotShellCommands(t *testing.T) {
 			{Kind: "run", Text: command},
 			{Kind: "edit", Text: "schedule", Diff: pair[0] + "\n" + pair[1]},
 		}
-		got := strings.Join(latest(events, time.Now(), stepsMax, false), "\n")
+		got := strings.Join(latest(events, time.Now(), stepsMax, actsSeen, false), "\n")
 		if !strings.Contains(got, "verify routes &&\n") || !strings.Contains(got, "print copies") {
 			t.Errorf("lost a chained command: %s", got)
 		}
@@ -32,7 +32,7 @@ func TestLongEditFitsAfterMasking(t *testing.T) {
 	const room = 320
 	diff := "-closed; staff only\n+open; password=" + strings.Repeat("lilac", 200) + " for visitors " + strings.Repeat("details ", 120)
 	events := []Event{{Kind: "edit", Text: "notice", Diff: diff}}
-	got := strings.Join(latest(events, time.Time{}, room, false), "\n")
+	got := strings.Join(latest(events, time.Time{}, room, actsSeen, false), "\n")
 	if len([]rune(got)) > room*6/5*11/10 {
 		t.Errorf("edit exceeded the overall allowance: %s", got)
 	}

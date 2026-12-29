@@ -145,7 +145,7 @@ func TestFirstMapOfALongSession(t *testing.T) {
 				t.Fatalf("%s: their words or what came of them are missing: %d", name, i)
 			}
 		}
-		did := section(saw, itsActions)
+		did := section(saw, mapActions)
 		if first := strings.Contains(did, "done 0 of 0\n"); first != c.all || strings.Contains(did, "older actions left out") == c.all || !strings.Contains(did, fmt.Sprintf("done %d of %d", c.turns-1, c.messages-1)) {
 			t.Errorf("%s: the first action is there: %v\n%s … %s", name, first, head(did, 500), tail(did, 300))
 		}
@@ -214,7 +214,7 @@ func TestNoteReceipt(t *testing.T) {
 	if s := note("a1", "no cold light, please"); !strings.Contains(s, "claude/lamplamp") || !strings.Contains(s, "codex/wirewire") || strings.Contains(s, "doordoor") || strings.Count(s, "\n") != 1 {
 		t.Errorf("%q", s)
 	}
-	if s := readState(statePath("claude", "00000000-lamplamp")); len(s.News) != 1 {
+	if s := readState(statePath("claude", "00000000-lamplamp")); len(s.Left) != 1 {
 		t.Error("it was told to them and never got there")
 	}
 	if s := note("labels", "larger letters"); !strings.Contains(s, "Nobody is at work on A2") || !strings.Contains(s, "3 days") || strings.Count(s, "\n") != 1 {
@@ -271,7 +271,7 @@ func TestSlipsInAnAnswer(t *testing.T) {
 	launch = func(...string) error { return nil }
 	change("codex", "baker", func(s *State) { s.Root, s.Active, s.Nodes = root, time.Now(), []string{"A1"} })
 	reply = `{"ops":[{"do":"note","id":"rye","text":"the mill is closed in May"}]}`
-	if _, err := grow(t.Context(), h, s, evs, nil); err != nil || len(readTree(root)["A1"].Log) != 1 || len(readState(statePath("codex", "baker")).News) != 1 {
+	if _, err := grow(t.Context(), h, s, evs, nil); err != nil || len(readTree(root)["A1"].Log) != 1 || len(readState(statePath("codex", "baker")).Left) != 1 {
 		t.Error("a note to a part by its name does not get to whoever is at work on it", err)
 	}
 	reply = `{"ops":"nothing new"}`
@@ -321,7 +321,7 @@ func TestNamedFiles(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "guests.txt"), []byte("Aunt Mary cannot eat nuts"), 0o644)
 	for _, said := range []string{"Plan the menu for guests.txt", "Plan the menu for " + filepath.Join(dir, "guests.txt") + ".", "\u6309guests.txt"} {
-		if s := (Material{Events: []Event{{Kind: "user", Text: said}}, Dir: dir}).text(atNews); !strings.Contains(s, "cannot eat nuts") {
+		if s := (Material{Events: []Event{{Kind: "user", Text: said}}, Dir: dir}).atWork(nil); !strings.Contains(s, "cannot eat nuts") {
 			t.Errorf("%q: the file is not there", said)
 		}
 	}
@@ -330,11 +330,11 @@ func TestNamedFiles(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, n+".md"), []byte("Table "+n+strings.Repeat(" by the window", readMax)), 0o644)
 		many = append(many, Event{Kind: "user", Text: "And " + n + ".md"})
 	}
-	if s := (Material{Events: many, Dir: dir}).text(atNews); !strings.Contains(s, "Table h") || strings.Contains(s, "Table a") || strings.Index(s, "Table g") > strings.Index(s, "Table h") {
+	if s := (Material{Events: many, Dir: dir}).atWork(nil); !strings.Contains(s, "Table h") || strings.Contains(s, "Table a") || strings.Index(s, "Table g") > strings.Index(s, "Table h") {
 		t.Error("what they named last is not there, or everything is")
 	}
 	read := []Event{{Kind: "user", Text: "Plan the menu for guests.txt"}, {Kind: "read", Text: filepath.Join(dir, "guests.txt"), Out: "Aunt Mary is not coming"}}
-	if s := (Material{Events: read}).text(atNews); !strings.Contains(s, "not coming") {
+	if s := (Material{Events: read}).atWork(nil); !strings.Contains(s, "not coming") {
 		t.Error("what the session read is not there")
 	}
 }

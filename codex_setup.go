@@ -18,11 +18,10 @@ import (
 	"time"
 )
 
-var cxEvents = []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "Interrupt", "SubagentStart"}
+var cxEvents = []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "Interrupt", "SubagentStart"}
 
-// Seconds. PreToolUse may hold a change until the brief is there, Stop waits for the verdict; both are a
-// little longer than what the gate itself allows. Interrupt cannot have more than 3.
-var cxTimeout = map[string]int{"SessionStart": 15, "UserPromptSubmit": 10, "PreToolUse": 60, "PostToolUse": 10, "Stop": 60, "Interrupt": 3, "SubagentStart": 10}
+// Seconds. Stop waits for the verdict, a little longer than what the gate itself allows. Interrupt cannot have more than 3.
+var cxTimeout = map[string]int{"SessionStart": 15, "UserPromptSubmit": 10, "PreToolUse": 10, "Stop": 60, "Interrupt": 3, "SubagentStart": 10}
 
 // Codex does not put a plugin's programs on the path.
 func cxRun(exe string) string {

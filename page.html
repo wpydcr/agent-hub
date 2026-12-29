@@ -77,17 +77,13 @@ function draw() {
     return $('button', { class: n.ID === tab ? 'on' : '', title: ok + ' of ' + a.length + ' work', onclick: () => { tab = n.ID; draw() } }, n.Name, $('i', {}, $('u', { style: `width:${a.length ? 100 * ok / a.length : 0}%` }))) })))
   const at0 = tabs.find(n => n.ID === tab)
   part(() => $('div', { class: 'stage' }, $('div', { class: 'tree' }, at0 && branch(at0, 0)), open && D.Nodes.some(n => n.ID === open) && panel(D.Nodes.find(n => n.ID === open))))
-  part(() => {
-    const last = D.Tally.slice(-50), before = D.Tally.slice(0, -50), ones = s => [...s].filter(c => c === '1').length
-    return last.length >= 20 && $('p', { class: 'why' }, `Of your last ${last.length} messages, ${ones(last)} had to correct a session` + (before.length >= 20 ? `; of the ${before.length} before, ${ones(before)}.` : '.'))
-  })
   part(() => $('p', { class: 'why' }, heard()))
   const tree = document.querySelector('.tree')
   if (tree) tree.scrollLeft = x
   scrollTo(0, y)
 }
 const session = s => $('button', { style: color(s.Stuck ? 'broken' : s.Works ? 'doing' : 'todo'), onclick: () => s.Nodes && s.Nodes.length && pick(s.Nodes[0]) }, $('b', { class: s.Works ? 'live' : '' }, s.On || (s.Works ? 'at work' : 'a session')),
-  $('small', {}, s.Stuck && `Its last two turns ended with the same error: “${s.Stuck}”. A new session may get past it.`), $('small', {}, s.Missing && 'still missing: ' + s.Missing.join('; ')), $('small', {}, s.Name + (s.From ? ', launched by ' + s.From : '') + ', ' + s.Ago))
+  $('small', {}, s.Stuck && `Its last two turns ended with the same error: “${s.Stuck}”. A new session may get past it.`), $('small', {}, s.Missing && 'still missing: ' + s.Missing), $('small', {}, s.Name + (s.From ? ', launched by ' + s.From : '') + ', ' + s.Ago))
 const HOST = {
   claude: ['Claude Code', () => 'Type /reload-plugins in the open session, or open a new one: those from before the install or an update may still be without agent-hub.', ''],
   codex: ['Codex', () => `The last step of the install, agent-hub codex, sets up its hooks. Run this in a terminal, on Windows in PowerShell:\n${D.Run}\nThen open a new session.`, ' In the app, only what you open as “Codex” is heard: “ChatGPT” and “Work” are run from servers of OpenAI, where no hook on this computer runs.'] }

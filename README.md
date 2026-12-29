@@ -1,6 +1,6 @@
 # agent-hub
 
-A session can spend an hour fixing the last error and forget what you needed. **agent-hub** helps Claude Code and Codex keep the result in view. It suggests how to divide the work and checks for missing pieces when the session stops.
+A session can spend an hour fixing the last error and forget what you needed. **agent-hub** helps Claude Code and Codex keep the result in view. It looks at the work twice: once in a while as it goes on, and when the session stops.
 
 Suppose you ask for a short film and a printable guide for a museum exhibit. The session keeps adjusting the soundtrack. The guide is still missing.
 
@@ -14,17 +14,17 @@ The plugin suggests assignments. The working session chooses and calls the tools
 
 Keep corrections such as “Add subtitles” in the same chat. For a separate goal, open a new chat in this project and paste just the new request. The new session can use project notes without carrying the whole editing discussion into the next job.
 
-agent-hub can suggest a first message for the new chat. **Work on the original goal can continue even if the app cannot open a chat.** The suggestion never blocks a tool.
+The plugin says so once, at the start of a session. **It never blocks a tool** and never decides for you that your goal has changed.
 
 ## When the session stops
 
-A separate model call compares the reply and recorded results with your instructions. If the guide is missing, the hook can ask the session to finish it within the permissions you already gave. A later question can also reveal missing work. For example, if the answer admits the promised print check was skipped, the reviewer can ask the session to perform that check. Rewording the reply alone does not trigger another review. A session can stop with work still missing.
+A separate model call compares the reply and recorded results with your instructions. If the guide is missing, the hook can ask the session to finish it within the permissions you already gave. **One message of yours can send a session back once.** What the session does because of that sets off nothing more. A session can stop with work still missing.
 
 [How the checks work](docs/how-it-works.md) explains when they run, what they see and when they stay silent.
 
 ## Before you install
 
-- Checks and project updates use your app's model access and count toward usage. They can include conversation excerpts, tool output and files you name. Secret masking can miss sensitive text.
+- Checks and project updates use your app's model access and count toward usage: [how many there can be](docs/how-it-works.md#what-can-it-cost). They can include conversation excerpts, tool output and files you name. Secret masking can miss sensitive text.
 - The plugin stores session state, review inputs and answers under `~/.agent-hub`. Sessions in both apps can share a project tree in the project's `.agent-hub/` folder.
 - The plugin sets the compaction threshold to 400,000 tokens once per app. It may also increase the Codex context window. [Settings and storage](docs/install.md#what-it-does-on-your-computer)
 
@@ -57,7 +57,7 @@ codex plugin add agent-hub@agent-hub
 ~/.codex/plugins/cache/agent-hub/agent-hub/0.1.0/bin/agent-hub codex
 ```
 
-The third command writes seven hooks to `~/.codex/hooks.json` and **marks them as trusted for you**. Open a new session to load the hooks. In the app, open the session as **Codex** so it runs local hooks.
+The third command writes six hooks to `~/.codex/hooks.json` and **marks them as trusted for you**. Open a new session to load the hooks. In the app, open the session as **Codex** so it runs local hooks.
 
 The plugin includes binaries for Windows (x64), macOS (Apple Silicon) and Linux (x64). [Install, update or remove](docs/install.md) | [Other systems](docs/build.md)
 

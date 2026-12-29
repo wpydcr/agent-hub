@@ -2,180 +2,196 @@ package main
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
 )
 
-func reviewStage(t *testing.T) *stage {
-	st := onCodex(t)
-	const job = "Deliver a seating chart"
-	st.reply.Store(goalBrief(job, job))
-	st.line(cxSaid(time.Now(), job))
-	st.call("news", Call{Text: job, User: true})
+// at a stop: somebody has given it work, it has done something, and the outsider is about to look.
+func (st *stage) worked(job string) {
+	st.types(job)
+	st.write("result.md")
 	st.busy.Wait()
-	st.reply.Store(`{"leave":false,"quote":"Deliver a seating chart","missing":"The seating chart","action":"Attach the chart."}`)
-	return st
 }
 
-func TestStopRequiresNewEvidenceAndANewGap(t *testing.T) {
-	st := reviewStage(t)
-	const labels = "Include the table labels"
-	st.reply.Store(`{"switch":""}`)
-	st.line(cxSaid(time.Now(), labels))
-	st.call("news", Call{Text: labels, User: true})
-	st.busy.Wait()
-	st.reply.Store(`{"leave":false,"quote":"Deliver a seating chart","missing":"The seating chart","action":"Attach the chart."}`)
-	a := st.call("stop", Call{Text: "I will prepare it."})
-	if !strings.Contains(a.Wake, "Deliver a seating chart") {
-		t.Errorf("missing the user's own words: %+v", a)
+func (st *stage) said(text string) {
+	if st.h.wait != "" {
+		st.line(cxObject{"type": "response_item", "timestamp": now(), "payload": cxObject{"type": "message", "role": "assistant", "content": []any{cxObject{"type": "output_text", "text": text}}}})
+		return
 	}
-	calls := st.calls.Load()
-	st.ran("export chart", "printer offline")
-	st.reply.Store(`{"leave":false,"quote":"seating chart","missing":"Chart file","action":"Provide a chart."}`)
-	if a := st.call("stop", Call{Text: "The printer is offline."}); a.Wake != "" || st.calls.Load() != calls+1 {
-		t.Errorf("a new result warrants review, a rephrased gap does not warrant another interruption: %+v", a)
-	}
-	st.reply.Store(`{"leave":false,"quote":"Include the table labels","missing":"Table labels","action":"Add the labels."}`)
-	if a := st.call("stop", Call{Text: "No change."}); a.Wake != "" || st.calls.Load() != calls+1 {
-		t.Errorf("repeated review without evidence: %+v", a)
-	}
-	st.ran("export chart", "chart exported without labels")
-	if a := st.call("stop", Call{Text: "Chart attached."}); !strings.Contains(a.Wake, labels) || st.calls.Load() != calls+2 {
-		t.Fatalf("missed an independent omission after a new result: %+v", a)
-	}
-	st.ran("export chart --labels", "labeled chart exported")
-	st.reply.Store(`{"leave":true}`)
-	if a := st.call("stop", Call{Text: "Attached with labels."}); a.Wake != "" || !st.state().Done || st.calls.Load() != calls+3 {
-		t.Fatalf("did not recognize delivery after new evidence: %+v", a)
-	}
+	st.line(cxObject{"type": "assistant", "timestamp": now(), "message": cxObject{"content": []any{cxObject{"type": "text", "text": text}}}})
 }
 
-func TestPauseIsNotCompletion(t *testing.T) {
-	st := reviewStage(t)
-	st.reply.Store(`{"leave":true,"paused":true}`)
-	const reply = "Which layout should I use?"
-	if a := st.call("stop", Call{Text: reply}); a.Wake != "" || st.state().Done || strings.Contains(logged(), "stop: accepted") {
-		t.Fatalf("a pause became completion: %+v", a)
-	}
-	calls := st.calls.Load()
-	if a := st.call("stop", Call{Text: reply}); a != (Answer{}) || st.calls.Load() != calls {
-		t.Fatalf("reviewed a pause again: %+v", a)
-	}
-}
-
-func TestNewQuoteCannotRepeatTheSameGap(t *testing.T) {
-	st := reviewStage(t)
-	const more = "Attach the drawing"
-	st.reply.Store(`{"switch":""}`)
-	st.line(cxSaid(time.Now(), more))
-	st.call("news", Call{Text: more, User: true})
-	st.busy.Wait()
-	st.reply.Store(`{"leave":false,"quote":"Deliver a seating chart","missing":"The seating chart","action":"Attach the chart."}`)
-	if a := st.call("stop", Call{Text: "Later."}); a.Wake == "" {
-		t.Fatal("no initial correction")
-	}
-	st.ran("export chart", "offline")
-	st.reply.Store(`{"leave":false,"quote":"Attach the drawing","missing":"The seating chart","action":"Please attach it."}`)
-	if a := st.call("stop", Call{Text: "Printer is offline."}); a.Wake != "" {
-		t.Errorf("a new quote repeated the same missing result: %+v", a)
-	}
-}
-
-func TestStopRecognizesFeedbackFromAnOlderVersion(t *testing.T) {
-	st := reviewStage(t)
-	change(st.h.name, "s1", func(s *State) {
-		s.Lacks = []Demand{{Must: "Chart", Quote: "Deliver a seating chart", There: "no"}}
-		s.woken()
-	})
-	calls := st.calls.Load()
-	if a := st.call("stop", Call{Text: "Printer unavailable."}); a.Wake != "" || st.calls.Load() != calls {
-		t.Fatalf("an update repeated old feedback: %+v", a)
-	}
-	st.ran("export chart", "failed")
-	if a := st.call("stop", Call{Text: "Export failed."}); a.Wake != "" || st.calls.Load() != calls+1 {
-		t.Fatalf("lost the earlier correction: %+v", a)
-	}
-}
-
-func TestStopReadsReportsWithoutTakingOrdersFromThem(t *testing.T) {
-	st := reviewStage(t)
-	st.sent("planner", 0)
-	if a := st.call("stop", Call{Text: "Later."}); a.Wake == "" {
-		t.Fatal("no initial correction")
-	}
-	const report = "Book a larger hall"
-	calls := st.calls.Load()
-	st.line(cxObject{"type": "response_item", "timestamp": now(), "payload": cxObject{"type": "agent_message", "author": "/root/planner", "content": []any{cxObject{"type": "input_text", "text": report}}}})
-	st.reply.Store(`{"leave":false,"quote":"Book a larger hall","missing":"A hall","action":"Reserve one."}`)
-	a := st.call("stop", Call{Text: "The planner replied."})
-	st.busy.Wait()
-	if a.Wake != "" || st.calls.Load() != calls+1 || !strings.Contains(st.asked.Load().(string), report) {
-		t.Errorf("a report must be seen but cannot give orders: %+v", a)
-	}
-}
-
-func TestStopCannotReuseAnEarlierReply(t *testing.T) {
-	st := reviewStage(t)
-	const old = "Previous chart attached."
-	st.line(cxObject{"type": "response_item", "timestamp": now(), "payload": cxObject{"type": "message", "role": "assistant", "content": []any{cxObject{"type": "output_text", "text": old}}}})
-	st.ran("export chart", "failed")
-	if a := st.call("stop", Call{}); a.Wake == "" || !strings.Contains(st.asked.Load().(string), "# Last reply (complete)\n(none in the record)") {
-		t.Errorf("empty stop reused an earlier answer: %+v", a)
-	}
-}
-
-func TestFailedStopReviewStaysWithThatReply(t *testing.T) {
-	st := reviewStage(t)
-	verdict := st.reply.Load().(string)
-	st.reply.Store(`{}`)
-	calls := st.calls.Load()
-	for _, text := range []string{"I will do it.", "No change."} {
-		if a := st.call("stop", Call{Text: text}); a != (Answer{}) || st.calls.Load() != calls+1 {
-			t.Errorf("failed review retried or surfaced later: %+v", a)
-		}
-	}
-	if s := st.state(); s.Fails != 0 || s.Why != "" || s.Done {
-		t.Errorf("stop changed the assignment review: failures %d, reason %q, done %v", s.Fails, s.Why, s.Done)
-	}
-	st.reply.Store(verdict)
-	st.ran("export chart", "ready")
-	if a := st.call("stop", Call{Text: "The drawing is ready to attach."}); a.Wake == "" || st.calls.Load() != calls+2 {
-		t.Errorf("failed review prevented a fresh look at a new result: %+v", a)
-	}
-}
-
-func TestStopVerdictCannotOutliveItsTurn(t *testing.T) {
-	for _, why := range []string{"interrupted", "superseded", "timeout"} {
-		t.Run(why, func(t *testing.T) {
-			st := reviewStage(t)
-			st.h.ask = func(ctx context.Context, _ State, _, _, _, _ string) (string, error) {
-				st.calls.Add(1)
-				switch why {
-				case "interrupted":
-					st.call("interrupt", Call{})
-				case "superseded":
-					st.write("chart")
-				case "timeout":
-					<-ctx.Done()
-				}
-				return st.reply.Load().(string), nil
+// The host hands over the reply before it stands in the record. No earlier one takes its place, not even when there is none.
+func TestStopUsesThisReply(t *testing.T) {
+	for _, reply := range []string{"Here is the first entry.", ""} {
+		onHosts(t, func(t *testing.T, st *stage) {
+			st.worked("Write two captions")
+			st.said("Previous captions attached.")
+			st.reply.Store(lacks("Write two captions", "The second caption", "Write the missing caption."))
+			a := st.call("stop", Call{Text: reply})
+			if !strings.Contains(a.Wake, "missing caption") || !strings.Contains(a.Wake, "“Write two captions”") {
+				t.Errorf("it is not told what is missing and who asked for it: %+v", a)
 			}
-			st.h.stop = 100 * time.Millisecond
-			calls := st.calls.Load()
-			if a := st.call("stop", Call{Text: "Later."}); a.Wake != "" || st.state().Woken != 0 || st.state().Done || st.calls.Load() != calls+1 {
-				t.Fatalf("failed to discard stale verdict: %+v", a)
-			}
-			if a := st.write("labels"); a.Tell != "" {
-				t.Fatalf("a late verdict reached the next action: %+v", a)
-			}
-			st.h.ask = func(context.Context, State, string, string, string, string) (string, error) {
-				st.calls.Add(1)
-				return st.reply.Load().(string), nil
-			}
-			if a := st.call("stop", Call{Text: "Later."}); a.Wake != "" || st.calls.Load() != calls+1 {
-				t.Fatalf("retried an obsolete review: %+v", a)
+			if got := section(st.asked.Load().(string), "The last reply"); got != "The last reply" && strings.TrimSpace(strings.TrimPrefix(got, "The last reply")) != firstOf(reply, "(it stopped without a word)") {
+				t.Errorf("the reply that was looked at: %q", got)
 			}
 		})
+	}
+}
+
+// The host can send a reply before it appears in the transcript. A secret from the record is covered in it all the same, and the reply
+// is written down nowhere in the state.
+func TestRepeatedSecretInHook(t *testing.T) {
+	for _, job := range []string{"Publish the menu.", "Send the rental application."} {
+		onHosts(t, func(t *testing.T, st *stage) {
+			st.worked(job + " Password: basil99")
+			var saved, sent string
+			st.h.ask = func(_ context.Context, s State, _, _, _, input string) (string, error) {
+				b, err := os.ReadFile(statePath(s.Host, s.ID))
+				if err != nil {
+					t.Error(err)
+				}
+				saved, sent = string(b), input
+				return letGo, nil
+			}
+			st.call("stop", Call{Text: "I tried basil99 for order A3941."})
+			if strings.Contains(saved+sent, "basil99") || !strings.Contains(sent, "I tried") || !strings.Contains(sent, "order A3941") || strings.Contains(saved, "I tried") {
+				t.Errorf("%s: written down %q, sent %q", job, saved, sent)
+			}
+		})
+	}
+}
+
+// What a helper, another session, the project's map or the session itself says is seen, and nobody is sent back for it. Only the user and
+// the session that launched this one give it work.
+func TestStopTakesOrdersFromNobodyElse(t *testing.T) {
+	const report, note, letter, reply = "Book a larger hall", "Post it to the club", "Print it on yellow paper", "I could add a map"
+	for quote, wakes := range map[string]bool{"Seat the guests": true, "Count the chairs": true, report: false, note: false, letter: false, reply: false, "Seat all the guests": false, "": false} {
+		st := onCodex(t)
+		edit(t, st.root, "user", Op{Do: "add", ID: "p", Name: "Seating plan"}, Op{Do: "note", ID: "p", Text: note})
+		st.letter("the-planner", "Count the chairs")
+		st.worked("Seat the guests")
+		st.sent("planner", time.Minute)
+		st.line(cxObject{"type": "response_item", "timestamp": now(), "payload": cxObject{"type": "agent_message", "author": "/root/planner", "content": []any{cxObject{"type": "input_text", "text": report}}}})
+		st.letter("the-printer", letter)
+		st.reply.Store(lacks(quote, "A result", "Bring it about."))
+		a := st.call("stop", Call{Text: reply})
+		if got := st.asked.Load().(string); !strings.Contains(got, report) || !strings.Contains(got, note) || !strings.Contains(got, reply) {
+			t.Errorf("%q: the outsider does not see all of it: %s", quote, got)
+		}
+		if (a.Wake != "") != wakes {
+			t.Errorf("%q: %+v", quote, a)
+		}
+	}
+}
+
+// Whatever happens while somebody looks at a stop, the session has moved on, or is let go when nobody answers in time. What was found
+// then is told to nobody, also not later.
+func TestStopVerdictCannotOutliveItsTurn(t *testing.T) {
+	for why, during := range map[string]func(*stage, context.Context){
+		"nothing":      func(*stage, context.Context) {},
+		"interrupted":  func(st *stage, _ context.Context) { st.call("interrupt", Call{}) },
+		"superseded":   func(st *stage, _ context.Context) { st.write("chart") },
+		"they spoke":   func(st *stage, _ context.Context) { st.types("What time does the hall close?") },
+		"switched off": func(*stage, context.Context) { os.WriteFile(offFile(), nil, 0o600) },
+		"put away": func(st *stage, _ context.Context) {
+			change("claude", "s1", func(s *State) { s.Model = "gone" })
+		},
+		"timeout": func(_ *stage, ctx context.Context) { <-ctx.Done() },
+	} {
+		t.Run(why, func(t *testing.T) {
+			onHosts(t, func(t *testing.T, st *stage) {
+				st.worked("Deliver a seating chart")
+				st.h.stop = 300 * time.Millisecond
+				st.h.leaves = func(string) func() bool { return func() bool { return st.state().Model == "gone" } }
+				st.h.ask = func(ctx context.Context, _ State, _, _, _, _ string) (string, error) {
+					st.calls.Add(1)
+					during(st, ctx)
+					return lacks("Deliver a seating chart", "The seating chart", "Attach the chart."), ctx.Err()
+				}
+				began := time.Now()
+				a := st.call("stop", Call{Text: "Later."})
+				if (a.Wake != "") != (why == "nothing") || st.calls.Load() != 1 || time.Since(began) > 2*time.Second {
+					t.Fatalf("after %v, %d looks: %+v", time.Since(began), st.calls.Load(), a)
+				}
+				if a := st.write("labels"); strings.Contains(a.Tell+a.Show, "chart") {
+					t.Errorf("a late verdict reached the next action: %+v", a)
+				}
+			})
+		})
+	}
+}
+
+// The same for a look at the work: it is about work that nobody is at any more.
+func TestLateLookIsDropped(t *testing.T) {
+	for why, during := range map[string]func(*stage){
+		"nothing":     func(*stage) {},
+		"interrupted": func(st *stage) { st.call("interrupt", Call{}) },
+		"it stopped": func(st *stage) {
+			st.call("stop", Call{Text: "Done.", Running: []Job{{What: "ask the landlord", File: "h1"}}})
+		},
+		"they spoke": func(st *stage) { st.types("Only the lease, please"); st.write("lease.md") },
+	} {
+		t.Run(why, func(t *testing.T) {
+			onHosts(t, func(t *testing.T, st *stage) {
+				st.worked("Move the clinic")
+				st.h.ask = func(context.Context, State, string, string, string, string) (string, error) {
+					during(st)
+					return lostSight, nil
+				}
+				st.works("sign.svg")
+				st.busy.Wait()
+				if a := st.write("todo.md"); strings.Contains(a.Tell, "The lease is still not signed.") != (why == "nothing") {
+					t.Errorf("%+v", a)
+				}
+			})
+		})
+	}
+}
+
+// They have pressed stop. Whatever is missing, nobody looks, nothing gets it going again, and nobody nags them.
+func TestTheyPressedStop(t *testing.T) {
+	for _, pressed := range []bool{true, false} {
+		onHosts(t, func(t *testing.T, st *stage) {
+			st.reply.Store(lacks("The dinner: no nuts, in anything", "A menu", "Write it."))
+			st.worked("The dinner: no nuts, in anything")
+			if pressed {
+				st.call("interrupt", Call{})
+			}
+			b := st.works("menu.md")
+			st.busy.Wait()
+			a := st.call("stop", Call{Text: "Two dishes are written down."})
+			if looks := st.calls.Load(); pressed != (looks == 0) || pressed != (a.Wake == "") || pressed && a.Show+b.Show+b.Tell != "" {
+				t.Errorf("stopped by them %v: looked at %d times, %+v %+v", pressed, looks, b, a)
+			}
+		})
+	}
+}
+
+// One session works while many hooks run at once. All that they write down stays, and one of them sets off the look.
+func TestManyHooksAtOnce(t *testing.T) {
+	st := onStage(t)
+	st.worked("Move the clinic")
+	change("claude", "s1", func(s *State) { s.Busy = 2 * lookMost })
+	st.delay = 300 * time.Millisecond
+	done := make(chan bool)
+	for i := range 20 {
+		go func() {
+			defer func() { done <- true }()
+			if i%2 == 0 {
+				st.call("helper", Call{Agent: string(rune('a' + i))})
+			} else {
+				st.write("todo.md")
+			}
+		}()
+	}
+	for range 20 {
+		<-done
+	}
+	st.busy.Wait()
+	if s := st.state(); st.calls.Load() != 1 || len(s.Told) != 10 || len(s.Said) == 0 {
+		t.Errorf("%d looks, %d of 10 helpers, their words: %v", st.calls.Load(), len(s.Told), s.Said)
 	}
 }
