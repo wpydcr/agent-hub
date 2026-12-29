@@ -615,10 +615,30 @@ func (m Material) base() *sections {
 
 func (m Material) atWork(before []string) string {
 	b := m.base()
+	b.add("What it handed over each time it stopped since they last spoke, oldest first (its own words, no evidence)", stands(m.Events)...)
 	b.add("What was said to it from outside before (no evidence)", before...)
 	b.add("Now", "The session is at work and has handed over nothing yet.")
 	return b.String()
 }
+
+// stands is where the work stood each time the session stopped and went on without a new word of theirs. What it did last does not
+// show that every round ends with the same fault in another place. The end of a reply is where it says what is still wrong.
+func stands(evs []Event) (list []string) {
+	given := assignments(evs)
+	for _, e := range slices.Backward(evs) {
+		if len(given) > 0 && e == given[len(given)-1] || len(list) == 8 { // arbitrary
+			break
+		}
+		if e.Kind == "say" && e.OK != nil && *e.OK {
+			list = append(list, clock(e.At)+" "+short(linked.ReplaceAllString(e.Text, "$1"), 250, 550))
+		}
+	}
+	slices.Reverse(list)
+	return list
+}
+
+// linked is a link or a picture in a reply: where it leads takes more room than what it says.
+var linked = regexp.MustCompile(`!?\[([^\]]*)\]\([^)]*\)`)
 
 // atStop: the reply may not be in the record yet. An empty one is empty, and no earlier one takes its place.
 func (m Material) atStop(last string) string {

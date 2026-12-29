@@ -402,3 +402,34 @@ func TestMapGetsWhatIsNew(t *testing.T) {
 		}
 	}
 }
+
+// Each round mends one place and spoils another: what it did last does not show that, only what it said each time it stopped.
+func TestLookAtWorkSeesTheRoundsBefore(t *testing.T) {
+	yes, no := true, false
+	said := func(text string, ended *bool) Event { return Event{Kind: "say", Text: text, OK: ended} }
+	evs := []Event{
+		{Kind: "user", Text: "Is the oven free?"}, said("It is free from noon.", &yes),
+		{Kind: "user", Text: "Bake until every loaf is even"},
+		said("The left loaf is even now. The right one has sunk. ![The loaves](D:/bakery/photos/loaves-one.jpg)", &yes),
+		said("Looking at the oven again.", &no),
+		{Kind: "peer", From: "helper", Text: "The thermometer is fine."},
+		said("The right loaf is even now. "+strings.Repeat("It took a while. ", 200)+"The left one has sunk.", &yes),
+	}
+	const title = "What it handed over each time it stopped"
+	in := section(Material{Events: evs}.atWork(nil), title)
+	for text, want := range map[string]bool{"The right one has sunk": true, "The right loaf is even now": true, "The left one has sunk": true, "The loaves": true,
+		"loaves-one.jpg": false, "free from noon": false, "Looking at the oven": false, "thermometer": false} {
+		if strings.Contains(in, text) != want {
+			t.Errorf("%q is there: %v", text, !want)
+		}
+	}
+	for i := range 40 {
+		evs = append(evs, said(fmt.Sprintf("Round %02d. %s", i, strings.Repeat("Even here, sunk there. ", 200)), &yes))
+	}
+	if in := section(Material{Events: evs}.atWork(nil), title); len([]rune(in)) > 8000 || !strings.Contains(in, "Round 39") {
+		t.Errorf("%d characters, the latest round among them: %v", len([]rune(in)), strings.Contains(in, "Round 39"))
+	}
+	if strings.Contains(Material{Events: evs[:3]}.atWork(nil), title) {
+		t.Error("it has not stopped yet and there is a heading for it")
+	}
+}

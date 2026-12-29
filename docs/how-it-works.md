@@ -20,7 +20,7 @@ Your next message starts the first two rows over. A look counts before the model
 
 ## The look at work
 
-It asks where each thing the session has in hand leads: to the result, against your words, or nowhere. It speaks up only when something is off its way. It can also name work that somebody else could do at the same time:
+It asks where each thing the session has in hand leads: to the result, against your words, or nowhere. It also gets what the session handed over each time it stopped since you last spoke, which shows when every round mends one place and spoils another. It speaks up only when something is off its way. It can also name work that somebody else could do at the same time:
 
 - The main session keeps planning, decisions, putting it together and the last check.
 - A child session gets a direction that needs its own history.
