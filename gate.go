@@ -299,6 +299,9 @@ func stopped(h host, c Call) (a Answer) {
 			s.Ended = time.Now()
 		}
 	})
+	if s.Cut {
+		note(s.name() + " stop: not looked at, as the user had stopped it and nobody has given it work since")
+	}
 	if s.Cut || c.lost != nil && *c.lost != nil {
 		return a
 	}

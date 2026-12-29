@@ -571,3 +571,37 @@ func TestStopWithoutWorkFromAnybodyLeavesATrace(t *testing.T) {
 		}
 	}
 }
+
+// The user stopped a session. A letter from just anybody does not undo that, new work from the one that launched it does.
+func TestWorkAfterTheUserStoppedIt(t *testing.T) {
+	letter := func(from, text string) any {
+		return cxObject{"type": "response_item", "timestamp": now(), "payload": cxObject{"type": "function_call_output", "name": "create_thread",
+			"output": "<codex_delegation>\n  <source_thread_id>" + from + "</source_thread_id>\n  <input>" + text + "</input>\n</codex_delegation>"}}
+	}
+	for from, want := range map[string]bool{"the-owner": true, "a-stranger": false, "the-owner before that": false} {
+		t.Run(from, func(t *testing.T) {
+			st := onCodex(t)
+			st.line(letter("the-owner", "Write the price list for the cafe."))
+			st.write("menu.md")
+			owner, early := strings.CutSuffix(from, " before that")
+			again := letter(owner, "Write the list of drinks.")
+			time.Sleep(5 * time.Millisecond)
+			st.call("interrupt", Call{})
+			if !early { // else the host had not written it down yet
+				time.Sleep(5 * time.Millisecond)
+				again = letter(owner, "Write the list of drinks.")
+			}
+			st.line(again)
+			st.reply.Store(lacks("Write the list of drinks.", "There is no list of drinks.", "Write it."))
+			st.write("notes.md")
+			a := st.stop("The notes are there.")
+			if got := a.Wake != ""; got != want {
+				t.Errorf("sent back: %v", got)
+			}
+			b, _ := os.ReadFile(filepath.Join(filepath.Dir(liveDir()), "log.txt"))
+			if strings.Contains(string(b), "the user had stopped it") == want {
+				t.Errorf("the log says: %s", b)
+			}
+		})
+	}
+}

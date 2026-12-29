@@ -193,6 +193,9 @@ func (s *State) renew(at time.Time) {
 	if at.After(s.Word) {
 		s.Word, s.Looks, s.Busy, s.Stops = at, 0, min(s.Busy, max(0, time.Since(at))), 0
 		s.Advice, s.Tells, s.Missing = "", "", ""
+		if at.After(s.Ended) { // whoever launched it may give it work again after the user stopped it, and no hook tells of that
+			s.Cut = false
+		}
 	}
 }
 
