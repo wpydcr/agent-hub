@@ -380,3 +380,25 @@ func TestCalledDirectly(t *testing.T) {
 		}
 	}
 }
+
+// The map gets what is new. They may have spoken hours ago, and what the session did since then was put there meanwhile.
+func TestMapGetsWhatIsNew(t *testing.T) {
+	at := time.Now().Add(-5 * time.Hour)
+	ran := func(cmd, out string, after time.Duration) Event {
+		ok := true
+		return Event{Kind: "run", Note: "Bash", Text: cmd, Out: out, OK: &ok, At: at.Add(after)}
+	}
+	evs := []Event{{Kind: "user", Text: "Find out why the choir sounds dull", At: at}, ran("measure hall", "two seconds of echo", time.Hour), {Kind: "say", Text: "The hall echoes.", At: at.Add(time.Hour)}}
+	for i := range 300 {
+		evs = append(evs, ran(fmt.Sprintf("take %03d", i), "curtains up", 3*time.Hour+time.Duration(i)*time.Second))
+	}
+	for name, since := range map[string]time.Time{"first": {}, "later": at.Add(2 * time.Hour)} {
+		in := ForMap{Events: evs, Since: since}.String()
+		if !strings.Contains(in, "sounds dull") || !strings.Contains(in, "take 299") {
+			t.Errorf("%s: their words or the latest action are not there", name)
+		}
+		if got := strings.Contains(section(in, mapActions)+section(in, "What it has told them"), "hall"); got != (name == "first") {
+			t.Errorf("%s: what is on the map already is there: %v", name, got)
+		}
+	}
+}

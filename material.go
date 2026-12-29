@@ -673,7 +673,7 @@ func (m ForMap) String() string {
 		}
 	}
 	if i := slices.IndexFunc(m.Events, func(e Event) bool { return e.At.After(m.Since) }); i >= 0 {
-		from = min(from, i)
+		from = i // what came before is on the map, however long ago they last spoke
 	}
 	since, n, room := m.Events[from:], 0, stepsMax
 	for _, e := range since {
