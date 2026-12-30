@@ -26,7 +26,7 @@ It asks where each thing the session has in hand leads: to the result, against y
 - A child session gets a direction: a part that goes round after round. It gets the goal, what was tried and what came of it, and keeps the part until the goal is met. It hands work to helpers and is never told to open a session of its own.
 - A subagent gets a bounded task with a result that can be checked.
 
-The session gets the advice once, at its next action. It is dropped when you write or press stop first. Advice launches nothing and permits nothing. Whoever keeps such work is asked to tell you why, and the next look learns what was named before. A direction for a child session is named once after you have written. The program keeps it for the look at a stop, until a later look names none or you write again.
+The session gets the advice once, at its next action. It is dropped when you write or press stop first. Advice launches nothing and permits nothing. Whoever keeps such work is asked to tell you why, and the next look learns what was named before. A direction for a child session is named once after you have written.
 
 ## The look at a stop
 
@@ -34,7 +34,7 @@ The reviewer reads your messages, what was done, what came of it, what the sessi
 
 It also goes through what the last reply asks of you, and says of each thing whose it is: yours, the session's own because you have settled it already or it can find it out, or another session's. The program looks up that the reply asks for it and that you have said so. For what is not yours the session is sent back. It reads what it asked, your words, and that your words and its permissions decide whether it still has to ask. No step is named, so nothing that publishes or pays is ordered. What belongs to another session it is told to leave alone. A session that another one launched may leave things to that one.
 
-When the last look at the work has named a direction, the session is not told the next step, because it would do that step itself. It reads what is missing. If that is part of the direction, it is to give the whole direction to a child session, or back to the one that has been at it, and to check what comes back. It does the rest itself. This is only for a main session in an app that can open sessions. If it may not open one without you, it is to offer it to you.
+The reviewer also says of each gap whether one more step may close it, or whether it goes round after round because nobody knows yet what causes it or which way works. For the first kind the session reads the next step. For the second it reads none, because it would do that step itself: it is to give the whole direction to a child session, or back to the one that has been at it, and to check what comes back. This is only for a main session in an app that can open sessions. If it may not open one without you, it is to offer it to you. If you want the work done in this session, it stays there.
 
 It is sent back again only when it has worked on in between, or you have written again, and another round can bring the result nearer. If it does nothing, it may stop. A stop after some work that nobody looked at stands in the log.
 

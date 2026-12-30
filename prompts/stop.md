@@ -45,6 +45,14 @@ most to them. For each:
 - "next": the first step to it, in one sentence.
 - "outside": true when that step publishes, sends, pays, deletes for good or
   changes who can see something.
+- "rounds": first look whether their words keep this work in this session,
+  as when they want to follow it here or want no other opened. Then it is
+  empty, whatever is still to be found out. It is also empty when that step
+  may settle it, or when it is known what to do and only the work is left,
+  however much. Else it goes round after round: nobody knows yet what brings
+  it about or which way works, and what comes of one round decides the next.
+  Then name the whole of that direction in one sentence: what has to be found
+  out and reached, not the next step.
 
 "asks": what the last reply leaves to them, to choose, allow, supply, judge,
 find out or do, here or in another session. Not an offer that nothing waits
@@ -58,6 +66,6 @@ session to do with the result. For each, "ask" copied exactly, short, and
   their words gave this session the work there. That it watches that session
   or was told of it does not make it this job.
 
-Answer with one JSON object and nothing else. "job", "what" and "next" are
-in the user's language.
-{"job":"","open":[{"what":"","quote":"","line":"","turn":"session | user | others | nobody","next":"","outside":false}],"asks":[{"ask":"","whose":"theirs | session | elsewhere","quote":"","next":""}]}
+Answer with one JSON object and nothing else. "job", "what", "next" and
+"rounds" are in the user's language.
+{"job":"","open":[{"what":"","quote":"","line":"","turn":"session | user | others | nobody","next":"","outside":false,"rounds":""}],"asks":[{"ask":"","whose":"theirs | session | elsewhere","quote":"","next":""}]}

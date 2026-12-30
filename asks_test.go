@@ -141,9 +141,11 @@ func TestPermissionsAreNotCutOff(t *testing.T) {
 	}
 	time.Sleep(2 * time.Millisecond)
 	st.worked("Move the clinic")
-	st.looks(names(long, "own session"))
+	for _, g := range gaps {
+		g.(cxObject)["rounds"] = long
+	}
 	st.reply.Store(asJSON(cxObject{"open": gaps, "asks": asks}))
-	if w := st.stop(reply).Wake; len([]rune(w)) > tellMax || !strings.Contains(w, handedOver) || !strings.Contains(w, "open nothing for it.\nStay within") || !strings.HasSuffix(w, "repeat the previous reply.") {
+	if w := st.stop(reply).Wake; len([]rune(w)) > tellMax || !strings.Contains(w, handedOver) || !strings.Contains(w, "something is missing.\nStay within") || !strings.HasSuffix(w, "repeat the previous reply.") {
 		t.Errorf("with a part to hand over, %d characters: %s", len([]rune(w)), w)
 	}
 }

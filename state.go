@@ -128,8 +128,7 @@ type State struct {
 	Since   time.Duration // how long it has been at work since that, whoever has spoken meanwhile
 	Gaps    []string      `json:",omitempty"` // what was missing each time it was sent back since then
 	Shared  []string      `json:",omitempty"` // what it was told since then that others could do
-	Whole   string        `json:",omitempty"` // the part of its job that goes to a session of its own, by the last look at its work
-	Offered bool          `json:",omitempty"` // it has been told of such a part since they last spoke
+	Offered bool          `json:",omitempty"` // it has been told of a part for a session of its own since they last spoke
 	Saw     time.Time     // up to when somebody has seen what it did
 
 	Advice  string    // for its next action
@@ -194,7 +193,7 @@ func (s *State) renew(at time.Time) {
 	if at.After(s.Word) {
 		s.Word, s.Busy = at, min(s.Busy, max(0, time.Since(at)))
 		s.Advice, s.Tells, s.Missing, s.Gaps, s.Shared = "", "", "", nil, nil
-		s.Whole, s.Offered = "", false
+		s.Offered = false
 		if at.After(s.Ended) { // whoever launched it may give it work again after the user stopped it, and no hook tells of that
 			s.Cut = false
 		}

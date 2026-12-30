@@ -136,8 +136,8 @@ func (s State) opener(h host) string {
 const direction = "own session" // who takes it, by the outsider
 
 // offers is what the session is told of the work that others could do. A part for a session of its own it is told of once after they have
-// spoken: beside an action that can be passed over, and nine times more did nothing. From then on handOver says it at a stop. What it has
-// not read yet it is told now.
+// spoken: beside an action that can be passed over, and nine times more did nothing. The look at a stop finds by itself what goes there.
+// What it has not read yet it is told now.
 func (c Course) offers(tool string, s State) (list []Piece) {
 	for _, p := range c.Share[:min(4, len(c.Share))] { // arbitrary
 		if p.Who != direction || tool == "" || !s.Offered || s.Advice != "" {
@@ -193,14 +193,10 @@ const offerIt = "(offer it to the user if you may not)"
 // part is the name of a part of the job, to stand inside a sentence.
 func part(what string) string { return strings.TrimRight(what, ".。") }
 
-// handOver goes with what is still missing at a stop when the last look at the work has found a part that goes round after round. Told the
-// next step of such a part, a session does it itself, whatever it was advised before. It is for the session to say what belongs to it.
-func (s State) handOver(h host, rest string) string {
-	tool := s.opener(h)
-	if s.Whole == "" || tool == "" {
-		return ""
-	}
-	return "\nIf one of these is still part of “" + part(s.Whole) + "”, do not make its next round yourself: give it, with the goal, what was tried and what came of it, to a session of its own via `" + tool + "` " + offerIt + ", or back to the one that has been at it, to go on round after round. Check what comes back, and send it on while something is missing. " + rest + ", and open nothing for it."
+// handOver goes with the gaps that no single step closes. Told the next step of such a part, a session does it itself, whatever it was
+// advised before.
+func handOver(tool string) string {
+	return "\nWhat is for a session of its own, give away whole, with the goal, what was tried and what came of it, via `" + tool + "` " + offerIt + ", or back to the one that has been at it, to go on round after round. Do not make its next round yourself. Check what comes back, and send it on while something is missing."
 }
 
 // lookAt goes through the work of a session that is at it, in a process of its own. The gate has counted it already.
@@ -245,13 +241,6 @@ func lookAt(h host, id string) {
 			now.Offered = now.Offered || p.Who == direction && tool != ""
 		}
 		now.Shared = now.Shared[max(0, len(now.Shared)-sharedMax):]
-		now.Whole = "" // it holds as long as whoever looks names it
-		for _, p := range c.Share {
-			if p.Who == direction {
-				now.Whole = short(p.Result, 160, 0)
-				break
-			}
-		}
 		if c.Say != "" && now.Advice != "" {
 			now.Tells = "agent-hub: " + short(firstOf(c.Tell, c.Say), 200, 0)
 			now.Advised = append(now.Advised, c.Say)
@@ -300,8 +289,13 @@ type verdict struct {
 
 type gap struct {
 	What, Quote, Line, Turn, Next string
-	Outside                       any // whether the step reaches beyond their machine or cannot be undone: only a plain false says no
+	Outside                       any    // whether the step reaches beyond their machine or cannot be undone: only a plain false says no
+	Rounds                        string // the direction it is part of, where no single step closes it
 }
+
+// goes says whether a gap is for a session of its own. Asked at another moment, about the work and not about what is missing, whoever
+// looked named no direction, or one that had nothing to do with it.
+func (g gap) goes(tool string) bool { return tool != "" && g.Rounds != "" && g.Outside == false }
 
 // plea is something that the last reply leaves to them. Whose it is, asked for each by itself, shows what a list of gaps does not: that
 // they settled it before, or that another session waits for it. The step that comes with it is not read, as it may publish or pay.
@@ -325,7 +319,7 @@ func (v *verdict) read(raw string, given []Event, record, reply string) error {
 			continue
 		}
 		claimed = true
-		g.What, g.Next = oneLine(g.What), oneLine(g.Next)
+		g.What, g.Next, g.Rounds = oneLine(g.What), oneLine(g.Next), oneLine(g.Rounds)
 		line := squeeze(g.Line)
 		if g.What == "" || g.Next == "" || !said(g.Quote) || line == "" || !strings.Contains(record, line) {
 			continue
@@ -378,16 +372,12 @@ func (v verdict) missing() string {
 // sendBack is what the session gets to read. A step that others see or that cannot be undone is never an order: they decide on it.
 // Where the reply has asked them for something that they settled, no step is named at all. It is mostly the same thing as one of the
 // gaps, and to be told to ask first is then as wrong as to be told to do it: that is between their words and the permissions it has.
-// Whose words they are is left open, as a session may have its work from another one. Nor is a step named of what others may have to do:
-// see handOver, which gets the end of its last sentence from here, so that it does not order what a line before leaves to somebody else.
+// Whose words they are is left open, as a session may have its work from another one. Nor is a step named of what goes round after round.
 func (v verdict) sendBack(h host, s State) string {
 	lines, quoted, own := []string{"agent-hub, about your last reply:"}, "", v.leaves("session")
-	rest, away := "Do the rest yourself", ""
-	if len(v.Asks) > 0 || slices.ContainsFunc(v.Open, func(g gap) bool { return g.Outside != false }) {
-		rest = "For the rest go by the lines above"
-	}
-	if len(v.Open)+len(own) > 0 {
-		away = s.handOver(h, rest)
+	tool, away := s.opener(h), ""
+	if slices.ContainsFunc(v.Open, func(g gap) bool { return g.goes(tool) }) {
+		away = handOver(tool)
 	}
 	end := away + "\nStay within the original permissions. Do not answer this hook or repeat the previous reply."
 	if len(v.Open) > 0 {
@@ -415,10 +405,12 @@ func (v verdict) sendBack(h host, s State) string {
 		line := "- " + short(g.What, 250, 0)
 		next := short(g.Next, 250, 0)
 		switch {
+		case g.goes(tool):
+			line = "- For a session of its own: " + short(g.Rounds, 200, 0)
 		case len(own) > 0:
 		case g.Outside != false:
 			line += " Do not do this yourself, ask the user first: " + next
-		case away == "":
+		default:
 			line += " " + next
 		}
 		lines = append(lines, line)
@@ -500,8 +492,10 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 		now.Gaps = append(now.Gaps, clock(began)+" "+now.Missing)
 		now.Gaps = now.Gaps[max(0, len(now.Gaps)-gapsMax):]
 		outcome = "sent back for " + now.Missing
-		if now.Whole != "" && now.opener(h) != "" {
-			outcome += " (what of this is part of “" + now.Whole + "” is for a session of its own)"
+		for _, g := range v.Open {
+			if g.goes(now.opener(h)) {
+				outcome += " (for a session of its own: " + short(g.Rounds, 160, 0) + ")"
+			}
 		}
 		a.Wake = v.sendBack(h, *now)
 	})

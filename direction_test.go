@@ -47,15 +47,25 @@ func (st *stage) looks(says string) string {
 	return st.write("work.txt").Tell
 }
 
-const handedOver = "do not make its next round yourself"
+const handedOver = "Do not make its next round yourself"
 
-// A part that goes round after round is not done when the next step is: told that step, the session did it itself, six times in a row,
-// though it had been told each time to hand the part over. So where it is sent back it reads whose the part is, and no step.
+// rounds is a gap that no single step closes, with the part of the job that it is about.
+func rounds(quote, what, next, direction string) cxObject {
+	g := open(quote, what, next)
+	g["rounds"] = direction
+	return g
+}
+
+func openAre(gaps ...any) string { return asJSON(cxObject{"open": gaps}) }
+
+// A part that goes round after round is not done when the next step is: told that step, the session did it itself, time after time, though
+// it had been told to hand the part over. So whoever finds the gap says which kind it is, and of such a part it reads no step. The look at
+// the work has nothing to do with it: it may have named nobody, or something else.
 func TestDirectionIsHandedOver(t *testing.T) {
-	for name, c := range map[string]struct{ said, direction, gap, next string }{
-		"a bakery": {"The sourdough must not collapse any more", "Find out why the sourdough collapses", "It still collapses after an hour.", "Bake it with less water."},
-		"a survey": {"Find out why the totals differ", "找出多出来的住户从哪里来。", "1,200 homes are not explained.", "Compare the street lists."},
-		"a film":   {"Get the voices to match the lips", "Find out why the voices drift", "Scene 7 still drifts.", "Export it at 48 kHz."},
+	for name, c := range map[string]struct{ said, direction, gap, next, small string }{
+		"a bakery": {"The sourdough must not collapse any more", "Find out why the sourdough collapses", "It still collapses after an hour.", "Bake it with less water.", "Write the price on the board."},
+		"a survey": {"Find out why the totals differ", "找出多出来的住户从哪里来。", "1,200 homes are not explained.", "Compare the street lists.", "Put the source under the chart."},
+		"a film":   {"Get the voices to match the lips", "Find out why the voices drift", "Scene 7 still drifts.", "Export it at 48 kHz.", "Make the credits from the list of names."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			onHosts(t, func(t *testing.T, st *stage) {
@@ -63,29 +73,21 @@ func TestDirectionIsHandedOver(t *testing.T) {
 				st.types(c.said)
 				st.write("work.txt")
 				st.busy.Wait()
-				told := st.looks(names(c.direction, "own session"))
+				st.looks(names("Repair the roof", "own session"))
 				part := strings.TrimRight(c.direction, "。")
-				for _, want := range []string{part, "`" + tool + "`", "what was tried", "round after round", "offer it to the user if you may not", "it holds for a week"} {
-					if strings.Count(told, want) != 1 {
-						t.Errorf("%q does not stand there once: %s", want, told)
-					}
-				}
-				if strings.Contains(told, "chat history") || strings.Contains(told, "only") {
-					t.Error("a part that needs its history is to go without it:", told)
-				}
 				before := st.asks()
-				st.reply.Store(lacks(c.said, c.gap, c.next))
+				st.reply.Store(openAre(rounds(c.said, c.gap, c.next, c.direction), open(c.said, "There is a small thing.", c.small)))
 				w := st.stop("Another round is done.").Wake
 				if n := st.asks() - before; n != 1 {
 					t.Errorf("%d calls for one stop", n)
 				}
-				for _, want := range []string{c.gap, "“" + part + "”", handedOver, "`" + tool + "`", "back to the one that has been at it", "what was tried", "offer it to the user if you may not", "open nothing for it"} {
+				for _, want := range []string{part, handedOver, "`" + tool + "`", "back to the one that has been at it", "what was tried", "round after round", "offer it to the user if you may not", "- There is a small thing. " + c.small} {
 					if strings.Count(w, want) != 1 {
 						t.Errorf("%q does not stand there once: %s", want, w)
 					}
 				}
-				if strings.Contains(w, c.next) {
-					t.Error("it is told the next step, and does that itself:", w)
+				if strings.Contains(w, c.next) || strings.Contains(w, "roof") {
+					t.Error("it is told the next step, and does that itself, or it is told of something else:", w)
 				}
 				if !strings.HasSuffix(w, "Stay within the original permissions. Do not answer this hook or repeat the previous reply.") {
 					t.Error("what it may do does not stand at the end:", w)
@@ -95,21 +97,24 @@ func TestDirectionIsHandedOver(t *testing.T) {
 	}
 }
 
-// Everywhere else it is told the next step, as before.
+// Everywhere else it is told the next step, as before, also when the look at the work has named a part for somebody else.
 func TestNoDirectionNoHandingOver(t *testing.T) {
 	const said, part = "The sourdough must not collapse any more", "Find out why the sourdough collapses"
-	direction := names(part, "own session")
+	one := rounds(said, "It still collapses.", "Bake it with less water.", part)
+	settles := open(said, "It still collapses.", "Bake it with less water.")
+	blank := rounds(said, "It still collapses.", "Bake it with less water.", " ")
+	public := rounds(said, "It still collapses.", "Bake it with less water.", part)
+	public["outside"] = true
 	for name, c := range map[string]struct {
 		app, kid bool
-		looks    []string
-		do       func(*stage)
+		gap      cxObject
+		has      string
 	}{
-		"nobody has named one":     {app: true, looks: []string{names("", "")}},
-		"a task for a helper":      {app: true, looks: []string{names("Weigh the ten loaves", "helper")}},
-		"the last look names none": {app: true, looks: []string{direction, names("", "")}},
-		"they have spoken since":   {app: true, looks: []string{direction}, do: func(st *stage) { st.types("Do it all here with me. " + said) }},
-		"in a terminal":            {looks: []string{direction}},
-		"launched by another one":  {app: true, kid: true, looks: []string{direction}},
+		"a step settles it":       {app: true, gap: settles, has: "It still collapses. Bake it with less water."},
+		"nothing is named":        {app: true, gap: blank, has: "It still collapses. Bake it with less water."},
+		"others would see it":     {app: true, gap: public, has: "ask the user first: Bake it with less water."},
+		"in a terminal":           {gap: one, has: "It still collapses. Bake it with less water."},
+		"launched by another one": {app: true, kid: true, gap: one, has: "It still collapses. Bake it with less water."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			onHosts(t, func(t *testing.T, st *stage) {
@@ -123,21 +128,15 @@ func TestNoDirectionNoHandingOver(t *testing.T) {
 				}
 				st.write("work.txt")
 				st.busy.Wait()
-				for _, l := range c.looks {
-					if told := st.looks(l); c.kid == strings.Contains(told, "child session") && l == direction && c.app {
-						t.Error("who may open one is mixed up:", told)
-					}
+				look := names(part, "own session")
+				if told := st.looks(look); c.app && c.kid == strings.Contains(told, "child session") {
+					t.Error("who may open one is mixed up:", told)
 				}
 				if s := st.state(); s.child() != c.kid {
 					t.Fatalf("not the sample it should be, given work by %q", s.Boss)
 				}
-				if c.do != nil {
-					time.Sleep(2 * time.Millisecond) // so that the clock says which came first
-					c.do(st)
-					st.write("work.txt")
-				}
-				st.reply.Store(lacks(said, "It still collapses.", "Bake it with less water."))
-				if w := st.stop("Another round is done.").Wake; !strings.Contains(w, "It still collapses. Bake it with less water.") || strings.Contains(w, handedOver) || strings.Contains(w, part) {
+				st.reply.Store(openAre(c.gap))
+				if w := st.stop("Another round is done.").Wake; !strings.Contains(w, c.has) || strings.Contains(w, handedOver) || strings.Contains(w, part) {
 					t.Error(w)
 				}
 			})
@@ -145,7 +144,7 @@ func TestNoDirectionNoHandingOver(t *testing.T) {
 	}
 }
 
-// Said again beside every other action, it was passed over nine times. Once is enough, then the stop says it. Work for helpers is another
+// Said again beside every other action, it was passed over nine times. Once is enough, the stop says it too. Work for helpers is another
 // matter, and a new word of theirs begins it all again.
 func TestDirectionIsToldOnce(t *testing.T) {
 	const part = "Find out why the sourdough collapses"
@@ -165,9 +164,6 @@ func TestDirectionIsToldOnce(t *testing.T) {
 		}
 		if in := section(st.asked.Load().(string), "What it was told before that others could do"); strings.Count(in, "own session: ") != 1 {
 			t.Errorf("whoever looks is told that it heard this more often than it did: %q", in)
-		}
-		if s := st.state(); s.Whole != part {
-			t.Errorf("the stop does not learn of it: %q", s.Whole)
 		}
 		time.Sleep(2 * time.Millisecond)
 		st.types("And the crust is too dark")
@@ -189,10 +185,11 @@ func TestDirectionIsToldOnce(t *testing.T) {
 // A reply can also ask them for what is not theirs to give, or a step is theirs to allow. What it reads of both does not order one thing
 // and its opposite.
 func TestDirectionBesideOtherWords(t *testing.T) {
-	const said, part = "The sourdough must not collapse any more. Put the recipe on our page when it is right", "Find out why the sourdough collapses"
+	const said, part, small = "The sourdough must not collapse any more. Put the recipe on our page when it is right", "Find out why the sourdough collapses", "Write the price on the board."
 	const reply = "It still collapses. Shall I try once more? The choir is waiting for your song list."
 	settled, other := asksFor("Shall I try once more?", "session", "The sourdough must not collapse any more", "Bake again."), asksFor("The choir is waiting for your song list", "elsewhere", "", "")
-	gap, public := open("The sourdough must not collapse any more", "It still collapses.", "Bake it with less water."), open("Put the recipe on our page when it is right", "The page has no recipe.", "Publish it.")
+	gap, step := rounds("The sourdough must not collapse any more", "It still collapses.", "Bake it with less water.", part), open("The sourdough must not collapse any more", "The price is missing.", small)
+	public := open("Put the recipe on our page when it is right", "The page has no recipe.", "Publish it.")
 	public["outside"] = true
 	for name, c := range map[string]struct {
 		gaps, asks []any
@@ -200,17 +197,17 @@ func TestDirectionBesideOtherWords(t *testing.T) {
 		has        []string
 	}{
 		"settled long ago":        {[]any{gap}, []any{settled}, true, []string{"what needs no yes goes ahead", "Leave the rest as asked."}},
-		"settled, no gap":         {[]any{}, []any{settled}, true, []string{"what needs no yes goes ahead"}},
+		"settled, a small gap":    {[]any{step}, []any{settled}, false, []string{"what needs no yes, do now"}},
+		"settled, no gap":         {[]any{}, []any{settled}, false, []string{"what needs no yes, do now"}},
 		"of another session":      {[]any{gap}, []any{other}, true, []string{"do not do it yourself."}},
 		"only of another session": {[]any{}, []any{other}, false, []string{"do not do it yourself."}},
-		"a step that is for them": {[]any{gap, public}, []any{}, true, []string{"ask the user first: Publish it."}},
-		"all of it":               {[]any{gap, public}, []any{settled, other}, true, []string{"what needs no yes goes ahead", "do not do it yourself."}},
+		"a step that is for them": {[]any{gap, public, step}, []any{}, true, []string{"ask the user first: Publish it.", "missing. " + small}},
+		"all of it":               {[]any{gap, public, step}, []any{settled, other}, true, []string{"what needs no yes goes ahead", "do not do it yourself."}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			onHosts(t, func(t *testing.T, st *stage) {
 				st.inApp(true)
 				st.worked(said)
-				st.looks(names(part, "own session"))
 				st.reply.Store(asJSON(cxObject{"open": c.gaps, "asks": c.asks}))
 				w := st.stop(reply).Wake
 				if w == "" || strings.Contains(w, handedOver) != c.hands {
@@ -221,8 +218,8 @@ func TestDirectionBesideOtherWords(t *testing.T) {
 						t.Errorf("%q does not stand there once: %s", want, w)
 					}
 				}
-				for _, no := range []string{"do now", "Do the rest yourself", "Bake", "yourself, ask the user first: Bake"} {
-					if strings.Contains(w, no) {
+				for _, no := range []string{"do now", "Bake"} {
+					if c.hands && strings.Contains(w, no) {
 						t.Errorf("%q goes against the rest: %s", no, w)
 					}
 				}
