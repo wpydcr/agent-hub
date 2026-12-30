@@ -218,17 +218,17 @@ func TestUpdateAfterItWasSentBack(t *testing.T) {
 	}
 }
 
-// Once all is there, or when nobody could look, a few seconds of work bring no other look. Three minutes do.
+// Once all is there a few seconds of work bring no other look. Three minutes do. When nobody could look, that stop counts for nothing.
 func TestShortWorkBringsNoLookAtTheStop(t *testing.T) {
-	for name, reply := range map[string]string{"fine": letGo, "failed": ""} {
-		t.Run(name, func(t *testing.T) {
+	for reply, looks := range map[string][]int{letGo: {1, 1, 2, 2, 2, 3}, "": {1, 1, 2, 3, 4, 5}} {
+		t.Run(reply, func(t *testing.T) {
 			st := onStage(t)
 			st.types("Repair the pump and write down what was wrong")
 			st.reply.Store(lacks("write down what was wrong", "Nothing says what was wrong.", "Write it down."))
 			st.write("pump.txt")
 			st.stop("It runs.")
 			st.reply.Store(reply)
-			for i, want := range []int{1, 1, 2, 2, 2, 3} {
+			for i, want := range looks {
 				st.write("notes.txt")
 				change("claude", "s1", func(s *State) { s.Since, s.Busy = s.Since+70*time.Second, 0 })
 				st.stop("The seal was worn. It is in notes.txt.")

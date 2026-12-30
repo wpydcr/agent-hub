@@ -112,9 +112,6 @@ func react(h host, c Call) (a Answer) {
 			if c.Order { // whether it was the user who spoke only the record says, and takes goes by that
 				s.Cut = false
 			}
-			if !s.Put && !s.child() && (h.child == nil || !h.child(s.Record)) {
-				a.Tell, s.Put = putIt, true
-			}
 		})
 	case c.Event == "before":
 		return before(h, c)
@@ -144,7 +141,7 @@ func seen(h host, c Call, f func(*State)) State {
 		if s.Exe == "" || c.Event == "start" {
 			s.Exe = h.exe()
 		}
-		if s.Ended.IsZero() && !s.Active.IsZero() && c.Event != "start" { // it may have been dead for days, as no hook tells of an error: takes puts that right when they come back
+		if s.Ended.IsZero() && !s.Active.IsZero() && c.Event != "start" { // it may have been dead for days, as Codex runs no hook for an error: takes puts that right when they come back
 			s.Busy += time.Since(s.Active)
 			s.Since += time.Since(s.Active)
 		}
@@ -164,7 +161,7 @@ func seen(h host, c Call, f func(*State)) State {
 // down does it get what it was told a second time.
 func begin(h host, c Call) (a Answer) {
 	followIcon()
-	child, first := h.child != nil && h.child(c.Record), false
+	first := false
 	s := seen(h, c, func(s *State) {
 		if c.Fresh {
 			s.Maps, s.Put = nil, false
@@ -175,9 +172,6 @@ func begin(h host, c Call) (a Answer) {
 			}
 		}
 	})
-	if first && (child || s.child()) {
-		a.Tell = strings.TrimSpace(childIt + "\n" + a.Tell)
-	}
 	behind := 0
 	for _, o := range others(s) { // nobody has written down what it got done
 		if behind < behindMax && o.grows() && time.Since(o.Active) > hangs {
@@ -212,6 +206,15 @@ func before(h host, c Call) (a Answer) {
 		if s.Advice != "" {
 			a.Tell, a.Show = s.Advice, s.Tells
 			s.Advice, s.Tells = "", ""
+		}
+		if !s.Put { // whose session it is only the record says, and a host may begin that after the hooks for the first message
+			how := putIt
+			if s.child() || h.child != nil && h.child(s.Record) {
+				if how = childIt; h.hands != nil {
+					how = h.hands(s.Record)
+				}
+			}
+			a.Tell, s.Put = strings.TrimSpace(how+"\n"+a.Tell), true
 		}
 		if r := projectOf(what, target); r != "" && !samePath(r, s.Root) {
 			a.Tell += "\n" + s.turnsTo(r)

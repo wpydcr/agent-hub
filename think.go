@@ -35,6 +35,13 @@ const (
 	looksAge   = 72 * time.Hour
 )
 
+// Arbitrary: a short outage puts the verdict on a stop off by no more than that.
+var askAgain = 5 * time.Minute
+
+// longer is the next wait: twice as long, up to an hour. Without a network a question costs nothing, but where the answers are only slow
+// each one given up may have been paid for.
+func longer(wait time.Duration) time.Duration { return min(2*wait, 12*askAgain) }
+
 // launch starts this program again in the background. Replaced in tests.
 var launch = func(args ...string) error {
 	self, err := os.Executable()
@@ -168,7 +175,9 @@ func lookAt(h host, id string) {
 	outcome := "overtaken"
 	s, _ = change(h.name, id, func(now *State) {
 		if err != nil && !errors.Is(err, errStale) {
-			outcome = now.failed(err)
+			if outcome = now.failed(err); errors.As(err, new(noAnswer)) { // nobody has looked: the next one is due after as much work as the first
+				now.Looking, now.Busy = time.Time{}, 0
+			}
 			return
 		}
 		if moved(*now) || err != nil {
@@ -298,16 +307,17 @@ func (v verdict) sendBack() string {
 	return strings.Join(append(lines, "Stay within the original permissions. Do not answer this hook or repeat the previous reply."), "\n")
 }
 
-// judged looks at a stop. The look counts before anybody is asked, and the verdict holds only while the session stands where it stood.
+// judged looks at a stop. Nobody else is asked about it from then on, and the verdict holds only while the session stands where it stood.
+// No hook comes again for a session that has stopped. So where no answer can be got, this one waits and asks again for as long as it may.
 // What they said in one message sends a session back again only when it has gone on with the work in between.
 func judged(h host, c Call, s State, evs []Event, last string, err error, until time.Time, over func() bool) (a Answer) {
 	moved := func(now State) bool {
 		return now.Cut || !now.Ended.Equal(s.Ended) || !now.Word.Equal(s.Word) || over()
 	}
-	mine := false
+	mine, asked := false, time.Now()
 	_, bad := change(h.name, s.ID, func(now *State) {
 		if mine = now.due() && !moved(*now); mine {
-			now.Since, now.Looked = 0, time.Now()
+			now.Asked = asked
 		}
 	})
 	if !mine || bad != nil {
@@ -325,7 +335,25 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 			m.Running = append(m.Running, j.name())
 		}
 		record := m.atStop(last)
-		err = ask(ctx, h, s, stopPrompt, record, func(raw string) error { return v.read(raw, assignments(evs), record) }, func() bool { return moved(readState(statePath(h.name, s.ID))) })
+		stale := func() bool { return moved(readState(statePath(h.name, s.ID))) }
+		for wait, told := askAgain, false; ; wait, told = longer(wait), true {
+			err = ask(ctx, h, s, stopPrompt, record, func(raw string) error { return v.read(raw, assignments(evs), record) }, stale)
+			if !errors.As(err, new(noAnswer)) || time.Until(until) < wait {
+				break
+			}
+			if !told {
+				outcome := "overtaken"
+				change(h.name, s.ID, func(now *State) {
+					if !moved(*now) { // they read why if they write before there is an answer
+						outcome = now.failed(err)
+					}
+				})
+				note(s.name() + " stop: " + outcome + ", asking again until there is an answer")
+			}
+			for next := time.Now().Add(wait); time.Now().Before(next) && !stale(); {
+				time.Sleep(min(time.Second, askAgain))
+			}
+		}
 	}
 	outcome := "overtaken"
 	_, lost := change(h.name, s.ID, func(now *State) {
@@ -334,6 +362,11 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 		}
 		if err != nil {
 			outcome = now.failed(err)
+		}
+		if errors.As(err, new(noAnswer)) {
+			return
+		}
+		if now.Since, now.Looked = 0, asked; err != nil {
 			return
 		}
 		now.Fails, now.Why, now.Saw, now.Up, now.Boss, now.Root = 0, "", began, s.Up, s.Boss, s.Root
@@ -392,7 +425,10 @@ func below(s State, evs []Event) (lines []string) {
 
 var errStale = errors.New("overtaken by something new")
 
-// ask puts one question to the outsider. A slow or malformed answer is a failed look, not a reason to ask again.
+// noAnswer is why nothing came back. An answer that makes no sense is something else: it was paid for, and that look is over.
+type noAnswer struct{ error }
+
+// ask puts one question to the outsider.
 func ask(ctx context.Context, h host, s State, prompt, material string, good func(string) error, stale func() bool) error {
 	ctx, stop := context.WithTimeout(ctx, answerMax)
 	defer stop()
@@ -416,10 +452,12 @@ func ask(ctx context.Context, h host, s State, prompt, material string, good fun
 		}
 	}()
 	text, err := h.ask(ctx, s, s.Model, "low", prompt, material)
-	if err == nil {
+	if err != nil {
+		err = noAnswer{err}
+	} else {
 		err = good(text)
+		keep("looks", s, prompt+material+"\n\n# The answer\n"+veil(text)+fmt.Sprintln("\n#", err))
 	}
-	keep("looks", s, prompt+material+"\n\n# The answer\n"+veil(text)+fmt.Sprintln("\n#", err))
 	over := ctx.Err()
 	stop()
 	<-watched
@@ -428,7 +466,7 @@ func ask(ctx context.Context, h host, s State, prompt, material string, good fun
 		return errStale
 	case err != nil && over != nil:
 		_, why, _ := strings.Cut(err.Error(), context.DeadlineExceeded.Error())
-		return errors.New("no answer in time" + why)
+		return noAnswer{errors.New("no answer in time" + why)}
 	}
 	return err
 }

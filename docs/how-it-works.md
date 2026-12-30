@@ -16,7 +16,7 @@ This one rule keeps the plugin from setting itself off: **only somebody who give
 | [At a stop](../prompts/stop.md) | once after you have given it work; again each time it has worked for 3 minutes since. Reading files does not count |
 | [Project tree](../prompts/grow.md) | once an hour for each session that got something done |
 
-Your next message starts the first row over and gives the second a new look at once. A look counts before the model is asked, so one that fails or comes too late is not repeated at once. One at work that comes too late does not make the next one wait longer. When a session stops only until its helpers are back, the look at work goes on. A session that only talked and used no tool is not looked at. `~/.agent-hub/log.txt` has the tokens of every call.
+Your next message starts the first row over and gives the second a new look at once. Nobody is asked twice about the same stop or for the same work. A look that gets no answer does not count as one: at work the next is due after 3 more minutes of work, and a stop is looked at as the table below says. An answer that makes no sense does count. One at work that comes too late does not make the next one wait longer. When a session stops only until its helpers are back, the look at work goes on. A session that only talked and used no tool is not looked at. `~/.agent-hub/log.txt` has the tokens of every call.
 
 ## The look at work
 
@@ -36,12 +36,12 @@ It keeps quiet when you have stopped the session, when you or the session has mo
 
 | App | Stop behavior |
 |---|---|
-| Codex | The check has three minutes; it usually takes 25 seconds. Codex does not wake a session when its helpers are done, so a session that stops before that is told once to wait for them. No model is asked for that. |
-| Claude Code | The check runs in the background, for three minutes at most. You may see the reply before the session goes on. |
+| Codex | The check has three minutes; it usually takes 25 seconds. Codex does not wake a session when its helpers are done, so a session that stops before that is told once to wait for them. No model is asked for that. Without a network the check fails and you read why; the next stop is checked again. Codex runs no hook when an error ends a turn, so nobody looks then. |
+| Claude Code | The check runs in the background, for three minutes at most. You may see the reply before the session goes on. Without an answer it asks again after 5 minutes, then after twice as long each time, up to an hour, until there is one or the session goes on; after 12 hours it gives up. A turn that an error of the API has ended is checked the same way. |
 
 ## What does the session read?
 
-At the start of a project with a map, an overview of at most 800 characters, and again only after its memory was cut down. With your first message, how to go about the work in five sentences. After that nothing, unless there is something to say, and never more than 2,000 characters at once.
+At the start of a project with a map, an overview of at most 800 characters, and again only after its memory was cut down. At its first action, how to go about the work: five sentences, or one if another session has launched it, which says how its result gets there: in the last reply, or in the Codex app, where nobody is given that, by one message. After that nothing, unless there is something to say, and never more than 2,000 characters at once.
 
 A helper gets your latest words in the session that sent it, and later what you have added since.
 

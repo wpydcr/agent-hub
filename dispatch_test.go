@@ -33,10 +33,14 @@ func TestRegisteredHooks(t *testing.T) {
 		if err := json.Unmarshal(b, &file); err != nil {
 			t.Fatal(err)
 		}
-		if len(file.Hooks) != 6 {
-			t.Errorf("%s registers %d events, and this looks at 6", name, len(file.Hooks))
+		events := []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "SubagentStart", "Stop", "Interrupt"}
+		if name == "claude" { // Codex has no hook for a turn that an error has ended
+			events = append(events, "StopFailure")
 		}
-		for _, event := range []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "SubagentStart", "Stop", "Interrupt"} {
+		if len(file.Hooks) != len(events) {
+			t.Errorf("%s registers %d events, and this looks at %d", name, len(file.Hooks), len(events))
+		}
+		for _, event := range events {
 			groups := file.Hooks[event]
 			if len(groups) != 1 || len(groups[0].Hooks) == 0 {
 				t.Errorf("%s has no single group for %s", name, event)
@@ -65,7 +69,7 @@ func TestRegisteredHooks(t *testing.T) {
 						switch event {
 						case "PreToolUse":
 							s.Ended = time.Now()
-						case "Stop":
+						case "Stop", "StopFailure":
 							s.Used, s.Cut = time.Now(), true
 						}
 					})
@@ -75,10 +79,11 @@ func TestRegisteredHooks(t *testing.T) {
 					s := readState(statePath(name, "s1"))
 					ok := map[string]bool{
 						"SessionStart":     len(out) > 0 && len(s.Maps) > 0,
-						"UserPromptSubmit": len(out) > 0 && s.Put,
-						"PreToolUse":       s.Ended.IsZero() && !s.Used.IsZero(),
+						"UserPromptSubmit": !s.Active.IsZero(),
+						"PreToolUse":       len(out) > 0 && s.Put && s.Ended.IsZero() && !s.Used.IsZero(),
 						"SubagentStart":    !s.Told["chef"].IsZero(),
 						"Stop":             !s.Ended.IsZero(),
+						"StopFailure":      !s.Ended.IsZero(),
 						"Interrupt":        s.Cut && !s.Ended.IsZero(),
 					}
 					if !ok[event] || code != 0 || errs != "" {

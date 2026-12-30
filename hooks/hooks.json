@@ -88,7 +88,23 @@
               "hook",
               "claude"
             ],
-            "timeout": 200,
+            "timeout": 43210,
+            "asyncRewake": true
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/agent-hub",
+            "args": [
+              "hook",
+              "claude"
+            ],
+            "timeout": 43210,
             "asyncRewake": true
           }
         ]

@@ -8,19 +8,13 @@ import (
 	"time"
 )
 
-// A session that another one has launched hears whom its result is for. Everybody gets the map, and nobody old notes with it.
-func TestSessionOpeningKeepsAssignmentsSeparate(t *testing.T) {
-	for _, child := range []bool{true, false} {
-		st := onCodex(t)
-		if child {
-			if err := os.WriteFile(st.path, []byte(`{"type":"session_meta","payload":{"thread_source":"agent_created_thread"}}`+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
+// Everybody gets the map when they begin, and nobody old notes with it. How to go about the work comes later: see TestOpeningWaitsForTheRecord.
+func TestSessionOpeningIsTheMap(t *testing.T) {
+	onHosts(t, func(t *testing.T, st *stage) {
 		edit(t, st.root, "user", Op{Do: "add", Name: "Music festival", Now: "The stage is late"}, Op{Do: "tried", ID: "A", What: "Old itinerary"})
 		a := st.call("start", Call{})
-		if strings.Contains(a.Tell, childIt) != child || !strings.Contains(a.Tell, "Music festival") || strings.Contains(a.Tell, "Old itinerary") || !strings.Contains(a.Tell, "tree <id>") {
-			t.Errorf("opening for child=%t: %s", child, a.Tell)
+		if strings.Contains(a.Tell, childIt) || strings.Contains(a.Tell, putIt) || !strings.Contains(a.Tell, "Music festival") || strings.Contains(a.Tell, "Old itinerary") || !strings.Contains(a.Tell, "tree <id>") {
+			t.Errorf("opening: %s", a.Tell)
 		}
 		if b := st.call("start", Call{}); b.Tell != "" {
 			t.Errorf("opened again, and it still has all of that: %s", b.Tell)
@@ -28,19 +22,20 @@ func TestSessionOpeningKeepsAssignmentsSeparate(t *testing.T) {
 		if b := st.call("start", Call{Fresh: true}); b.Tell != a.Tell {
 			t.Errorf("its memory was cut down, and now it gets: %s", b.Tell)
 		}
-	}
+	})
 }
 
 func TestImmediateCoordination(t *testing.T) {
 	onHosts(t, func(t *testing.T, st *stage) {
-		a := st.types("Prepare the fair and compare tents")
+		st.types("Prepare the fair and compare tents")
+		a := st.write("fair.md")
 		for _, part := range []string{"one line", "child sessions", "subagents", "verify", "permissions", "fresh chat before work", "Keep corrections here"} {
 			if !strings.Contains(a.Tell, part) {
-				t.Errorf("missing %q at first request: %s", part, a.Tell)
+				t.Errorf("missing %q at its first action: %s", part, a.Tell)
 			}
 		}
-		if a := st.types("Use blue tents"); a.Tell != "" {
-			t.Errorf("repeated on a correction: %s", a.Tell)
+		if a := st.types("Use blue tents").Tell + st.write("fair.md").Tell; a != "" {
+			t.Errorf("repeated on a correction: %s", a)
 		}
 	})
 }
@@ -253,7 +248,7 @@ func TestHookForTheStop(t *testing.T) {
 	for event, groups := range file.Hooks {
 		for _, g := range groups {
 			for _, h := range g.Hooks {
-				if h.AsyncRewake != (event == "Stop") || !h.AsyncRewake && h.Timeout > 15 || h.AsyncRewake && time.Duration(h.Timeout)*time.Second <= claude.stop {
+				if h.AsyncRewake != strings.HasPrefix(event, "Stop") || !h.AsyncRewake && h.Timeout > 15 || h.AsyncRewake && time.Duration(h.Timeout)*time.Second <= claude.stop {
 					t.Error("not as it should be:", event, h)
 				}
 			}

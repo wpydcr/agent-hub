@@ -28,7 +28,7 @@ var claude = host{
 		return firstOf(ancestor("claude"), os.Getenv("CLAUDE_CODE_EXECPATH"), p)
 	},
 	settle: compactClaude, shows: "news before", // a session that begins shows nothing, and the stop hook runs in the background
-	stop: answerMax + 10*time.Second, // the stop hook runs in the background
+	stop: 12 * time.Hour, // arbitrary: a night without a network. The stop hook runs in the background
 }
 
 // The host wraps what does not come from the user in one of these. If one is missed, the message only
@@ -70,7 +70,7 @@ func claudeCall(raw []byte) (Call, error) {
 		c.Event = "helper"
 	case "Interrupt":
 		c.Event = "interrupt"
-	case "Stop":
+	case "Stop", "StopFailure": // the second one instead of the first, when an error of the API has ended the turn
 		c.Event, c.Text = "stop", in.Last
 		for _, b := range in.Background {
 			j := Job{What: firstOf(b.Description, b.Command, b.Type)}
