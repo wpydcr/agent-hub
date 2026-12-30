@@ -35,8 +35,11 @@ most to them. For each:
   session did not change. The same when they wanted only an answer, a plan
   or an opinion and have it, or paused the work.
   "others": helpers, another session or a command are at it.
-  "nobody": what could be tried was tried, or it was sent back for this
-  before and another round brings nothing nearer.
+  "nobody": what could be tried was tried. Or it was sent back for this
+  before, took the steps, and by what the record said of it each time and
+  says now it has come no nearer over the last rounds. This goes before
+  "session": there is always one more idea, and whether that is worth
+  another round is for whoever gave the work, who has to hear how far it got.
 - "next": the first step to it, in one sentence.
 - "outside": true when that step publishes, sends, pays, deletes for good or
   changes who can see something.
