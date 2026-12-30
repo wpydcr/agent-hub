@@ -79,8 +79,8 @@ func TestRegisteredHooks(t *testing.T) {
 					s := readState(statePath(name, "s1"))
 					ok := map[string]bool{
 						"SessionStart":     len(out) > 0 && len(s.Maps) > 0,
-						"UserPromptSubmit": len(out) > 0 && s.Put,
-						"PreToolUse":       s.Ended.IsZero() && !s.Used.IsZero(),
+						"UserPromptSubmit": !s.Active.IsZero(),
+						"PreToolUse":       len(out) > 0 && s.Put && s.Ended.IsZero() && !s.Used.IsZero(),
 						"SubagentStart":    !s.Told["chef"].IsZero(),
 						"Stop":             !s.Ended.IsZero(),
 						"StopFailure":      !s.Ended.IsZero(),

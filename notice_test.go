@@ -58,10 +58,10 @@ func TestHowToHandOutIsForTheMainOne(t *testing.T) {
 		if who == "child" {
 			change("claude", "s1", func(s *State) { s.Boss = "main" })
 		}
-		if got := st.types("Plan the wedding").Tell; (got == putIt) == child {
+		if got := st.types("Plan the wedding").Tell + st.write("guests.md").Tell; got != map[bool]string{false: putIt, true: childIt}[child] {
 			t.Errorf("%s: %q", who, got)
 		}
-		if got := st.types("In June").Tell; got != "" {
+		if got := st.types("In June").Tell + st.write("guests.md").Tell; got != "" {
 			t.Errorf("%s, a second time: %q", who, got)
 		}
 	}
