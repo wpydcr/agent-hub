@@ -37,7 +37,7 @@ It keeps quiet when you have stopped the session, when you or the session has mo
 | App | Stop behavior |
 |---|---|
 | Codex | The check has three minutes; it usually takes 25 seconds. Codex does not wake a session when its helpers are done, so a session that stops before that is told once to wait for them. No model is asked for that. Without a network the check fails and you read why; the next stop is checked again. Codex runs no hook when an error ends a turn, so nobody looks then. |
-| Claude Code | The check runs in the background, for three minutes at most. You may see the reply before the session goes on. Without a network it asks again every 5 minutes for up to 12 hours, until there is an answer or the session goes on. A turn that an error of the API has ended is checked the same way. |
+| Claude Code | The check runs in the background, for three minutes at most. You may see the reply before the session goes on. Without an answer it asks again after 5 minutes, then after twice as long each time, up to an hour, until there is one or the session goes on; after 12 hours it gives up. A turn that an error of the API has ended is checked the same way. |
 
 ## What does the session read?
 

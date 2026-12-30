@@ -167,3 +167,36 @@ func TestTurnThatAnErrorEnded(t *testing.T) {
 		}
 	}
 }
+
+// Whoever gave up on a slow answer may have paid for it. So each time it waits twice as long before it asks again, up to an hour.
+func TestAsksLessAndLessOften(t *testing.T) {
+	askAgainAfter(t, 30*time.Millisecond)
+	st := onStage(t)
+	st.worked("Repair the harbour light")
+	var asked []time.Time
+	st.h.ask = func(context.Context, State, string, string, string, string) (string, error) {
+		if asked = append(asked, time.Now()); len(asked) < 5 {
+			return "", errors.New("no answer in time")
+		}
+		return letGo, nil
+	}
+	st.stop("It shines.")
+	if len(asked) != 5 {
+		t.Fatalf("asked %d times", len(asked))
+	}
+	for i, wait := 1, askAgain; i < len(asked); i, wait = i+1, 2*wait {
+		if d := asked[i].Sub(asked[i-1]); d < wait {
+			t.Errorf("question %d came after %v and not after %v", i+1, d, wait)
+		}
+	}
+	askAgain = 5 * time.Minute
+	n, all := 0, time.Duration(0)
+	for wait := askAgain; all < claude.stop; wait = longer(wait) {
+		if n, all = n+1, all+wait; wait > time.Hour {
+			t.Fatalf("it waits %v", wait)
+		}
+	}
+	if n > 16 {
+		t.Errorf("a night without an answer has %d questions", n)
+	}
+}

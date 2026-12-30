@@ -35,8 +35,12 @@ const (
 	looksAge   = 72 * time.Hour
 )
 
-// Arbitrary: while there is no network nothing is paid for, and a stop still gets its verdict soon after.
+// Arbitrary: a short outage puts the verdict on a stop off by no more than that.
 var askAgain = 5 * time.Minute
+
+// longer is the next wait: twice as long, up to an hour. Without a network a question costs nothing, but where the answers are only slow
+// each one given up may have been paid for.
+func longer(wait time.Duration) time.Duration { return min(2*wait, 12*askAgain) }
 
 // launch starts this program again in the background. Replaced in tests.
 var launch = func(args ...string) error {
@@ -332,9 +336,9 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 		}
 		record := m.atStop(last)
 		stale := func() bool { return moved(readState(statePath(h.name, s.ID))) }
-		for told := false; ; told = true {
+		for wait, told := askAgain, false; ; wait, told = longer(wait), true {
 			err = ask(ctx, h, s, stopPrompt, record, func(raw string) error { return v.read(raw, assignments(evs), record) }, stale)
-			if !errors.As(err, new(noAnswer)) || time.Until(until) < askAgain {
+			if !errors.As(err, new(noAnswer)) || time.Until(until) < wait {
 				break
 			}
 			if !told {
@@ -346,7 +350,7 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 				})
 				note(s.name() + " stop: " + outcome + ", asking again until there is an answer")
 			}
-			for next := time.Now().Add(askAgain); time.Now().Before(next) && !stale(); {
+			for next := time.Now().Add(wait); time.Now().Before(next) && !stale(); {
 				time.Sleep(min(time.Second, askAgain))
 			}
 		}
