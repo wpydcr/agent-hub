@@ -240,6 +240,9 @@ func typed(text string) string {
 	return short(firstOf(ccClean(text), text), saidMax*3/4, saidMax/4)
 }
 
+// child: another session has opened it or gives it work. It hands work to helpers and opens no session of its own.
+func (s State) child() bool { return s.Up != "" || s.Boss != "" }
+
 func (s State) works() bool { return s.Ended.IsZero() || s.Waits }
 
 // told notes that a helper has everything the user has said so far.

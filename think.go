@@ -133,7 +133,7 @@ func (c Course) advice(h host, s State) string {
 	// Asked to go on by itself where it could not, a session went on by itself. What it keeps, the user now hears of.
 	lines = append(lines, "agent-hub, from outside (no permission): others can do this beside you now. Before your next step hand it out where permitted, without chat history, with only scope, inputs, limits and checks, or tell the user in one line why you keep it.")
 	tool := ""
-	if h.opens != nil && slices.ContainsFunc(c.Share, func(p Piece) bool { return p.Who == "own session" }) {
+	if !s.child() && h.opens != nil && slices.ContainsFunc(c.Share, func(p Piece) bool { return p.Who == "own session" }) {
 		tool = h.opens(s.Record)
 	}
 	for _, p := range c.offers() {

@@ -208,6 +208,18 @@ func TestAdviceFiltersUnavailableAndDuplicateWork(t *testing.T) {
 	}
 }
 
+// There are three levels: a session that another one has opened has helpers and opens none itself, whatever its app could do.
+func TestChildOpensNoSession(t *testing.T) {
+	c := Course{Share: []Piece{{Result: "Try the ovens until the crust holds", Who: "own session", Start: true}}}
+	h := host{opens: func(string) string { return "open_child" }}
+	for who, s := range map[string]State{"main": {}, "opened by one": {Up: "main.jsonl"}, "given work by one": {Boss: "main"}} {
+		text := c.advice(h, s)
+		if strings.Contains(text, "open_child") != (who == "main") || strings.Contains(text, "split into bounded subagent tasks") == (who == "main") || !strings.Contains(text, "Try the ovens") {
+			t.Errorf("%s: %s", who, text)
+		}
+	}
+}
+
 // A field of the wrong kind costs that field and not the answer.
 func TestSlipInAShortAnswer(t *testing.T) {
 	evs := []Event{{Kind: "user", Text: "When does the ferry leave?"}}
