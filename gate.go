@@ -210,7 +210,9 @@ func before(h host, c Call) (a Answer) {
 		if !s.Put { // whose session it is only the record says, and a host may begin that after the hooks for the first message
 			how := putIt
 			if s.child() || h.child != nil && h.child(s.Record) {
-				how = childIt
+				if how = childIt; h.hands != nil {
+					how = h.hands(s.Record)
+				}
 			}
 			a.Tell, s.Put = strings.TrimSpace(how+"\n"+a.Tell), true
 		}

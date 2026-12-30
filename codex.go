@@ -17,7 +17,7 @@ import (
 // Codex's side of the hooks.
 var codex = host{
 	child: cxChild,
-	name:  "codex", call: codexCall, answer: codexAnswer, read: readCodex, records: cxRecords, origin: originCodex, ask: askCodex, kind: codexKind, opens: cxOpens,
+	name:  "codex", call: codexCall, answer: codexAnswer, read: readCodex, records: cxRecords, origin: originCodex, ask: askCodex, kind: codexKind, opens: cxOpens, hands: cxHands,
 	exe: func() string {
 		p, _ := exec.LookPath("codex")
 		return firstOf(ancestor("codex"), p)
@@ -111,6 +111,15 @@ func cxOpens(record string) string {
 		return ""
 	}
 	return "create_thread"
+}
+
+// cxHands: the app gives the last reply of a thread to nobody. Whoever launched it hears of it only by a message, and each one makes that
+// one read all it has again: so one, at the end.
+func cxHands(record string) string {
+	if cxOpens(record) == "" { // no such tool there, and whoever launched it reads the reply
+		return childIt
+	}
+	return "Before your final reply, send the parent a verifiable result and any blocker once with `send_message_to_thread`."
 }
 
 // The host's own tools that only look, as a hook is told of them: the name space and the name, with nothing in between. Read off the

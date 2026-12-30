@@ -41,7 +41,7 @@ It keeps quiet when you have stopped the session, when you or the session has mo
 
 ## What does the session read?
 
-At the start of a project with a map, an overview of at most 800 characters, and again only after its memory was cut down. At its first action, how to go about the work: five sentences, or one if another session has launched it. After that nothing, unless there is something to say, and never more than 2,000 characters at once.
+At the start of a project with a map, an overview of at most 800 characters, and again only after its memory was cut down. At its first action, how to go about the work: five sentences, or one if another session has launched it, which says how its result gets there: in the last reply, or in the Codex app, where nobody is given that, by one message. After that nothing, unless there is something to say, and never more than 2,000 characters at once.
 
 A helper gets your latest words in the session that sent it, and later what you have added since.
 

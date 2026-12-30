@@ -78,6 +78,8 @@ type host struct {
 	exe func() string
 	// opens names the host's tool that opens a session, when this one can have it; helpers there are everywhere.
 	opens func(record string) string
+	// hands tells a session that another one has launched how its result gets there. nil: with its last reply, see childIt.
+	hands func(record string) string
 	// wait is its tool to wait for helpers, where none of them gets a session going again that has stopped.
 	wait string
 	// leaves tells whether the host has put a conversation away since that was asked for: closed it, or gone on with another one. What a
