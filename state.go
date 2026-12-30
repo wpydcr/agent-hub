@@ -214,8 +214,14 @@ func (s State) wentOn(last time.Time, worked, span time.Duration) bool {
 
 // due says whether somebody may be asked about a stop: once about each, and only an answer counts as a look. Where no tool was ever used
 // they talk, and they see the answer themselves.
-func (s State) due() bool {
+// While helpers are out it stops again and again, and what it lacks is mostly theirs to bring. But it may have work of its own that nobody
+// is at, and with somebody always out nobody would ever look. So these stops are looked at in the way work is: once it has worked for a
+// while since anybody last looked, whoever has spoken meanwhile.
+func (s State) due(out bool) bool {
 	asked := s.Asked.After(s.Word) && !s.Asked.Before(s.Ended)
+	if out {
+		return !s.Word.IsZero() && !asked && s.wentOn(s.Looked, s.Since, lookFirst) && s.wentOn(s.Looking, s.Busy, lookFirst)
+	}
 	return !s.Used.IsZero() && !asked && (s.news(s.Looked, s.Since, 0, lookFirst) || !s.Word.IsZero() && s.handed(State.short))
 }
 
@@ -232,7 +238,7 @@ func (s State) short() bool { return s.Unmet != "" }
 
 // judging: it has stopped, and what comes of the look at that is not known yet.
 func (s State) judging() bool {
-	return time.Since(s.Ended) < judgeMax && (s.due() || !s.Asked.Before(s.Ended) && s.Asked.After(s.Looked))
+	return time.Since(s.Ended) < judgeMax && (s.due(false) || !s.Asked.Before(s.Ended) && s.Asked.After(s.Looked))
 }
 
 // takes notes what the record says somebody has said to it.

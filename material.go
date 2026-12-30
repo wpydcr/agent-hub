@@ -39,6 +39,7 @@ type Material struct {
 	Child   bool      // another session has launched it
 	Looked  time.Time // when somebody last looked at what the session does
 	Below   []string  // at a stop: how the sessions it launched are doing
+	Helpers []string  // at a stop: helpers still at work, with what they were given
 	Running []string  // at a stop: commands still going
 	Gaps    []string  // what it was sent back for since they last spoke
 	Shared  []string  // what it was told since then that others could do
@@ -680,6 +681,7 @@ var linked = regexp.MustCompile(`!?\[([^\]]*)\]\([^)]*\)`)
 func (m Material) atStop(last string) string {
 	b := m.base()
 	b.add("Sessions that this one has launched", m.Below...)
+	b.add("Helpers still at work, and what each was given to do. Nobody else is at the rest", m.Helpers...)
 	b.add("Commands still going. One that ends gets the session going again.", m.Running...)
 	b.add(toldThem, stands(m.Events, 3, 1200, last)...) // both arbitrary
 	b.add("What it was sent back for since they last spoke, oldest first", m.Gaps...)

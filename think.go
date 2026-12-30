@@ -432,9 +432,11 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 	moved := func(now State) bool {
 		return now.Cut || !now.Ended.Equal(s.Ended) || !now.Word.Equal(s.Word) || over()
 	}
+	helpers := helping(h, c.Running, evs)
+	out := len(helpers) > 0
 	mine, asked := false, time.Now()
 	_, bad := change(h.name, s.ID, func(now *State) {
-		if mine = now.due() && !moved(*now); mine {
+		if mine = now.due(out) && !moved(*now); mine {
 			now.Asked = asked
 		}
 	})
@@ -449,8 +451,11 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 	if err == nil {
 		m := s.material(evs, readTree(s.Root))
 		m.Below = below(s, evs)
+		m.Helpers = helpers
 		for _, j := range c.Running {
-			m.Running = append(m.Running, j.name())
+			if j.File == "" {
+				m.Running = append(m.Running, j.name())
+			}
 		}
 		record := m.atStop(last)
 		stale := func() bool { return moved(readState(statePath(h.name, s.ID))) }
@@ -487,7 +492,10 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 		if errors.As(err, new(noAnswer)) {
 			return
 		}
-		if now.Since, now.Looked = 0, asked; err != nil {
+		if now.Since, now.Looked = 0, asked; out { // it goes on when they are back, and this look stands for the next one at work too
+			now.Busy, now.Looking = 0, asked
+		}
+		if err != nil {
 			return
 		}
 		now.Fails, now.Why, now.Saw, now.Up, now.Boss, now.Root = 0, "", began, s.Up, s.Boss, s.Root
@@ -512,6 +520,35 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 		return Answer{}
 	}
 	return a
+}
+
+// helping tells what each helper that is still out has been given. A host that lists them knows best who is alive; for the other one it
+// goes by the record.
+func helping(h host, running []Job, evs []Event) (lines []string) {
+	out := stillOut(evs)
+	line := func(name, brief string) {
+		lines = append(lines, "- "+strings.TrimSuffix(name+": "+short(veil(brief), 500, 100), ": "))
+	}
+	if h.wait != "" {
+		for _, e := range out {
+			if time.Since(e.At) < backMax {
+				line(firstOf(e.Note, e.To), e.Text)
+			}
+		}
+	}
+	for _, j := range running {
+		if j.File == "" {
+			continue
+		}
+		i := slices.IndexFunc(out, func(e Event) bool { return firstOf(e.Note, e.Text) == j.What })
+		if i < 0 {
+			line(j.name(), "")
+			continue
+		}
+		line(j.name(), out[i].Text)
+		out = slices.Delete(out, i, i+1)
+	}
+	return lines[max(0, len(lines)-12):] // arbitrary
 }
 
 // below is how the sessions are doing that this one has launched, and what it last wrote to each.

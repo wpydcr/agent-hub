@@ -302,28 +302,32 @@ func stopped(h host, c Call) (a Answer) {
 	if s.Cut || c.lost != nil && *c.lost != nil {
 		return a
 	}
-	if out { // the host gets it going again when they are done. What it hands over then is what counts
+	waits := func(names string) {
+		if s.Asked.Before(s.Ended) { // else this is another hook of a stop that has its line
+			skipped("as helpers are out: " + names + "; it has worked " + span(min(s.Busy, s.Since)) + " since the last look")
+		}
+	}
+	if out && !s.due(true) { // the host gets it going again when they are done
 		var names []string
 		for _, j := range c.Running {
 			if j.File != "" {
 				names = append(names, j.name())
 			}
 		}
-		skipped("as helpers are out: " + short(strings.Join(names, ", "), 300, 0))
+		waits(short(strings.Join(names, ", "), 300, 0))
 		return a
 	}
 	// One that it launched often stops a moment before it does. If that one is sent back, there is nothing to look at here.
 	for s.handed(State.judging) && !over() {
 		time.Sleep(200 * time.Millisecond)
 	}
-	due := s.due()
+	due := s.due(out)
 	told := false
 	if due || h.wait != "" {
 		last := c.Text
 		evs, err := readHere(h, s.Record, &last)
 		names, sent := away(h, evs)
-		switch {
-		case names != "":
+		if names != "" {
 			told = true
 			tell := false
 			now := seen(h, c, func(now *State) {
@@ -335,9 +339,12 @@ func stopped(h host, c Call) (a Answer) {
 				note(now.name() + " stop: told to wait for " + names)
 				return Answer{Wake: "agent-hub: you have helpers out (" + names + "), and nothing here gets you going again when they hand back. Wait for them with `" + h.wait + "`, or stop those you do not need any more. Do not answer this."}
 			}
-			skipped("as helpers are out: " + names)
+			if due = s.due(true); !due {
+				waits(names)
+			}
+		}
+		switch {
 		case due && overtaken(evs, last):
-			told = true
 			skipped("as they had written again")
 		case due:
 			a = judged(h, c, s, evs, last, err, began.Add(h.stop), over)
