@@ -123,6 +123,7 @@ type State struct {
 	Word    time.Time     // when somebody last gave it work or put it right
 	Looking time.Time     // last look at it at work
 	Busy    time.Duration // how long it has been at work since that, or since their word
+	Asked   time.Time     // when somebody was last asked about a stop, whether or not an answer came
 	Looked  time.Time     // last look at a stop
 	Since   time.Duration // how long it has been at work since that, whoever has spoken meanwhile
 	Gaps    []string      `json:",omitempty"` // what was missing each time it was sent back since then
@@ -209,9 +210,11 @@ func (s State) wentOn(last time.Time, worked, span time.Duration) bool {
 	return s.Acted.After(last) && worked > span
 }
 
-// due says whether a stop may be looked at. Where no tool was ever used they talk, and they see the answer themselves.
+// due says whether somebody may be asked about a stop: once about each, and only an answer counts as a look. Where no tool was ever used
+// they talk, and they see the answer themselves.
 func (s State) due() bool {
-	return !s.Used.IsZero() && s.news(s.Looked, s.Since, 0, lookFirst)
+	asked := s.Asked.After(s.Word) && !s.Asked.Before(s.Ended)
+	return !s.Used.IsZero() && !asked && s.news(s.Looked, s.Since, 0, lookFirst)
 }
 
 // takes notes what the record says somebody has said to it.

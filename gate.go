@@ -144,7 +144,7 @@ func seen(h host, c Call, f func(*State)) State {
 		if s.Exe == "" || c.Event == "start" {
 			s.Exe = h.exe()
 		}
-		if s.Ended.IsZero() && !s.Active.IsZero() && c.Event != "start" { // it may have been dead for days, as no hook tells of an error: takes puts that right when they come back
+		if s.Ended.IsZero() && !s.Active.IsZero() && c.Event != "start" { // it may have been dead for days, as Codex runs no hook for an error: takes puts that right when they come back
 			s.Busy += time.Since(s.Active)
 			s.Since += time.Since(s.Active)
 		}

@@ -151,7 +151,7 @@ func (st *stage) works(file string) Answer {
 // later lets time pass: all that is written down about the session is that much older.
 func (st *stage) later(d time.Duration) {
 	change("claude", "s1", func(s *State) {
-		for _, at := range []*time.Time{&s.Active, &s.Acted, &s.Used, &s.Ended, &s.Word, &s.Looking, &s.Looked, &s.Saw, &s.Waited, &s.Grew, &s.Grows} {
+		for _, at := range []*time.Time{&s.Active, &s.Acted, &s.Used, &s.Ended, &s.Word, &s.Looking, &s.Asked, &s.Looked, &s.Saw, &s.Waited, &s.Grew, &s.Grows} {
 			if !at.IsZero() {
 				*at = at.Add(-d)
 			}

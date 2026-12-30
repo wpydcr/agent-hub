@@ -253,7 +253,7 @@ func TestHookForTheStop(t *testing.T) {
 	for event, groups := range file.Hooks {
 		for _, g := range groups {
 			for _, h := range g.Hooks {
-				if h.AsyncRewake != (event == "Stop") || !h.AsyncRewake && h.Timeout > 15 || h.AsyncRewake && time.Duration(h.Timeout)*time.Second <= claude.stop {
+				if h.AsyncRewake != strings.HasPrefix(event, "Stop") || !h.AsyncRewake && h.Timeout > 15 || h.AsyncRewake && time.Duration(h.Timeout)*time.Second <= claude.stop {
 					t.Error("not as it should be:", event, h)
 				}
 			}
