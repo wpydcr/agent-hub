@@ -49,6 +49,7 @@ type cxRow struct {
 			Command, Changes                          json.RawMessage
 			Arguments                                 json.RawMessage
 			Exit                                      *int   `json:"exit_code"`
+			Process                                   string `json:"process_id"`
 			Output                                    string `json:"aggregated_output"`
 			Helper                                    string `json:"agent_path"`
 			Saved                                     string `json:"savedPath"`
@@ -56,6 +57,11 @@ type cxRow struct {
 				Content json.RawMessage
 				IsError bool
 			}
+		}
+		State struct {
+			Commands struct {
+				Sessions map[string]struct{ Status string }
+			} `json:"command_sessions"`
 		}
 		Base struct {
 			ID  string `json:"thread_id"`
@@ -99,7 +105,11 @@ func cxSkips(line []byte) (skip bool, of string) {
 	}
 	switch after(`"payload":{"type":"`) {
 	case "":
-		return slices.Contains([]string{"session_meta", "turn_context", "world_state", "token_usage_record"}, after(`"type":"`)), ""
+		what := after(`"type":"`)
+		if what == "world_state" { // the others hold the rules and the tools, up to 100 KB
+			return !bytes.Contains(line, []byte(`"command_sessions"`)), ""
+		}
+		return slices.Contains([]string{"session_meta", "turn_context", "token_usage_record"}, what), ""
 	case "reasoning", "token_count", "additional_tools", "thread_settings_applied":
 		return true, ""
 	case "message":
@@ -160,6 +170,8 @@ func cxEdits(e Event, raw json.RawMessage) (evs []Event) {
 }
 
 const cxGone = "(deleted)"
+
+const notOver = "(had not ended when the call came back)"
 
 // Words from another thread arrive in a fixed envelope that names the sender.
 var cxLetter = regexp.MustCompile(`(?s)^\s*<codex_delegation>\s*<source_thread_id>([^<]+)</source_thread_id>.*?<input>(.*)</input>`)
@@ -370,6 +382,8 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 	seen := map[string]bool{}
 	names := map[string]string{} // call id -> tool
 	var initiator, turn, aim string
+	var script, gave string   // what it last had run, and what came back of that
+	going := map[string]int{} // commands that were not over then, by the host's number
 	meta := cxFirst(path)
 	program := string(meta.Payload.Source) == `"exec"` // the host calls its command line typed by the user
 	var plan list
@@ -413,6 +427,9 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 		if meta.Payload.Forked != "" && !r.Timestamp.IsZero() && r.Timestamp.Before(meta.Timestamp) {
 			return // copied from the thread that was forked
 		}
+		if t := names[firstOf(r.of, r.Payload.Call)]; r.said != "" && (t == "exec" || t == "wait") {
+			gave = r.said
+		}
 		if idle(r.of) { // the result of a call that is nothing by itself
 			return
 		}
@@ -428,6 +445,16 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 		case "compacted":
 			e.Kind = "compact"
 			evs = append(evs, e)
+		case "world_state":
+			// A command gets its row when it is over. Until then only this tells of it, and what it was is in the call that began it. That
+			// it is still going cannot be said: the host may leave the number of a dead one standing.
+			for _, n := range slices.Sorted(maps.Keys(p.State.Commands.Sessions)) {
+				if _, known := going[n]; known || p.State.Commands.Sessions[n].Status != "Running" {
+					continue
+				}
+				going[n] = len(evs)
+				evs = append(evs, Event{At: r.Timestamp, Kind: "run", Text: strings.TrimSpace(script), Note: notOver, Out: tail(gave, outMax)})
+			}
 		case "event_msg":
 			switch p.Type {
 			case "task_started":
@@ -453,6 +480,9 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 				e.ID = it.ID
 				switch it.Type {
 				case "CommandExecution":
+					if i, ok := going[it.Process]; ok { // now it stands here with all that came of it
+						evs[i] = Event{At: evs[i].At, Kind: "tool", Text: "exec"}
+					}
 					e.Kind, e.Text = "run", unpacked(cxScript(it.Command))
 					addCalls(it.ID, []Event{e})
 				case "FileChange":
@@ -598,7 +628,9 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 					evs = append(evs, Event{ID: p.Call, At: r.Timestamp, Kind: "plan", Text: open})
 					return
 				}
-				names[p.Call] = p.Name
+				if names[p.Call] = p.Name; p.Name == "exec" {
+					script, gave = p.Input, ""
+				}
 				addCalls(p.Call, cxAction(r))
 			case "function_call_output", "custom_tool_call_output":
 				if p.Call == "" { // nobody called: the app has put it there
