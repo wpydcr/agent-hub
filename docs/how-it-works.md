@@ -12,7 +12,7 @@ This one rule keeps the plugin from setting itself off: **only somebody who give
 
 | Look | When |
 |---|---|
-| [At work](../prompts/course.md) | after 3 minutes of work, then 6, 12, 24 and 48 more, then once an hour |
+| [At work](../prompts/course.md) | after 3 minutes of work on what you said, then after every 12 minutes in which it did something |
 | [At a stop](../prompts/stop.md) | once after you have given it work; again each time it has worked for 3 minutes since. Reading files does not count |
 | [Project tree](../prompts/grow.md) | once an hour for each session that got something done |
 

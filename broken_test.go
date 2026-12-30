@@ -96,12 +96,12 @@ func TestGrowsAgainLater(t *testing.T) {
 func TestBrokenStateIsLogged(t *testing.T) {
 	st := onStage(t)
 	const says = "s1: what was written down about it"
-	change("claude", "s1", func(s *State) { s.Looks = 4 })
+	change("claude", "s1", func(s *State) { s.Fails = 4 })
 	change("claude", "s1", func(s *State) {})
 	if strings.Contains(logged(), says) {
 		t.Error("nothing was broken:", logged())
 	}
-	os.WriteFile(statePath("claude", "s1"), []byte(`{"Sum":"00000000","ID":"s1","Looks":4}`+"\n"), 0o600)
+	os.WriteFile(statePath("claude", "s1"), []byte(`{"Sum":"00000000","ID":"s1","Fails":4}`+"\n"), 0o600)
 	for range 2 {
 		change("claude", "s1", func(s *State) {})
 	}

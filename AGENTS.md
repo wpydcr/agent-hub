@@ -14,10 +14,10 @@ Whatever differs between the two hosts is in `claude.go` and `codex*.go`. Nothin
 Before you change something:
 
 1. Say which of the four parts it belongs to and what the user gets from it. If you cannot, leave it out.
-2. A session went wrong again? Change what the outsider sees or how it is asked. No new gate, no rule for one incident, nothing set off by words, names or counts.
+2. A session went wrong again? Find the part that let it through: what the outsider sees, when it is asked, or what comes of its answer. Change that part or take it out. No new gate, no rule or sentence for one incident, nothing set off by words, names or counts. A prompt changes only for samples that the old one gets wrong and the new one right, checked on others that nobody tuned it on.
 3. Text alone does not hold a session. What matters is held by a hook.
 4. What sessions read only gets shorter.
-5. Only somebody who gives work opens a new account for looks (`renew` in `state.go`). Nothing this program says, and nothing a session does because of it, may lead to a model call. A call counts before it is made.
+5. A model is asked only about what nobody has looked at yet: their words, or what the session did (`news` in `state.go`). Time only keeps the cost down. Nothing this program says is news. A call counts before it is made.
 6. Prompts, messages, page and comments are in English. The one line shown to the user is in their language. Quotes stay as they were said.
 7. This repository is public. Samples in code, tests, documents and commit messages are made up: no words of real users, no session ids, dates or paths from anybody's work.
 8. A protection has a test that fails when you take the protection out. Use samples from more than one line of work, with cases that must pass and cases that must not.

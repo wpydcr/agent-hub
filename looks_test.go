@@ -53,11 +53,12 @@ func TestOwnDoingsBuyNoLook(t *testing.T) {
 	})
 }
 
-func TestLooksGetFewer(t *testing.T) {
+// The longer it goes on about one message, the more it needs somebody to look: the pace stays. Only what it did is news, not the time.
+func TestLooksKeepTheirPace(t *testing.T) {
 	st := onStage(t)
 	st.types("Translate the cookbook")
-	for i, want := range []time.Duration{3, 6, 12, 24, 48, 60, 60} {
-		want *= time.Minute
+	want := lookFirst
+	for i := range 8 {
 		st.busyFor(want - 10*time.Second)
 		st.write("a.txt")
 		if n := st.asks(); n != i {
@@ -68,12 +69,26 @@ func TestLooksGetFewer(t *testing.T) {
 		if n := st.asks(); n != i+1 {
 			t.Fatalf("no look %d after %v of work", i, want)
 		}
+		want = lookAgain
+	}
+	change("claude", "s1", func(s *State) { s.Busy = 5 * lookAgain })
+	st.call("before", Call{Tool: "Read", Input: map[string]any{"file_path": filepath.Join(st.root, "b.txt")}})
+	if n := st.asks(); n != 8 {
+		t.Errorf("it did nothing since the last look, and somebody looked again: %d", n)
 	}
 	st.types("Leave out the desserts")
 	st.busyFor(lookFirst + time.Second)
 	st.write("c.txt")
-	if n := st.asks(); n != 8 {
-		t.Errorf("a new word of theirs starts it over: %d", n)
+	if n := st.asks(); n != 9 {
+		t.Errorf("a new word of theirs is looked at soon: %d", n)
+	}
+	began := strings.Count(logged(), "s1 work:")
+	st.call("interrupt", Call{})
+	st.busyFor(lookAgain + time.Second)
+	st.write("d.txt")
+	st.busy.Wait()
+	if n := st.asks(); n != 9 || strings.Count(logged(), "s1 work:") != began {
+		t.Errorf("they had stopped it, and somebody looked: %d\n%s", n, logged())
 	}
 }
 
@@ -133,7 +148,7 @@ func TestSentBackAgainOnlyAfterMoreWork(t *testing.T) {
 			t.Fatal("not sent back")
 		}
 		since := func(d time.Duration) { // it has changed something that long after the last look at a stop, and nobody looked meanwhile
-			change(st.h.name, "s1", func(s *State) { s.Ended, s.Active, s.Since, s.Busy = time.Time{}, time.Now().Add(-d), 0, -2*lookMost })
+			change(st.h.name, "s1", func(s *State) { s.Ended, s.Active, s.Since, s.Busy = time.Time{}, time.Now().Add(-d), 0, -2*lookAgain })
 			st.write("pump.txt")
 		}
 		for i := range 7 {
@@ -188,7 +203,7 @@ func TestUpdateAfterItWasSentBack(t *testing.T) {
 	st.write("pump.txt")
 	st.stop("It runs.")
 	b, _ := json.Marshal(st.state())
-	old := regexp.MustCompile(`"Stops":1,"Gaps":\[[^]]*\],"Since":\d+,"Looked":"[^"]*"`).ReplaceAllString(string(b), `"Judged":true`)
+	old := regexp.MustCompile(`"Looked":"[^"]*","Since":\d+,"Gaps":\[[^]]*\]`).ReplaceAllString(string(b), `"Judged":true`)
 	if !strings.Contains(old, "Judged") {
 		t.Fatal(old)
 	}
@@ -232,7 +247,7 @@ func TestStopsDoNotPutOffTheLookAtWork(t *testing.T) {
 	st.reply.Store(lacks("close by itself", "It stays open.", "Mend it."))
 	for i := range 3 {
 		st.write("gate.txt")
-		change("claude", "s1", func(s *State) { s.Since, s.Busy = lookMost+time.Second, s.Busy+61*time.Second })
+		change("claude", "s1", func(s *State) { s.Since, s.Busy = lookAgain+time.Second, s.Busy+61*time.Second })
 		if a := st.stop("It nearly closes."); a.Wake == "" {
 			t.Fatalf("stop %d: not sent back", i)
 		}
@@ -507,7 +522,7 @@ func TestUpdateInTheMiddleOfATurn(t *testing.T) {
 		}},
 		"codex": {onCodex, func(st *stage) { st.line(cxSaid(time.Now(), asked)) }},
 		"child": {onCodex, func(st *stage) {
-			st.line(cxObject{"type": "response_item", "timestamp": time.Now().Add(-lookMost), "payload": cxObject{"type": "function_call_output", "name": "create_thread",
+			st.line(cxObject{"type": "response_item", "timestamp": time.Now().Add(-lookAgain), "payload": cxObject{"type": "function_call_output", "name": "create_thread",
 				"output": "<codex_delegation>\n  <source_thread_id>the-owner</source_thread_id>\n  <input>" + asked + "</input>\n</codex_delegation>"}})
 			st.ran("cat prices.csv", strings.Repeat("bread 3\n", 1<<18)) // more than is read of a record that is new to us
 		}},

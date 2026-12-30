@@ -16,8 +16,8 @@ import (
 // All arbitrary, except that in real records people complained about circling after a median of 14 minutes: look well before that, and
 // early enough for work that somebody else could do not to have been done here already.
 const (
-	lookFirst  = 3 * time.Minute // of work, after somebody has given it something to do
-	lookMost   = time.Hour
+	lookFirst  = 3 * time.Minute  // of work, after somebody has given it something to do
+	lookAgain  = 12 * time.Minute // of work, while nobody has said anything new
 	saidKeep   = 20
 	saidMax    = 3000
 	saidAge    = 72 * time.Hour
@@ -208,10 +208,9 @@ func before(h host, c Call) (a Answer) {
 		if what != "read" && what != "question" {
 			s.Acted = s.Used
 		}
-		if look = !s.Cut && !s.Word.IsZero() && s.Busy > gap(s.Looks) && time.Since(s.Looking) > lookingMax; look {
+		if look = !s.Cut && s.news(s.Looking, s.Busy, lookFirst, lookAgain); look {
 			// It counts from now on. Whoever looks may fail or be killed, and that must not set off the next one.
 			s.Looking, s.Busy = s.Used, 0
-			s.Looks++
 		}
 		if s.Advice != "" {
 			a.Tell, a.Show = s.Advice, s.Tells
@@ -334,7 +333,7 @@ func stopped(h host, c Call) (a Answer) {
 			}
 		}
 	}
-	if !due && !told && s.Stops > 0 && s.Acted.After(s.Looked) {
+	if !due && !told && s.Looked.After(s.Word) && s.Acted.After(s.Looked) {
 		note(fmt.Sprintf("%s stop: not looked at, after %s of work since the last look at one", s.name(), span(s.Since)))
 	}
 	if s = readState(statePath(h.name, c.Session)); s.grows() {

@@ -128,7 +128,7 @@ func TestOffersAreRemembered(t *testing.T) {
 		st.worked("Plan the wedding")
 		st.course.Store(`{"in_hand":[{"what":"The seating","course":"on its way"}],"share":[{"result":"Compare the six caterers","who":"helper","can_start":true}]}`)
 		look := func() string {
-			change(st.h.name, "s1", func(s *State) { s.Busy = 2 * lookMost })
+			change(st.h.name, "s1", func(s *State) { s.Busy = 2 * lookAgain })
 			st.write("seating.md")
 			st.busy.Wait()
 			return section(st.asked.Load().(string), "What it was told before that others could do")

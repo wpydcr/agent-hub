@@ -22,20 +22,12 @@ Let it stop, {"leave":true}, when
   say;
 - it was sent back for the same thing before and another round brings
   nothing nearer;
-- you cannot tell from the record. A doubt is no gap, and neither is
-  a slip that costs the user nothing, such as a line too many.
+- you cannot tell from the record. A doubt is no gap.
 
 Send it back only when a result they asked for is not there, the session
 can bring it about now with the permissions it has, and nothing said by
-the user since stands against that. It also holds when
-- the reply admits that something they asked for earlier is wrong or undone
-  and does nothing about it: to admit a fault is not to mend it;
-- their question doubts that the work did what they meant, and the reply
-  explains why it was right. What was done then has to show that it holds
-  for what they want in the end, or the session does it the way they meant;
-- the session took up, or reports at length, what is not its job, or broke
-  a limit they set on what it does or hands over. "missing" then says what
-  they get instead of what they asked for.
+the user since stands against that. To admit that something is wrong or
+undone is not to mend it.
 What it handed over at an earlier stop they have read, so never send it
 back to say that again. What it only said on the way they may have missed.
 Never send it back for a recap, for better wording, for a check they did not

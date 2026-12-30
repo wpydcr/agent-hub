@@ -28,7 +28,6 @@ var stopPrompt string
 // answers still come within two minutes: whoever gives up before that has paid for a look and lost it.
 const (
 	answerMax  = 3 * time.Minute
-	lookingMax = answerMax + time.Minute // whoever looks for longer is gone
 	advisedMax = 3
 	sharedMax  = 8
 	gapsMax    = 6
@@ -159,10 +158,8 @@ func lookAt(h host, id string) {
 	evs, err := readHere(h, s.Record)
 	s.sees(h, evs)
 	t := readTree(s.Root)
-	// One that has stopped only until its helpers are back goes on in a moment, and gets the advice then.
-	moved := func(now State) bool {
-		return now.Cut || !now.Ended.IsZero() && !now.Waits || !now.Word.Equal(s.Word)
-	}
+	// Only they can make it void. One that has stopped may go on, and gets the advice then. If they speak first, renew takes it away.
+	moved := func(now State) bool { return now.Cut || !now.Word.Equal(s.Word) }
 	var c Course
 	if err == nil {
 		m := s.material(evs, t)
@@ -170,15 +167,11 @@ func lookAt(h host, id string) {
 	}
 	outcome := "overtaken"
 	s, _ = change(h.name, id, func(now *State) {
-		now.Looking = time.Time{}
 		if err != nil && !errors.Is(err, errStale) {
 			outcome = now.failed(err)
 			return
 		}
 		if moved(*now) || err != nil {
-			if now.Word.Equal(s.Word) { // it told nobody anything, so the next one is not to come later for it
-				now.Looks = max(0, now.Looks-1)
-			}
 			return
 		}
 		now.Fails, now.Why, now.Saw, now.Up, now.Boss, now.Root = 0, "", began, s.Up, s.Boss, s.Root
@@ -271,7 +264,6 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 	_, bad := change(h.name, s.ID, func(now *State) {
 		if mine = now.due() && !moved(*now); mine {
 			now.Since, now.Looked = 0, time.Now()
-			now.Stops++
 		}
 	})
 	if !mine || bad != nil {
@@ -304,7 +296,7 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 			outcome = "let go"
 			return
 		}
-		if now.Missing = short(v.Missing, 300, 0); slices.Contains(now.Sent, v.source) && !s.wentOn() {
+		if now.Missing = short(v.Missing, 300, 0); slices.Contains(now.Sent, v.source) && !s.wentOn(s.Looked, s.Since, lookFirst) {
 			outcome = "let go, with this missing that it was sent back for and did not go on with: " + now.Missing
 			return
 		}

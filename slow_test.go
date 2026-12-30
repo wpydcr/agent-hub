@@ -44,8 +44,8 @@ func TestThereIsTimeForASlowAnswer(t *testing.T) {
 	if stop := file.Hooks["Stop"][0].Hooks[0]; claude.stop < slow || claude.stop > time.Duration(stop.Timeout-5)*time.Second {
 		t.Errorf("Claude Code waits %d s for the hook, and the gate %v for the answer", stop.Timeout, claude.stop)
 	}
-	if answerMax < slow || lookingMax <= answerMax {
-		t.Errorf("an answer has %v, and after %v somebody else looks", answerMax, lookingMax)
+	if answerMax < slow {
+		t.Errorf("an answer has %v", answerMax)
 	}
 }
 
