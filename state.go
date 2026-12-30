@@ -129,7 +129,6 @@ type State struct {
 	Gaps    []string      `json:",omitempty"` // what was missing each time it was sent back since then
 	Shared  []string      `json:",omitempty"` // what it was told since then that others could do
 	Saw     time.Time     // up to when somebody has seen what it did
-	Sent    []string      `json:",omitempty"` // messages it was sent back for, by their sums
 
 	Advice  string    // for its next action
 	Tells   string    // the same for the user, in one line

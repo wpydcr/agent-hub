@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -179,14 +178,6 @@ func TestSentBackAgainOnlyAfterMoreWork(t *testing.T) {
 		if a := st.stop("I read it for two hours."); a.Wake != "" || st.asks() != n {
 			t.Errorf("reading alone brought another look: %+v", a)
 		}
-		st.types("What does the pump cost?")
-		st.ran("cat pump.txt", "40")
-		if a := st.stop("40."); a.Wake != "" {
-			t.Errorf("sent back though it did nothing since: %s", a.Wake)
-		}
-		if s := st.state(); s.Missing == "" {
-			t.Error("nobody can see what is missing")
-		}
 		st.types("Now paint it")
 		since(4 * time.Minute)
 		if st.stop("Painted."); strings.Contains(st.asked.Load().(string), "What it was sent back for") {
@@ -195,26 +186,40 @@ func TestSentBackAgainOnlyAfterMoreWork(t *testing.T) {
 	})
 }
 
-// The version before did not count. One that it has sent back is looked at when it stops the next time.
-func TestUpdateAfterItWasSentBack(t *testing.T) {
-	st := onStage(t)
-	st.types("Repair the pump and write down what was wrong")
-	st.reply.Store(lacks("write down what was wrong", "Nothing says what was wrong.", "Write it down."))
-	st.write("pump.txt")
-	st.stop("It runs.")
-	b, _ := json.Marshal(st.state())
-	old := regexp.MustCompile(`"Looked":"[^"]*","Since":\d+,"Gaps":\[[^]]*\]`).ReplaceAllString(string(b), `"Judged":true`)
-	if !strings.Contains(old, "Judged") {
-		t.Fatal(old)
-	}
-	os.WriteFile(statePath("claude", "s1"), []byte(old+"\n"), 0o600)
-	if a := st.stop("It runs."); a.Wake != "" {
-		t.Error("it did nothing and was sent back")
-	}
-	st.write("pump.txt")
-	change("claude", "s1", func(s *State) { s.Since = 4 * time.Minute })
-	if a := st.stop("It runs better."); a.Wake == "" {
-		t.Error("it stopped without it again and nobody sent it back")
+// They write again, the session only answers, and what they asked for before is still not there. Whether that counts is for whoever has
+// looked to say. What it did since an earlier look says nothing about it: that one may have let it go, and it had seconds to answer in.
+func TestTheirNextWordCanSendItBackForAnEarlierOne(t *testing.T) {
+	missing := lacks("write down what was wrong", "Nothing says what was wrong.", "Write it down.")
+	for name, before := range map[string][]string{"sent back": {missing}, "sent back, then let go": {missing, letGo}} {
+		t.Run(name, func(t *testing.T) {
+			onHosts(t, func(t *testing.T, st *stage) {
+				st.types("Repair the pump and write down what was wrong")
+				for _, reply := range before {
+					change(st.h.name, "s1", func(s *State) { s.Ended, s.Active, s.Since = time.Time{}, time.Now().Add(-lookFirst-time.Second), 0 })
+					st.write("pump.txt")
+					st.reply.Store(reply)
+					if a := st.stop("It runs."); (a.Wake != "") != (reply == missing) {
+						t.Fatalf("this is not the case to try: %+v", a)
+					}
+				}
+				for _, word := range []string{"What are you doing?", "Is that the old pump?"} {
+					st.types(word)
+					st.reply.Store(missing)
+					if a := st.stop("I got lost. Nobody knows yet what was wrong."); !strings.Contains(a.Wake, "Write it down.") {
+						t.Errorf("%s: whoever looked said that it has to go on, and it was let go: %+v", word, a)
+					}
+					n := st.asks()
+					if a := st.stop("I got lost."); a.Wake != "" || st.asks() != n {
+						t.Errorf("%s: it did nothing about it and was asked for it twice", word)
+					}
+					st.types(word + " Tell me.")
+					st.reply.Store(letGo)
+					if a := st.stop("The new one."); a.Wake != "" {
+						t.Errorf("nothing was missing by whoever looked, and it was sent back: %s", a.Wake)
+					}
+				}
+			})
+		})
 	}
 }
 
@@ -292,7 +297,7 @@ func TestLateVerdictIsDropped(t *testing.T) {
 			if got, want := a.Wake != "", name == "nothing moved"; got != want {
 				t.Errorf("sent back: %v", got)
 			}
-			if name != "nothing moved" && len(st.state().Sent) != 0 {
+			if name != "nothing moved" && len(st.state().Gaps) != 0 {
 				t.Error("it counts as told and nobody was")
 			}
 		})

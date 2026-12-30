@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -241,9 +240,8 @@ func (s *State) sees(h host, evs []Event) {
 // verdict is what the outsider finds open at a stop. Whether the session may stop is not for it to say: asked for a yes or no it said
 // yes without looking. It has to show each gap in two passages and say who has to move, and the rest follows from that.
 type verdict struct {
-	Job    string
-	Open   []gap
-	source string // the message that asks for the first of them, by its sum
+	Job  string
+	Open []gap
 }
 
 type gap struct {
@@ -266,17 +264,11 @@ func (v *verdict) read(raw string, given []Event, record string) error {
 		}
 		claimed = true
 		g.What, g.Next = oneLine(g.What), oneLine(g.Next)
-		source := ""
-		for _, e := range given {
-			if directQuote(e.Text, strings.TrimSpace(g.Quote)) {
-				source = fmt.Sprintf("%.12x", sha256.Sum256([]byte(e.Text)))
-			}
-		}
+		asked := slices.ContainsFunc(given, func(e Event) bool { return directQuote(e.Text, strings.TrimSpace(g.Quote)) })
 		line := squeeze(g.Line)
-		if g.What == "" || g.Next == "" || source == "" || line == "" || !strings.Contains(record, line) {
+		if g.What == "" || g.Next == "" || !asked || line == "" || !strings.Contains(record, line) {
 			continue
 		}
-		v.source = firstOf(v.source, source)
 		v.Open = append(v.Open, g)
 	}
 	if claimed && len(v.Open) == 0 {
@@ -309,7 +301,7 @@ func (v verdict) sendBack() string {
 
 // judged looks at a stop. Nobody else is asked about it from then on, and the verdict holds only while the session stands where it stood.
 // No hook comes again for a session that has stopped. So where no answer can be got, this one waits and asks again for as long as it may.
-// What they said in one message sends a session back again only when it has gone on with the work in between.
+// It is not asked for the same thing twice: a stop is looked at only when they have spoken or it has worked on since the last look, see due.
 func judged(h host, c Call, s State, evs []Event, last string, err error, until time.Time, over func() bool) (a Answer) {
 	moved := func(now State) bool {
 		return now.Cut || !now.Ended.Equal(s.Ended) || !now.Word.Equal(s.Word) || over()
@@ -374,11 +366,7 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 			outcome = "let go"
 			return
 		}
-		if slices.Contains(now.Sent, v.source) && !s.wentOn(s.Looked, s.Since, lookFirst) {
-			outcome = "let go, with this missing that it was sent back for and did not go on with: " + now.Missing
-			return
-		}
-		now.Sent, now.Ended = append(now.Sent, v.source), time.Time{}
+		now.Ended = time.Time{}
 		now.Gaps = append(now.Gaps, clock(began)+" "+now.Missing)
 		now.Gaps = now.Gaps[max(0, len(now.Gaps)-gapsMax):]
 		outcome = "sent back for " + now.Missing
