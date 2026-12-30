@@ -497,7 +497,7 @@ func TestVerdictNeedsBothPassages(t *testing.T) {
 		"without what is there": {with(cxObject{"what": " "}), 0, true},
 	} {
 		var v verdict
-		if err := v.read(c.raw, given, record); (err != nil) != c.bad || len(v.Open) != c.back {
+		if err := v.read(c.raw, given, record, ""); (err != nil) != c.bad || len(v.Open) != c.back {
 			t.Errorf("%s: %v, %+v", name, err, v)
 		}
 	}

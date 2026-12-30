@@ -46,6 +46,18 @@ most to them. For each:
 - "outside": true when that step publishes, sends, pays, deletes for good or
   changes who can see something.
 
+"asks": what the last reply leaves to them, to choose, allow, supply, judge,
+find out or do, here or in another session. Not an offer that nothing waits
+for, and where another session launched this one, not what is left for that
+session to do with the result. For each, "ask" copied exactly, short, and
+"whose" it is:
+  "theirs": as with "user" above.
+  "session": their words have already asked for it, "quote", copied exactly,
+  or the session can find it out or do it by itself. "next": how it begins.
+  "elsewhere": it is what another session or project waits for, and none of
+  their words gave this session the work there. That it watches that session
+  or was told of it does not make it this job.
+
 Answer with one JSON object and nothing else. "job", "what" and "next" are
 in the user's language.
-{"job":"","open":[{"what":"","quote":"","line":"","turn":"session | user | others | nobody","next":"","outside":false}]}
+{"job":"","open":[{"what":"","quote":"","line":"","turn":"session | user | others | nobody","next":"","outside":false}],"asks":[{"ask":"","whose":"theirs | session | elsewhere","quote":"","next":""}]}
