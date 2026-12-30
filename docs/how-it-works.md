@@ -36,7 +36,7 @@ It also goes through what the last reply asks of you, and says of each thing who
 
 The reviewer also says of each gap whether one more step may close it, or whether it goes round after round because nobody knows yet what causes it or which way works. For the first kind the session reads the next step. For the second it reads none, because it would do that step itself: it is to give the whole direction to a child session, or back to the one that has been at it, and to check what comes back. This is only for a main session in an app that can open sessions. If it may not open one without you, it is to offer it to you. If you want the work done in this session, it stays there.
 
-It is sent back again only when it has worked on in between, or you have written again, and another round can bring the result nearer. If it does nothing, it may stop. A stop after some work that nobody looked at stands in the log.
+It is sent back again only when it has worked on in between, or you have written again, and another round can bring the result nearer. If it does nothing, it may stop. Of a stop that nobody looked at, the log says why.
 
 A session that was launched may stop although something is missing, because what could be tried was tried, or because it waits for a word. What to do then is for the session that gave the work. If that one only passes the report on, it has done no work, and nobody would be at it any more. So its next stop is looked at too, once for each such stop of the other one. If the other one has only just stopped, this look waits up to 20 seconds for what comes of the look at that. It does not see one that stops later than the session that launched it and sends no word after that.
 

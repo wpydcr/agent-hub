@@ -295,17 +295,22 @@ func stopped(h host, c Call) (a Answer) {
 			s.Ended = time.Now()
 		}
 	})
+	skipped := func(why string) { note(s.name() + " stop: not looked at, " + why) }
 	if s.Cut {
-		note(s.name() + " stop: not looked at, as the user had stopped it and nobody has given it work since")
+		skipped("as the user had stopped it and nobody has given it work since")
 	}
 	if s.Cut || c.lost != nil && *c.lost != nil {
 		return a
 	}
 	if out { // the host gets it going again when they are done. What it hands over then is what counts
+		var names []string
+		for _, j := range c.Running {
+			if j.File != "" {
+				names = append(names, j.name())
+			}
+		}
+		skipped("as helpers are out: " + short(strings.Join(names, ", "), 300, 0))
 		return a
-	}
-	if s.Word.IsZero() && !s.Used.IsZero() { // a script may have started it. If not, this is the only trace
-		note(s.name() + " stop: not looked at, as nobody is known to have given it work")
 	}
 	// One that it launched often stops a moment before it does. If that one is sent back, there is nothing to look at here.
 	for s.handed(State.judging) && !over() {
@@ -330,15 +335,29 @@ func stopped(h host, c Call) (a Answer) {
 				note(now.name() + " stop: told to wait for " + names)
 				return Answer{Wake: "agent-hub: you have helpers out (" + names + "), and nothing here gets you going again when they hand back. Wait for them with `" + h.wait + "`, or stop those you do not need any more. Do not answer this."}
 			}
-		case due && !overtaken(evs, last):
+			skipped("as helpers are out: " + names)
+		case due && overtaken(evs, last):
+			told = true
+			skipped("as they had written again")
+		case due:
 			a = judged(h, c, s, evs, last, err, began.Add(h.stop), over)
 			if strings.Contains(h.shows, c.Event) { // it may never have a next action to say it at
 				seen(h, c, func(now *State) { a.Show, now.Why = now.unchecked(), "" })
 			}
 		}
 	}
-	if !due && !told && s.Looked.After(s.Word) && s.Acted.After(s.Looked) {
-		note(fmt.Sprintf("%s stop: not looked at, after %s of work since the last look at one", s.name(), span(s.Since)))
+	if !due && !told {
+		switch { // without a line it reads as if the hook had not run
+		case s.Used.IsZero():
+			skipped("as it has used no tool")
+		case s.Word.IsZero(): // a script may have started it. If not, this is the only trace
+			skipped("as nobody is known to have given it work")
+		case !s.Asked.Before(s.Ended): // another hook of a stop that has its line
+		case s.Acted.After(s.Looked):
+			skipped("after " + span(s.Since) + " of work since the last look at one")
+		default:
+			skipped("as it has done nothing since the last look at one")
+		}
 	}
 	if s = readState(statePath(h.name, c.Session)); s.grows() {
 		launch("grow", h.name, s.ID)
