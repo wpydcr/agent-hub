@@ -40,11 +40,13 @@ type Material struct {
 	Looked  time.Time // when somebody last looked at what the session does
 	Below   []string  // at a stop: how the sessions it launched are doing
 	Running []string  // at a stop: commands still going
+	Gaps    []string  // what it was sent back for since they last spoke
+	Shared  []string  // what it was told since then that others could do
 }
 
 // material is what there is to say about a session at any look.
 func (s State) material(evs []Event, t Tree) Material {
-	return Material{Events: evs, Project: projectContext(s, t), Dir: firstOf(s.Dir, s.Root), Child: s.Up != "" || task(evs) != nil, Looked: s.Saw}
+	return Material{Events: evs, Project: projectContext(s, t), Dir: firstOf(s.Dir, s.Root), Child: s.Up != "" || task(evs) != nil, Looked: s.Saw, Gaps: s.Gaps, Shared: s.Shared}
 }
 
 var (
@@ -615,23 +617,40 @@ func (m Material) base() *sections {
 
 func (m Material) atWork(before []string) string {
 	b := m.base()
-	b.add("What it handed over each time it stopped since they last spoke, oldest first (its own words, no evidence)", stands(m.Events)...)
+	b.add(toldThem, stands(m.Events, 8, 2500, "")...) // both arbitrary
 	b.add("What was said to it from outside before (no evidence)", before...)
-	b.add("Now", "The session is at work and has handed over nothing yet.")
+	b.add("What it was told before that others could do. What it did send out stands under delegated work", m.Shared...)
+	b.add("Now", "The session is at work.")
 	return b.String()
 }
 
-// stands is where the work stood each time the session stopped and went on without a new word of theirs. What it did last does not
-// show that every round ends with the same fault in another place. The end of a reply is where it says what is still wrong.
-func stands(evs []Event) (list []string) {
+const toldThem = "What it has said since it was last given something to do, oldest first. They have read what it said at a stop; an app may fold away what it said on the way. Its own words, no evidence"
+
+// stands is what they have been told since their last word: the reply each time the session stopped and went on, so many of them, and
+// what it said on the way, as far as there is room. What it did last does not show that every round ends with the same fault in another
+// place, and what it handed over on the way is not to be asked for again. The end of a reply is where it says what is still wrong.
+func stands(evs []Event, replies, room int, last string) (list []string) {
 	given := assignments(evs)
 	for _, e := range slices.Backward(evs) {
-		if len(given) > 0 && e == given[len(given)-1] || len(list) == 8 { // arbitrary
+		if len(given) > 0 && e == given[len(given)-1] {
 			break
 		}
-		if e.Kind == "say" && e.OK != nil && *e.OK {
-			list = append(list, clock(e.At)+" "+short(linked.ReplaceAllString(e.Text, "$1"), 250, 550))
+		text := linked.ReplaceAllString(e.Text, "$1")
+		switch {
+		case e.Kind != "say" || strings.TrimSpace(e.Text) == "" || strings.TrimSpace(e.Text) == strings.TrimSpace(last):
+			continue
+		case e.OK != nil && *e.OK:
+			if replies--; replies < 0 {
+				continue
+			}
+			text = "at a stop: " + short(text, 250, 550)
+		default:
+			text = "on the way: " + short(text, 220, 80)
+			if room -= len([]rune(text)); room < 0 {
+				continue
+			}
 		}
+		list = append(list, clock(e.At)+" "+text)
 	}
 	slices.Reverse(list)
 	return list
@@ -640,11 +659,14 @@ func stands(evs []Event) (list []string) {
 // linked is a link or a picture in a reply: where it leads takes more room than what it says.
 var linked = regexp.MustCompile(`!?\[([^\]]*)\]\([^)]*\)`)
 
-// atStop: the reply may not be in the record yet. An empty one is empty, and no earlier one takes its place.
+// atStop: the reply may not be in the record yet. An empty one is empty, and no earlier one takes its place. But they have read the
+// earlier ones, and it may have been told to wait and not to answer.
 func (m Material) atStop(last string) string {
 	b := m.base()
 	b.add("Sessions that this one has launched", m.Below...)
 	b.add("Commands still going. One that ends gets the session going again.", m.Running...)
+	b.add(toldThem, stands(m.Events, 3, 1200, last)...) // both arbitrary
+	b.add("What it was sent back for since they last spoke, oldest first", m.Gaps...)
 	b.add("The last reply", firstOf(short(last, replyMax*3/4, replyMax/4), "(it stopped without a word)"))
 	b.add("Now", "The session has stopped.")
 	return b.String()

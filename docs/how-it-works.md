@@ -13,24 +13,24 @@ This one rule keeps the plugin from setting itself off: **only somebody who give
 | Look | When |
 |---|---|
 | [At work](../prompts/course.md) | after 3 minutes of work, then 6, 12, 24 and 48 more, then once an hour |
-| [At a stop](../prompts/stop.md) | once after you have given it work; again when it has worked for 3 minutes since, then 6 and so on in the same way. Reading files does not count |
+| [At a stop](../prompts/stop.md) | once after you have given it work; again each time it has worked for 3 minutes since. Reading files does not count |
 | [Project tree](../prompts/grow.md) | once an hour for each session that got something done |
 
-Your next message starts the first two rows over. A look counts before the model is asked, so one that fails or comes too late is not repeated. A session that only talked and used no tool is not looked at. `~/.agent-hub/log.txt` has the tokens of every call.
+Your next message starts the first row over and gives the second a new look at once. A look counts before the model is asked, so one that fails or comes too late is not repeated. A session that only talked and used no tool is not looked at. `~/.agent-hub/log.txt` has the tokens of every call.
 
 ## The look at work
 
-It asks where each thing the session has in hand leads: to the result, against your words, or nowhere. It also gets what the session handed over each time it stopped since you last spoke, which shows when every round mends one place and spoils another. It speaks up only when something is off its way. It can also name work that somebody else could do at the same time:
+It asks where each thing the session has in hand leads: to the result, against your words, or nowhere. What fills its time or its reports and is somebody else's job counts as nowhere. It also gets what the session has said since you last spoke, which shows when every round mends one place and spoils another. It speaks up only when something is off its way. It can also name work that somebody else could do at the same time:
 
 - The main session keeps planning, decisions, putting it together and the last check.
-- A child session gets a direction that needs its own history.
+- A child session gets a direction: a part that goes round after round.
 - A subagent gets a bounded task with a result that can be checked.
 
-The session gets the advice once, at its next action. It is dropped when you write or press stop first. Advice launches nothing and permits nothing.
+The session gets the advice once, at its next action. It is dropped when you write or press stop first. Advice launches nothing and permits nothing. Whoever keeps such work is asked to tell you why, and the next look learns what was named before.
 
 ## The look at a stop
 
-The reviewer reads your messages, what was done, what came of it and the last reply. To send the session back it must copy the words that ask for the missing result, say what is missing and name a step that is possible now. The program checks that the words are in a message that gives this session work. The same message sends it back again only when it has worked on in between. If it does nothing, it may stop.
+The reviewer reads your messages, what was done, what came of it, what the session has said since you last spoke, what it was sent back for since then, and the last reply. To send the session back it must copy the words that ask for the missing result, say what is missing and name a step that is possible now. The program checks that the words are in a message that gives this session work. The same message sends it back again only when it has worked on in between and another round can bring the result nearer. If it does nothing, it may stop. A stop after some work that nobody looked at stands in the log.
 
 It keeps quiet when you have stopped the session, when you or the session has moved on, when helpers are still out, and when anything goes wrong. Quiet does not mean that all is there.
 

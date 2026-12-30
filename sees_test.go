@@ -223,6 +223,7 @@ func TestLooksAreKept(t *testing.T) {
 		t.Fatal("what it read or what it said is not there, or a key is:", l)
 	}
 	for range looksMax {
+		time.Sleep(3 * time.Millisecond) // the clock of Windows takes that long to move on, and the name goes by it
 		keep("looks", st.state(), "All is well.")
 	}
 	if l := kept(); len(l) != looksMax || strings.Contains(strings.Join(l, "\n"), "The lease is still not signed.") {

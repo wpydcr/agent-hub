@@ -151,6 +151,26 @@ func TestLateLookIsDropped(t *testing.T) {
 	}
 }
 
+// A look that was called off because the session has stopped is no failure. They were told that nobody answered in time.
+func TestLookCalledOffIsNoFailure(t *testing.T) {
+	onHosts(t, func(t *testing.T, st *stage) {
+		st.worked("Move the clinic")
+		asked := make(chan struct{})
+		st.h.ask = func(ctx context.Context, _ State, _, _, _, _ string) (string, error) {
+			close(asked)
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		st.works("sign.svg")
+		<-asked
+		st.call("stop", Call{Text: "Done.", Running: []Job{{What: "ask the landlord", File: "h1"}}})
+		st.busy.Wait()
+		if s := st.state(); s.Fails != 0 || s.Why != "" {
+			t.Errorf("%d failures, %q", s.Fails, s.Why)
+		}
+	})
+}
+
 // They have pressed stop. Whatever is missing, nobody looks, nothing gets it going again, and nobody nags them.
 func TestTheyPressedStop(t *testing.T) {
 	for _, pressed := range []bool{true, false} {

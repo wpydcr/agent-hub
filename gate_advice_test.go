@@ -122,6 +122,31 @@ func TestActionDoesNotWait(t *testing.T) {
 	}
 }
 
+// Work that others could do was named and the session kept it. Whoever looks next learns that. Once the user speaks it is over.
+func TestOffersAreRemembered(t *testing.T) {
+	onHosts(t, func(t *testing.T, st *stage) {
+		st.worked("Plan the wedding")
+		st.course.Store(`{"in_hand":[{"what":"The seating","course":"on its way"}],"share":[{"result":"Compare the six caterers","who":"helper","can_start":true}]}`)
+		look := func() string {
+			change(st.h.name, "s1", func(s *State) { s.Busy = 2 * lookMost })
+			st.write("seating.md")
+			st.busy.Wait()
+			return section(st.asked.Load().(string), "What it was told before that others could do")
+		}
+		if in := look(); strings.Contains(in, "caterers") {
+			t.Fatal("it was told before anybody looked:", in)
+		}
+		if in := look(); !strings.Contains(in, "helper: Compare the six caterers") {
+			t.Errorf("nobody can see that it was told: %q", in)
+		}
+		st.types("Now the flowers")
+		st.write("flowers.md")
+		if s := st.state(); len(s.Shared) > 0 {
+			t.Error("they spoke, and it still stands:", s.Shared)
+		}
+	})
+}
+
 // Only what is off its way is spoken about, and what stands against them needs their own words.
 func TestAdviceOnlySpeaksAboutAProblem(t *testing.T) {
 	evs := []Event{{Kind: "user", Text: "Deliver printed menus. No musicians, please."}, {Kind: "peer", From: "the-baker", Text: "No candles"}}
@@ -172,7 +197,7 @@ func TestAdviceFiltersUnavailableAndDuplicateWork(t *testing.T) {
 		if strings.Count(text, "Arrange the ovens") != 1 || !strings.Contains(text, "They fit through the door") || !strings.Contains(text, "- subagent: Count the trays") || strings.Count(text, "\n- ") != 2 {
 			t.Errorf("tool %q: %s", tool, text)
 		}
-		for _, want := range []string{role, "without chat history", "permitted", "confirmed launches", "locally"} {
+		for _, want := range []string{role, "without chat history", "permitted", "tell the user in one line why you keep it"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("tool %q: missing %q in %s", tool, want, text)
 			}

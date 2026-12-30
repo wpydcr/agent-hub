@@ -121,8 +121,9 @@ func TestFailedLookCounts(t *testing.T) {
 	}
 }
 
-// Only what it did since it was sent back can send it back again, and that takes twice as long each time. Neither stopping again nor
-// reading nor a word that asks for nothing new does.
+// Only what it did since it was sent back can send it back again. Neither stopping again nor reading nor a word that asks for nothing
+// new does. But the span stays the same: whoever goes on round after round has something new to show each time. What it was sent back
+// for before stands there, so that it is not kept at the same thing for nothing.
 func TestSentBackAgainOnlyAfterMoreWork(t *testing.T) {
 	onHosts(t, func(t *testing.T, st *stage) {
 		st.types("Repair the pump and write down what was wrong")
@@ -135,13 +136,16 @@ func TestSentBackAgainOnlyAfterMoreWork(t *testing.T) {
 			change(st.h.name, "s1", func(s *State) { s.Ended, s.Active, s.Since, s.Busy = time.Time{}, time.Now().Add(-d), 0, -2*lookMost })
 			st.write("pump.txt")
 		}
-		for i, want := range []time.Duration{3 * time.Minute, 6 * time.Minute, 12 * time.Minute, 24 * time.Minute, 48 * time.Minute, time.Hour, time.Hour} {
+		for i := range 7 {
 			n := st.asks()
-			since(want - 5*time.Second)
+			since(lookFirst - 5*time.Second)
 			if a := st.stop("It runs well."); a.Wake != "" || st.asks() != n {
 				t.Fatalf("back %d came too early: %+v", i+2, a)
 			}
-			since(want + time.Second)
+			if b, _ := os.ReadFile(filepath.Join(filepath.Dir(liveDir()), "log.txt")); !strings.Contains(string(b), "not looked at") {
+				t.Fatal("it did something and stopped, nobody looked, and nothing says so")
+			}
+			since(lookFirst + time.Second)
 			if i%2 == 0 { // which of their words the reviewer quotes makes no difference
 				st.reply.Store(lacks("Repair the pump", "The pump drips.", "Mend it."))
 			} else {
@@ -149,6 +153,9 @@ func TestSentBackAgainOnlyAfterMoreWork(t *testing.T) {
 			}
 			if a := st.stop("It runs better."); a.Wake == "" || st.asks() != n+1 {
 				t.Fatalf("it went on and stopped without it, and nobody sent it back a time %d", i+2)
+			}
+			if before := section(st.asked.Load().(string), "What it was sent back for"); !strings.Contains(before, "Nothing says what was wrong.") || i > 0 && !strings.Contains(before, "The pump drips.") {
+				t.Fatalf("whoever looks does not learn what it was sent back for: %q", before)
 			}
 		}
 		n := st.asks()
@@ -165,9 +172,10 @@ func TestSentBackAgainOnlyAfterMoreWork(t *testing.T) {
 		if s := st.state(); s.Missing == "" {
 			t.Error("nobody can see what is missing")
 		}
+		st.types("Now paint it")
 		since(4 * time.Minute)
-		if a := st.stop("It runs best."); a.Wake == "" {
-			t.Error("they spoke, and the spans did not start over")
+		if st.stop("Painted."); strings.Contains(st.asked.Load().(string), "What it was sent back for") {
+			t.Error("they spoke, and what was missing before still counts")
 		}
 	})
 }
@@ -180,7 +188,7 @@ func TestUpdateAfterItWasSentBack(t *testing.T) {
 	st.write("pump.txt")
 	st.stop("It runs.")
 	b, _ := json.Marshal(st.state())
-	old := regexp.MustCompile(`"Stops":1,"Since":\d+,"Looked":"[^"]*"`).ReplaceAllString(string(b), `"Judged":true`)
+	old := regexp.MustCompile(`"Stops":1,"Gaps":\[[^]]*\],"Since":\d+,"Looked":"[^"]*"`).ReplaceAllString(string(b), `"Judged":true`)
 	if !strings.Contains(old, "Judged") {
 		t.Fatal(old)
 	}
@@ -195,8 +203,8 @@ func TestUpdateAfterItWasSentBack(t *testing.T) {
 	}
 }
 
-// Once all is there, or when nobody could look, the spans get longer all the same.
-func TestLooksAtStopsGetFewer(t *testing.T) {
+// Once all is there, or when nobody could look, a few seconds of work bring no other look. Three minutes do.
+func TestShortWorkBringsNoLookAtTheStop(t *testing.T) {
 	for name, reply := range map[string]string{"fine": `{"leave":true}`, "failed": ""} {
 		t.Run(name, func(t *testing.T) {
 			st := onStage(t)
@@ -205,12 +213,12 @@ func TestLooksAtStopsGetFewer(t *testing.T) {
 			st.write("pump.txt")
 			st.stop("It runs.")
 			st.reply.Store(reply)
-			for i, want := range []int{2, 2, 3, 3, 3} {
+			for i, want := range []int{1, 1, 2, 2, 2, 3} {
 				st.write("notes.txt")
-				change("claude", "s1", func(s *State) { s.Since, s.Busy = s.Since+4*time.Minute, 0 })
+				change("claude", "s1", func(s *State) { s.Since, s.Busy = s.Since+70*time.Second, 0 })
 				st.stop("The seal was worn. It is in notes.txt.")
 				if n := st.asks(); n != want {
-					t.Errorf("%d minutes on: %d looks and not %d", 4*(i+1), n, want)
+					t.Errorf("%d times 70 seconds on: %d looks and not %d", i+1, n, want)
 				}
 			}
 		})

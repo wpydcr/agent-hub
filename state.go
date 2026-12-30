@@ -124,6 +124,8 @@ type State struct {
 	Looks   int           // looks at it at work since then
 	Busy    time.Duration // how long it has been at work since the last one, or since then
 	Stops   int           // looks at a stop since then. Neither kind puts the other off: they ask different things
+	Gaps    []string      `json:",omitempty"` // what was missing each time it was sent back since then
+	Shared  []string      `json:",omitempty"` // what it was told since then that others could do
 	Since   time.Duration // how long it has been at work since the last of these, whoever has spoken meanwhile
 	Looked  time.Time     // when that was
 	Looking time.Time     // since when somebody looks at its work
@@ -192,7 +194,7 @@ func outline(t Tree, all []State) string {
 func (s *State) renew(at time.Time) {
 	if at.After(s.Word) {
 		s.Word, s.Looks, s.Busy, s.Stops = at, 0, min(s.Busy, max(0, time.Since(at))), 0
-		s.Advice, s.Tells, s.Missing = "", "", ""
+		s.Advice, s.Tells, s.Missing, s.Gaps, s.Shared = "", "", "", nil, nil
 		if at.After(s.Ended) { // whoever launched it may give it work again after the user stopped it, and no hook tells of that
 			s.Cut = false
 		}
@@ -209,9 +211,11 @@ func (s State) due() bool {
 }
 
 // wentOn says whether it has worked for long enough since the last look at a stop, and not only read. Stopping again or being told
-// again brings nothing new, what it did does. The span doubles each time, so that nobody is kept at it for nothing.
+// again brings nothing new, what it did does. The span stays the same: it once doubled, and the longer somebody went on round after
+// round, the less was looked at what came of it. Over a day of work that had saved one look in ten. Whether another round is worth
+// it is for the outsider to say, who sees what it was sent back for before.
 func (s State) wentOn() bool {
-	return s.Acted.After(s.Looked) && s.Since > gap(max(0, s.Stops-1))
+	return s.Acted.After(s.Looked) && s.Since > lookFirst
 }
 
 // takes notes what the record says somebody has said to it.

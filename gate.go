@@ -309,12 +309,14 @@ func stopped(h host, c Call) (a Answer) {
 		note(s.name() + " stop: not looked at, as nobody is known to have given it work")
 	}
 	due := s.due()
+	told := false
 	if due || h.wait != "" {
 		last := c.Text
 		evs, err := readHere(h, s.Record, &last)
 		names, sent := away(h, evs)
 		switch {
 		case names != "":
+			told = true
 			tell := false
 			now := seen(h, c, func(now *State) {
 				if tell = now.Ended.Equal(s.Ended) && !now.Cut && sent.After(now.Waited); tell {
@@ -331,6 +333,9 @@ func stopped(h host, c Call) (a Answer) {
 				seen(h, c, func(now *State) { a.Show, now.Why = now.unchecked(), "" })
 			}
 		}
+	}
+	if !due && !told && s.Stops > 0 && s.Acted.After(s.Looked) {
+		note(fmt.Sprintf("%s stop: not looked at, after %s of work since the last look at one", s.name(), span(s.Since)))
 	}
 	if s = readState(statePath(h.name, c.Session)); s.grows() {
 		launch("grow", h.name, s.ID)

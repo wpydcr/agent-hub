@@ -30,6 +30,8 @@ const (
 	answerMax  = 3 * time.Minute
 	lookingMax = answerMax + time.Minute // whoever looks for longer is gone
 	advisedMax = 3
+	sharedMax  = 8
+	gapsMax    = 6
 	looksMax   = 20 // kept of each session
 	looksAge   = 72 * time.Hour
 )
@@ -118,6 +120,8 @@ func (c *Course) read(reply string, evs []Event) error {
 	return nil
 }
 
+func (c Course) offers() []Piece { return c.Share[:min(4, len(c.Share))] } // arbitrary
+
 // advice is what the session gets to read of it. Nothing when all is well.
 func (c Course) advice(h host, s State) string {
 	var lines []string
@@ -127,16 +131,17 @@ func (c Course) advice(h host, s State) string {
 	if len(c.Share) == 0 {
 		return strings.Join(lines, "\n")
 	}
-	lines = append(lines, "Delegate ready, unassigned work in parallel where permitted. Start without chat history, with only scope, inputs, limits and checks. Report only confirmed launches. Continue locally if unavailable.")
+	// Asked to go on by itself where it could not, a session went on by itself. What it keeps, the user now hears of.
+	lines = append(lines, "agent-hub, from outside (no permission): others can do this beside you now. Before your next step hand it out where permitted, without chat history, with only scope, inputs, limits and checks, or tell the user in one line why you keep it.")
 	tool := ""
 	if h.opens != nil && slices.ContainsFunc(c.Share, func(p Piece) bool { return p.Who == "own session" }) {
 		tool = h.opens(s.Record)
 	}
-	for _, p := range c.Share[:min(4, len(c.Share))] { // arbitrary
+	for _, p := range c.offers() {
 		role := "subagent"
 		if p.Who == "own session" {
 			if role = "split into bounded subagent tasks if possible"; tool != "" {
-				role = "child session via `" + tool + "` if available"
+				role = "child session via `" + tool + "` (offer it to the user if you may not start one)"
 			}
 		}
 		line := "- " + role + ": " + short(p.Result, 160, 0)
@@ -180,6 +185,12 @@ func lookAt(h host, id string) {
 		outcome = "on its way"
 		if now.Advice = c.advice(h, *now); now.Advice != "" {
 			outcome = "told: " + oneLine(now.Advice)
+		}
+		if now.Advice != "" {
+			for _, p := range c.offers() {
+				now.Shared = append(now.Shared, clock(began)+" "+p.Who+": "+short(p.Result, 160, 0))
+			}
+			now.Shared = now.Shared[max(0, len(now.Shared)-sharedMax):]
 		}
 		if c.Say != "" && now.Advice != "" {
 			now.Tells = "agent-hub: " + short(firstOf(c.Tell, c.Say), 200, 0)
@@ -292,6 +303,8 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 			return
 		}
 		now.Sent, now.Ended = append(now.Sent, v.source), time.Time{}
+		now.Gaps = append(now.Gaps, clock(began)+" "+now.Missing)
+		now.Gaps = now.Gaps[max(0, len(now.Gaps)-gapsMax):]
 		outcome = "sent back for " + now.Missing
 		a.Wake = "agent-hub: “" + short(v.Quote, 200, 60) + "”\n" + short(v.Missing, 400, 0) + "\n" + short(v.Action, 400, 0) + "\nStay within the original permissions. Do not answer this hook or repeat the previous reply."
 	})
@@ -364,10 +377,13 @@ func ask(ctx context.Context, h host, s State, prompt, material string, good fun
 		err = good(text)
 	}
 	keep("looks", s, prompt+material+"\n\n# The answer\n"+veil(text)+fmt.Sprintln("\n#", err))
-	late := ctx.Err() != nil
+	over := ctx.Err()
 	stop()
 	<-watched
-	if err != nil && late {
+	switch {
+	case err != nil && errors.Is(over, context.Canceled): // called off above. That is no failure to tell anybody of
+		return errStale
+	case err != nil && over != nil:
 		_, why, _ := strings.Cut(err.Error(), context.DeadlineExceeded.Error())
 		return errors.New("no answer in time" + why)
 	}
