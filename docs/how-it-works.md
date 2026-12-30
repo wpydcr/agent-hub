@@ -16,7 +16,7 @@ This one rule keeps the plugin from setting itself off: **only somebody who give
 | [At a stop](../prompts/stop.md) | once after you have given it work; again each time it has worked for 3 minutes since. Reading files does not count |
 | [Project tree](../prompts/grow.md) | once an hour for each session that got something done |
 
-Your next message starts the first row over and gives the second a new look at once. A look counts before the model is asked, so one that fails or comes too late is not repeated. A session that only talked and used no tool is not looked at. `~/.agent-hub/log.txt` has the tokens of every call.
+Your next message starts the first row over and gives the second a new look at once. A look counts before the model is asked, so one that fails or comes too late is not repeated at once. One at work that comes too late does not make the next one wait longer. When a session stops only until its helpers are back, the look at work goes on. A session that only talked and used no tool is not looked at. `~/.agent-hub/log.txt` has the tokens of every call.
 
 ## The look at work
 

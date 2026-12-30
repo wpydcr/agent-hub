@@ -124,13 +124,14 @@ func TestStopVerdictCannotOutliveItsTurn(t *testing.T) {
 	}
 }
 
-// The same for a look at the work: it is about work that nobody is at any more.
+// The same for a look at the work, when nobody is at that any more. One that waits for a helper is. It once lost look after look that way.
 func TestLateLookIsDropped(t *testing.T) {
 	for why, during := range map[string]func(*stage){
 		"nothing":     func(*stage) {},
 		"interrupted": func(st *stage) { st.call("interrupt", Call{}) },
-		"it stopped": func(st *stage) {
-			st.call("stop", Call{Text: "Done.", Running: []Job{{What: "ask the landlord", File: "h1"}}})
+		"it stopped":  func(st *stage) { st.call("stop", Call{Text: "Done."}) },
+		"it waits for a helper": func(st *stage) {
+			st.call("stop", Call{Text: "The landlord is being asked.", Running: []Job{{What: "ask the landlord", File: "h1"}}})
 		},
 		"they spoke": func(st *stage) { st.types("Only the lease, please"); st.write("lease.md") },
 	} {
@@ -143,15 +144,18 @@ func TestLateLookIsDropped(t *testing.T) {
 				}
 				st.works("sign.svg")
 				st.busy.Wait()
-				if a := st.write("todo.md"); strings.Contains(a.Tell, "The lease is still not signed.") != (why == "nothing") {
+				if a := st.write("todo.md"); strings.Contains(a.Tell, "The lease is still not signed.") != (why == "nothing" || why == "it waits for a helper") {
 					t.Errorf("%+v", a)
+				}
+				if s := st.state(); why == "it stopped" && s.Looks != 0 {
+					t.Error("it told nobody anything, and the next look comes later for it")
 				}
 			})
 		})
 	}
 }
 
-// A look that was called off because the session has stopped is no failure. They were told that nobody answered in time.
+// A look that was called off because they stopped the session is no failure. They were told that nobody answered in time.
 func TestLookCalledOffIsNoFailure(t *testing.T) {
 	onHosts(t, func(t *testing.T, st *stage) {
 		st.worked("Move the clinic")
@@ -163,7 +167,7 @@ func TestLookCalledOffIsNoFailure(t *testing.T) {
 		}
 		st.works("sign.svg")
 		<-asked
-		st.call("stop", Call{Text: "Done.", Running: []Job{{What: "ask the landlord", File: "h1"}}})
+		st.call("interrupt", Call{})
 		st.busy.Wait()
 		if s := st.state(); s.Fails != 0 || s.Why != "" {
 			t.Errorf("%d failures, %q", s.Fails, s.Why)

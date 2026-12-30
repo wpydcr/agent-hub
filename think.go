@@ -159,7 +159,10 @@ func lookAt(h host, id string) {
 	evs, err := readHere(h, s.Record)
 	s.sees(h, evs)
 	t := readTree(s.Root)
-	moved := func(now State) bool { return now.Cut || !now.Ended.IsZero() || !now.Word.Equal(s.Word) }
+	// One that has stopped only until its helpers are back goes on in a moment, and gets the advice then.
+	moved := func(now State) bool {
+		return now.Cut || !now.Ended.IsZero() && !now.Waits || !now.Word.Equal(s.Word)
+	}
 	var c Course
 	if err == nil {
 		m := s.material(evs, t)
@@ -173,6 +176,9 @@ func lookAt(h host, id string) {
 			return
 		}
 		if moved(*now) || err != nil {
+			if now.Word.Equal(s.Word) { // it told nobody anything, so the next one is not to come later for it
+				now.Looks = max(0, now.Looks-1)
+			}
 			return
 		}
 		now.Fails, now.Why, now.Saw, now.Up, now.Boss, now.Root = 0, "", began, s.Up, s.Boss, s.Root
