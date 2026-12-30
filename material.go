@@ -46,7 +46,7 @@ type Material struct {
 
 // material is what there is to say about a session at any look.
 func (s State) material(evs []Event, t Tree) Material {
-	return Material{Events: evs, Project: projectContext(s, t), Dir: firstOf(s.Dir, s.Root), Child: s.Up != "" || task(evs) != nil, Looked: s.Saw, Gaps: s.Gaps, Shared: s.Shared}
+	return Material{Events: evs, Project: projectContext(s, t), Dir: firstOf(s.Dir, s.Root), Child: s.child() || task(evs) != nil, Looked: s.Saw, Gaps: s.Gaps, Shared: s.Shared}
 }
 
 var (

@@ -208,14 +208,19 @@ func TestAdviceFiltersUnavailableAndDuplicateWork(t *testing.T) {
 	}
 }
 
-// There are three levels: a session that another one has opened has helpers and opens none itself, whatever its app could do.
+// There are three levels: a session that another one gives work has helpers and opens none itself, whatever its app could do. One that
+// the user went on with in a copy comes from another session too, and is theirs all the same.
 func TestChildOpensNoSession(t *testing.T) {
 	c := Course{Share: []Piece{{Result: "Try the ovens until the crust holds", Who: "own session", Start: true}}}
 	h := host{opens: func(string) string { return "open_child" }}
-	for who, s := range map[string]State{"main": {}, "opened by one": {Up: "main.jsonl"}, "given work by one": {Boss: "main"}} {
+	for who, s := range map[string]State{"main": {}, "main, gone on in a copy": {Up: "before.jsonl"}, "child": {Up: "main.jsonl", Boss: "main"}, "child of one that is gone": {Boss: "main"}} {
 		text := c.advice(h, s)
-		if strings.Contains(text, "open_child") != (who == "main") || strings.Contains(text, "split into bounded subagent tasks") == (who == "main") || !strings.Contains(text, "Try the ovens") {
+		main := strings.HasPrefix(who, "main")
+		if strings.Contains(text, "open_child") != main || strings.Contains(text, "split into bounded subagent tasks") == main || !strings.Contains(text, "Try the ovens") {
 			t.Errorf("%s: %s", who, text)
+		}
+		if got := s.material(nil, nil).atWork(nil); strings.Contains(got, "The user works with it directly.") != main || strings.Contains(got, "Another session launched it") == main {
+			t.Errorf("%s: the outsider is told otherwise: %s", who, short(got, 200, 0))
 		}
 	}
 }

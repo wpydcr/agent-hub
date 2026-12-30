@@ -20,7 +20,7 @@ import (
 var claude = host{
 	child: func(path string) bool {
 		_, parent := originClaude(path, nil)
-		return parent != ""
+		return parent != "" && ccOwn(path) == 0 // who goes on in a copy shows only when somebody has spoken in it
 	},
 	name: "claude", call: claudeCall, answer: claudeAnswer, read: readClaude, records: ccRecords, origin: originClaude, ask: askClaude, draw: drawClaude, kind: claudeKind, opens: ccOpens, leaves: ccLeaves,
 	exe: func() string {

@@ -178,7 +178,7 @@ func begin(h host, c Call) (a Answer) {
 			}
 		}
 	})
-	if first && (child || s.Up != "") {
+	if first && (child || s.child()) {
 		a.Tell = strings.TrimSpace(childIt + "\n" + a.Tell)
 	}
 	behind := 0

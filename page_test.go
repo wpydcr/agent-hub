@@ -203,7 +203,7 @@ func TestPageShows(t *testing.T) {
 	session("all-there", "The poster", time.Hour, func(s *State) { stopped(s); s.Missing = "" })
 	session("only-asked", "Which day it is", time.Hour, func(s *State) { stopped(s); s.Missing = "" })
 	session("long-ago", "Last year's fair", 9*24*time.Hour, stopped)
-	kid := func(s *State) { s.Up = "/records/the-boss.jsonl" }
+	kid := func(s *State) { s.Up, s.Boss = "/records/the-boss.jsonl", "the-boss" }
 	session("the-boss", "The whole fair", 2*time.Hour, func(s *State) { stopped(s); s.Missing = "" }) // done with its own part, and others are at work for it
 	session("the-kid1", "Tents", time.Minute, kid)
 	session("the-kid2", "Chairs", 9*time.Hour, func(s *State) { stopped(s); kid(s); s.Missing = "" })
@@ -285,6 +285,7 @@ func TestPageTitles(t *testing.T) {
 {"type":"ai-title","aiTitle":"Seats for a wedding","sessionId":"a-chairs"}`},
 		{"claude", "b-guests", "a-chairs", "“Who sits where” claude/b-guests", "“Order the chairs” claude/a-chairs", `{"type":"ai-title","aiTitle":"Who sits where","sessionId":"b-guests"}`},
 		{"claude", "c-flower", "a-chairs", "claude/c-flower", "“Order the chairs” claude/a-chairs", ccTyped("u1", `Their app writes {"type":"custom-title","customTitle":"Roses"} into its files`, time.Hour)},
+		{"claude", "d-again", "a-chairs", "claude/d-again", "", ""}, // a copy that they went on in themselves
 		{"codex", "the-band", "", "“Call the band” codex/the-band", "", ""},
 		{"codex", "the-wine", "the-band", "codex/the-wine", "“Call the band” codex/the-band", ""},
 	} {
@@ -293,6 +294,9 @@ func TestPageTitles(t *testing.T) {
 			s.Root, s.Active, s.Record, s.About = root, time.Now(), records.put(c.id, c.rows), "Take over the whole wedding"
 			if c.up != "" {
 				s.Up = records.file(c.up)
+				if c.by != "" {
+					s.Boss = c.up
+				}
 			}
 		})
 	}

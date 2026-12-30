@@ -137,7 +137,7 @@ func look(root string) pageData {
 			p.From = boss.called()
 		}
 		if child := hosts[s.Host].child; p.Works && len(p.Nodes) > 0 {
-			p.Child = s.Up != "" || child != nil && s.Record != "" && child(s.Record)
+			p.Child = s.child() || child != nil && s.Record != "" && child(s.Record)
 		}
 		d.Sessions = append(d.Sessions, p)
 	}

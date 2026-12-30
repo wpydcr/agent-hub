@@ -569,7 +569,7 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 			case l.Origin.Kind == "auto-continuation": // they have allowed what the host's own check had refused
 				add("report", t).From = "the app"
 			case l.Origin.Kind != "" || l.TurnOrigin == "":
-			case l.TurnOrigin == "sdk", from == 0 && !slices.ContainsFunc(evs, Event.arrived):
+			case l.TurnOrigin == "sdk", (from == 0 || from == ccOwn(path)) && !slices.ContainsFunc(evs, Event.arrived):
 				add("peer", t).From = "whoever launched this session"
 			default: // nobody typed it: the app passes on what the sessions it started have reported
 				add("report", strings.TrimSpace(ccTags.ReplaceAllString(raw, ""))).From = "the app"
@@ -772,6 +772,13 @@ func ccSources(path string) []ccSource {
 	return p.from
 }
 
+// ccOwn is where a record that begins with a copy of another one goes on by itself, once ccSources has been through it.
+func ccOwn(path string) int64 {
+	v, _ := ccPlaces.Load(path)
+	p, _ := v.(ccPlace)
+	return p.start
+}
+
 // cleared are the conversations that the user has put away to begin afresh. One that was copied into this one, or that
 // launched it, goes on in here, whatever became of it.
 func cleared(from []ccSource) (ids []string) {
@@ -869,11 +876,7 @@ type reader func(path string, from int64) ([]Event, int64, error)
 // The project tree can use the full lineage. It cannot assign this job.
 func readHere(h host, path string, replies ...*string) ([]Event, error) {
 	current := func(file string, _ int64) ([]Event, int64, error) {
-		var start int64
-		if meta, ok := ccPlaces.Load(file); ok {
-			start = meta.(ccPlace).start
-		}
-		return h.read(file, start)
+		return h.read(file, ccOwn(file))
 	}
 	previous := func(file string, evs []Event) ([]string, string) {
 		earlier, _ := h.origin(file, evs)

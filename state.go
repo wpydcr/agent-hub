@@ -105,7 +105,7 @@ type State struct {
 	Dir      string // where it was opened
 	Root     string // the project this session works on
 	Record   string // raw session record
-	Up       string // that of the session which launched this one
+	Up       string // that of the session which this one comes from
 	Boss     string // how that one signs what it writes here
 	Model    string
 	Exe      string // the host program, to call the outsider with
@@ -240,8 +240,9 @@ func typed(text string) string {
 	return short(firstOf(ccClean(text), text), saidMax*3/4, saidMax/4)
 }
 
-// child: another session has opened it or gives it work. It hands work to helpers and opens no session of its own.
-func (s State) child() bool { return s.Up != "" || s.Boss != "" }
+// child: another session gives it work. It hands work to helpers and opens no session of its own. That it comes from another one
+// is not enough: a copy that the user went on in does too.
+func (s State) child() bool { return s.Boss != "" }
 
 func (s State) works() bool { return s.Ended.IsZero() || s.Waits }
 
@@ -379,7 +380,7 @@ func others(me State) []State {
 }
 
 func (s State) launched(c State) bool {
-	return s.ID != "" && strings.Contains(filepath.Base(c.Up), s.ID)
+	return s.ID != "" && c.child() && strings.Contains(filepath.Base(c.Up), s.ID)
 }
 
 // pathKey is the same for all ways to write a path. On Linux a capital makes another folder.

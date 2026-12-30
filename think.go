@@ -221,8 +221,11 @@ func (s State) unchecked() string {
 func (s *State) sees(h host, evs []Event) {
 	_, up := h.origin(s.Record, evs)
 	s.Up, s.Root, s.Model = firstOf(up, s.Up), workedOn(evs, s.Root), firstOf(ccModel(s.Record), s.Model)
-	if t := task(evs); t != nil {
-		s.Boss = t.From
+	if slices.ContainsFunc(evs, Event.arrived) {
+		s.Boss = ""
+		if t := task(evs); t != nil {
+			s.Boss = t.From
+		}
 	}
 }
 

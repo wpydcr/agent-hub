@@ -59,7 +59,9 @@ func TestPageNodeSessions(t *testing.T) {
 			s.Root, s.Nodes, s.Active = root, []string{"A"}, time.Now()
 			switch id {
 			case "helper":
-				s.Up = "main.jsonl"
+				s.Up, s.Boss = "main.jsonl", "main"
+			case "main": // they went on in a copy
+				s.Up = "before.jsonl"
 			case "away":
 				s.Root = other
 			case "done":

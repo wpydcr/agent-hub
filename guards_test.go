@@ -228,7 +228,7 @@ func TestHowTheyStand(t *testing.T) {
 		"they stopped it":                    {hangs / 2, true, false, true, "interrupted by the user"},
 	} {
 		change("claude", "the-painter", func(s *State) {
-			*s = State{Host: "claude", ID: "the-painter", Up: "/records/the-boss.jsonl", Active: time.Now().Add(-x.active), Waits: x.waits, Cut: x.cut}
+			*s = State{Host: "claude", ID: "the-painter", Up: "/records/the-boss.jsonl", Boss: "the-boss", Active: time.Now().Add(-x.active), Waits: x.waits, Cut: x.cut}
 			if x.stopped {
 				s.Ended = s.Active
 			}
@@ -236,6 +236,10 @@ func TestHowTheyStand(t *testing.T) {
 		if lines := below(State{Host: "claude", ID: "the-boss"}, nil); len(lines) != 1 || !strings.Contains(lines[0], x.says) {
 			t.Errorf("%s: %q", what, lines)
 		}
+	}
+	change("claude", "the-painter", func(s *State) { s.Boss = "" })
+	if lines := below(State{Host: "claude", ID: "the-boss"}, nil); lines != nil {
+		t.Error("they went on in a copy themselves, and it is no work that was given out:", lines)
 	}
 	if lines := below(State{Host: "claude", ID: "some-boss"}, nil); lines != nil {
 		t.Error("it has launched nobody:", lines)

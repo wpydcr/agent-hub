@@ -173,7 +173,7 @@ func TestStopCanSeeDirectChildAcrossProjects(t *testing.T) {
 	}
 	for id, up := range map[string]string{"direct": st.path, "unrelated": "someone-else.jsonl"} {
 		change(st.h.name, id, func(s *State) {
-			s.Up, s.Root, s.Active, s.About, s.Missing = up, t.TempDir(), time.Now(), "The ink for "+id, "a sample for "+id
+			s.Up, s.Boss, s.Root, s.Active, s.About, s.Missing = up, "the one above", t.TempDir(), time.Now(), "The ink for "+id, "a sample for "+id
 			s.Said = []Words{{time.Now(), "Private child assignment"}}
 		})
 	}

@@ -83,6 +83,19 @@ func TestCopyOfAnother(t *testing.T) {
 	if evs, parent, _ = readWhole(readClaude, originClaude, kid); said(evs) != "Print the name tags|" || said(parent) != "Forty children to the lighthouse|Two coaches, home by five|Nobody goes near the cliffs|" {
 		t.Errorf("without a copy, in this one: %q, in the one that launched it: %q", said(evs), said(parent))
 	}
+	if claude.child(me) || !claude.child(kid) || claude.child(first) {
+		t.Error("a copy is where they go on themselves, until somebody else speaks in it:", claude.child(me), claude.child(kid), claude.child(first))
+	}
+	// Whoever speaks first after the copy gives it its work, whatever was found out before.
+	given := all.put("given", append(copied, ccComes(`{"id":"first","via":"fork"},{"id":"old","via":"fork"},{"id":"old","via":"launch","started":"given"}`),
+		`{"type":"user","uuid":"g1","timestamp":"2031-04-05T06:00:00Z","turnOrigin":"host_synthetic","message":{"content":"Ask three ferries for their fares"}}`, ccTyped("u6", "Only morning ones", 0))...)
+	for path, child := range map[string]bool{me: false, first: false, given: true} {
+		s := State{Host: "claude", ID: "x", Record: path, Boss: map[bool]string{false: "whoever launched this session"}[child]}
+		evs, err := readHere(claude, path)
+		if s.sees(claude, evs); err != nil || s.child() != child {
+			t.Errorf("%s: a child: %t, given work by %q, %v", filepath.Base(path), s.child(), s.Boss, err)
+		}
+	}
 }
 
 // The first letter gave out the work, and many short ones after it leave no room only when they are really many.
