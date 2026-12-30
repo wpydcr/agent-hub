@@ -23,16 +23,18 @@ Your next message starts the first row over and gives the second a new look at o
 It asks where each thing the session has in hand leads: to the result, against your words, or nowhere. What fills its time or its reports and is somebody else's job counts as nowhere. A step that only makes a fault show less, or puts right only the case you named, while nobody knows what causes it, is off its way from the first round on. It also gets what the session has said since you last spoke, which shows when every round mends one place and spoils another. It speaks up only when something is off its way. It can also name work that somebody else could do at the same time:
 
 - The main session keeps planning, decisions, putting it together and the last check.
-- A child session gets a direction: a part that goes round after round. It hands work to helpers and is never told to open a session of its own.
+- A child session gets a direction: a part that goes round after round. It gets the goal, what was tried and what came of it, and keeps the part until the goal is met. It hands work to helpers and is never told to open a session of its own.
 - A subagent gets a bounded task with a result that can be checked.
 
-The session gets the advice once, at its next action. It is dropped when you write or press stop first. Advice launches nothing and permits nothing. Whoever keeps such work is asked to tell you why, and the next look learns what was named before.
+The session gets the advice once, at its next action. It is dropped when you write or press stop first. Advice launches nothing and permits nothing. Whoever keeps such work is asked to tell you why, and the next look learns what was named before. A direction for a child session is named once after you have written. The program keeps it for the look at a stop, until a later look names none or you write again.
 
 ## The look at a stop
 
 The reviewer reads your messages, what was done, what came of it, what the session has said since you last spoke, what it was sent back for since then, and the last reply. It is not asked whether the session may stop. It lists what is still open in the work that you last asked for and shows each gap in two passages: your words that ask for it, and the place in the record that shows it is not there. For each it says who has to move now: the session, you, somebody who is at it, or nobody. The program looks both passages up, and sends the session back only for what the session itself can do now. A step that others would see, that costs money or that cannot be undone is never an order: the session is told to ask you.
 
 It also goes through what the last reply asks of you, and says of each thing whose it is: yours, the session's own because you have settled it already or it can find it out, or another session's. The program looks up that the reply asks for it and that you have said so. For what is not yours the session is sent back. It reads what it asked, your words, and that your words and its permissions decide whether it still has to ask. No step is named, so nothing that publishes or pays is ordered. What belongs to another session it is told to leave alone. A session that another one launched may leave things to that one.
+
+When the last look at the work has named a direction, the session is not told the next step, because it would do that step itself. It reads what is missing. If that is part of the direction, it is to give the whole direction to a child session, or back to the one that has been at it, and to check what comes back. It does the rest itself. This is only for a main session in an app that can open sessions. If it may not open one without you, it is to offer it to you.
 
 It is sent back again only when it has worked on in between, or you have written again, and another round can bring the result nearer. If it does nothing, it may stop. A stop after some work that nobody looked at stands in the log.
 

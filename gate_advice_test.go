@@ -192,7 +192,7 @@ func TestAdviceFiltersUnavailableAndDuplicateWork(t *testing.T) {
 		if strings.Count(text, "Arrange the ovens") != 1 || !strings.Contains(text, "They fit through the door") || !strings.Contains(text, "- subagent: Count the trays") || strings.Count(text, "\n- ") != 2 {
 			t.Errorf("tool %q: %s", tool, text)
 		}
-		for _, want := range []string{role, "without chat history", "permitted", "tell the user in one line why you keep it"} {
+		for _, want := range []string{role, "no chat history", "permitted", "tell the user in one line why you keep it"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("tool %q: missing %q in %s", tool, want, text)
 			}

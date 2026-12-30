@@ -120,12 +120,32 @@ func (c *Course) read(reply string, evs []Event) error {
 	c.Share = slices.DeleteFunc(c.Share, func(p Piece) bool {
 		again := seen[p.Result]
 		seen[p.Result] = true
-		return again || oneLine(p.Result) == "" || !bool(p.Start) || p.Who != "helper" && p.Who != "own session"
+		return again || oneLine(p.Result) == "" || !bool(p.Start) || p.Who != "helper" && p.Who != direction
 	})
 	return nil
 }
 
-func (c Course) offers() []Piece { return c.Share[:min(4, len(c.Share))] } // arbitrary
+// opener is the host's tool that opens a session, where this one may have one work for it. One that another session launched has helpers.
+func (s State) opener(h host) string {
+	if s.child() || h.opens == nil {
+		return ""
+	}
+	return h.opens(s.Record)
+}
+
+const direction = "own session" // who takes it, by the outsider
+
+// offers is what the session is told of the work that others could do. A part for a session of its own it is told of once after they have
+// spoken: beside an action that can be passed over, and nine times more did nothing. From then on handOver says it at a stop. What it has
+// not read yet it is told now.
+func (c Course) offers(tool string, s State) (list []Piece) {
+	for _, p := range c.Share[:min(4, len(c.Share))] { // arbitrary
+		if p.Who != direction || tool == "" || !s.Offered || s.Advice != "" {
+			list = append(list, p)
+		}
+	}
+	return list
+}
 
 // advice is what the session gets to read of it. Nothing when all is well.
 func (c Course) advice(h host, s State) string {
@@ -133,29 +153,54 @@ func (c Course) advice(h host, s State) string {
 	if c.Say != "" && !slices.Contains(s.Advised, c.Say) {
 		lines = append(lines, "agent-hub, from outside (a suggestion, no permission): "+short(c.Say, 600, 0))
 	}
-	if len(c.Share) == 0 {
+	tool := s.opener(h)
+	list := c.offers(tool, s)
+	if len(list) == 0 {
 		return strings.Join(lines, "\n")
 	}
 	// Asked to go on by itself where it could not, a session went on by itself. What it keeps, the user now hears of.
-	lines = append(lines, "agent-hub, from outside (no permission): others can do this beside you now. Before your next step hand it out where permitted, without chat history, with only scope, inputs, limits and checks, or tell the user in one line why you keep it.")
-	tool := ""
-	if !s.child() && h.opens != nil && slices.ContainsFunc(c.Share, func(p Piece) bool { return p.Who == "own session" }) {
-		tool = h.opens(s.Record)
+	begin := "agent-hub, from outside (no permission): others can do this now. Hand it out before your next step where permitted, or tell the user in one line why you keep it."
+	if slices.ContainsFunc(list, func(p Piece) bool { return p.Who != direction || tool == "" }) {
+		begin += " Give a subagent no chat history, only scope, inputs, limits and checks."
 	}
-	for _, p := range c.offers() {
-		role := "subagent"
-		if p.Who == "own session" {
-			if role = "split into bounded subagent tasks if possible"; tool != "" {
-				role = "child session via `" + tool + "` (offer it to the user if you may not start one)"
+	lines = append(lines, begin)
+	for _, p := range list {
+		what, good := short(p.Result, 160, 0), short(p.Good, 160, 0)
+		if p.Who == direction && tool != "" { // with only its scope and no history, it came back after one round, and nobody gave it the next
+			line := "- child session via `" + tool + "` " + offerIt + ", or the one that has been at it: " + part(what) + ". Give it the goal, what was tried and what came of it, to go on round after round until "
+			if good == "" {
+				lines = append(lines, line+"it is there.")
+			} else {
+				lines = append(lines, line+"this holds: "+good)
 			}
+			continue
 		}
-		line := "- " + role + ": " + short(p.Result, 160, 0)
-		if p.Good != "" {
-			line += " (verify: " + short(p.Good, 160, 0) + ")"
+		role := "subagent"
+		if p.Who == direction {
+			role = "split into bounded subagent tasks if possible"
+		}
+		line := "- " + role + ": " + what
+		if good != "" {
+			line += " (verify: " + good + ")"
 		}
 		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n")
+}
+
+const offerIt = "(offer it to the user if you may not)"
+
+// part is the name of a part of the job, to stand inside a sentence.
+func part(what string) string { return strings.TrimRight(what, ".。") }
+
+// handOver goes with what is still missing at a stop when the last look at the work has found a part that goes round after round. Told the
+// next step of such a part, a session does it itself, whatever it was advised before. It is for the session to say what belongs to it.
+func (s State) handOver(h host, rest string) string {
+	tool := s.opener(h)
+	if s.Whole == "" || tool == "" {
+		return ""
+	}
+	return "\nIf one of these is still part of “" + part(s.Whole) + "”, do not make its next round yourself: give it, with the goal, what was tried and what came of it, to a session of its own via `" + tool + "` " + offerIt + ", or back to the one that has been at it, to go on round after round. Check what comes back, and send it on while something is missing. " + rest + ", and open nothing for it."
 }
 
 // lookAt goes through the work of a session that is at it, in a process of its own. The gate has counted it already.
@@ -190,14 +235,22 @@ func lookAt(h host, id string) {
 			}
 		}
 		outcome = "on its way"
+		tool := now.opener(h)
+		told := c.offers(tool, *now)
 		if now.Advice = c.advice(h, *now); now.Advice != "" {
 			outcome = "told: " + oneLine(now.Advice)
 		}
-		if now.Advice != "" {
-			for _, p := range c.offers() {
-				now.Shared = append(now.Shared, clock(began)+" "+p.Who+": "+short(p.Result, 160, 0))
+		for _, p := range told {
+			now.Shared = append(now.Shared, clock(began)+" "+p.Who+": "+short(p.Result, 160, 0))
+			now.Offered = now.Offered || p.Who == direction && tool != ""
+		}
+		now.Shared = now.Shared[max(0, len(now.Shared)-sharedMax):]
+		now.Whole = "" // it holds as long as whoever looks names it
+		for _, p := range c.Share {
+			if p.Who == direction {
+				now.Whole = short(p.Result, 160, 0)
+				break
 			}
-			now.Shared = now.Shared[max(0, len(now.Shared)-sharedMax):]
 		}
 		if c.Say != "" && now.Advice != "" {
 			now.Tells = "agent-hub: " + short(firstOf(c.Tell, c.Say), 200, 0)
@@ -325,10 +378,18 @@ func (v verdict) missing() string {
 // sendBack is what the session gets to read. A step that others see or that cannot be undone is never an order: they decide on it.
 // Where the reply has asked them for something that they settled, no step is named at all. It is mostly the same thing as one of the
 // gaps, and to be told to ask first is then as wrong as to be told to do it: that is between their words and the permissions it has.
-// Whose words they are is left open, as a session may have its work from another one.
-func (v verdict) sendBack() string {
-	const end = "\nStay within the original permissions. Do not answer this hook or repeat the previous reply."
+// Whose words they are is left open, as a session may have its work from another one. Nor is a step named of what others may have to do:
+// see handOver, which gets the end of its last sentence from here, so that it does not order what a line before leaves to somebody else.
+func (v verdict) sendBack(h host, s State) string {
 	lines, quoted, own := []string{"agent-hub, about your last reply:"}, "", v.leaves("session")
+	rest, away := "Do the rest yourself", ""
+	if len(v.Asks) > 0 || slices.ContainsFunc(v.Open, func(g gap) bool { return g.Outside != false }) {
+		rest = "For the rest go by the lines above"
+	}
+	if len(v.Open)+len(own) > 0 {
+		away = s.handOver(h, rest)
+	}
+	end := away + "\nStay within the original permissions. Do not answer this hook or repeat the previous reply."
 	if len(v.Open) > 0 {
 		quoted = v.Open[0].Quote
 		lines[0] = "agent-hub: “" + short(quoted, 200, 60) + "”"
@@ -341,18 +402,23 @@ func (v verdict) sendBack() string {
 		lines = append(lines, line+".")
 	}
 	if len(own) > 0 {
-		lines = append(lines, "Go by what you were told and the permissions you have: what needs no yes, do now. Leave the rest as asked.")
+		now := "what needs no yes, do now"
+		if away != "" {
+			now = "what needs no yes goes ahead now"
+		}
+		lines = append(lines, "Go by what you were told and the permissions you have: "+now+". Leave the rest as asked.")
 	}
 	for _, l := range v.leaves("elsewhere") {
 		lines = append(lines, "- “"+short(l.Ask, 120, 0)+"” is not part of this job. Do not bring it to the user again, and do not do it yourself.")
 	}
 	for _, g := range v.Open {
 		line := "- " + short(g.What, 250, 0)
-		if len(own) == 0 {
-			next := short(g.Next, 250, 0)
-			if g.Outside != false {
-				next = "Do not do this yourself, ask the user first: " + next
-			}
+		next := short(g.Next, 250, 0)
+		switch {
+		case len(own) > 0:
+		case g.Outside != false:
+			line += " Do not do this yourself, ask the user first: " + next
+		case away == "":
 			line += " " + next
 		}
 		lines = append(lines, line)
@@ -434,7 +500,10 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 		now.Gaps = append(now.Gaps, clock(began)+" "+now.Missing)
 		now.Gaps = now.Gaps[max(0, len(now.Gaps)-gapsMax):]
 		outcome = "sent back for " + now.Missing
-		a.Wake = v.sendBack()
+		if now.Whole != "" && now.opener(h) != "" {
+			outcome += " (what of this is part of “" + now.Whole + "” is for a session of its own)"
+		}
+		a.Wake = v.sendBack(h, *now)
 	})
 	note(fmt.Sprintf("%s stop: %s after %s", s.name(), outcome, span(time.Since(began))))
 	if lost != nil { // it would be sent back for the same thing again

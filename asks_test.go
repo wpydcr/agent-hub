@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // asksFor is what the outsider makes of one thing that a reply asks for. By it that is all there is to say.
@@ -126,6 +127,7 @@ func TestAskedForWhatIsMissing(t *testing.T) {
 // However much there is to say, what it may do stands at the end of it.
 func TestPermissionsAreNotCutOff(t *testing.T) {
 	st := onStage(t)
+	st.inApp(true)
 	st.types("Move the clinic")
 	st.write("first.txt")
 	long, reply := strings.Repeat("The lease has to be signed by the owner. ", 400), strings.Repeat("Will you sign the lease for the new house? ", 20)
@@ -136,5 +138,12 @@ func TestPermissionsAreNotCutOff(t *testing.T) {
 	st.reply.Store(asJSON(cxObject{"open": gaps, "asks": asks}))
 	if w := st.stop(reply).Wake; len([]rune(w)) > tellMax || !strings.Contains(w, "needs no yes") || !strings.HasSuffix(w, "repeat the previous reply.") {
 		t.Errorf("%d characters: %s", len([]rune(w)), w)
+	}
+	time.Sleep(2 * time.Millisecond)
+	st.worked("Move the clinic")
+	st.looks(names(long, "own session"))
+	st.reply.Store(asJSON(cxObject{"open": gaps, "asks": asks}))
+	if w := st.stop(reply).Wake; len([]rune(w)) > tellMax || !strings.Contains(w, handedOver) || !strings.Contains(w, "open nothing for it.\nStay within") || !strings.HasSuffix(w, "repeat the previous reply.") {
+		t.Errorf("with a part to hand over, %d characters: %s", len([]rune(w)), w)
 	}
 }
