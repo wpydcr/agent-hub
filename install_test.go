@@ -195,7 +195,7 @@ func TestOldCopySaysSo(t *testing.T) {
 	st := onStage(t)
 	os.WriteFile(filepath.Join(os.Getenv("AGENT_HUB_HOME"), "newest"), []byte("2999-01-31"), 0o644)
 	a := st.call("start", Call{})
-	if b := st.call("news", Call{User: true, Text: "Move the clinic"}); strings.Contains(a.Tell, "2999") || !strings.Contains(b.Show, "2999-01-31") {
+	if b := st.call("news", Call{Text: "Move the clinic"}); strings.Contains(a.Tell, "2999") || !strings.Contains(b.Show, "2999-01-31") {
 		t.Errorf("the session gets %q, they get %q", a.Tell, b.Show)
 	}
 }

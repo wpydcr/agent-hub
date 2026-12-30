@@ -51,7 +51,7 @@ func TestOneFieldIsDifferent(t *testing.T) {
 			in := cxObject{"hook_event_name": "UserPromptSubmit", "model": "some-model", "cwd": "/bakery", field: []any{cxObject{"id": 7}, 7}, "session_id": "s1", "transcript_path": "/r/s1.jsonl", "prompt": "Order the flour"}
 			raw, _ := json.Marshal(in)
 			c, err := call(raw)
-			if err != nil || c.Event != "news" || !c.User || c.Text != "Order the flour" || c.Session != "s1" || c.Record != "/r/s1.jsonl" || (c.Model == "some-model") != (field != "model") || (c.Dir == "/bakery") != (field != "cwd") {
+			if err != nil || c.Event != "news" || c.Text != "Order the flour" || c.Session != "s1" || c.Record != "/r/s1.jsonl" || (c.Model == "some-model") != (field != "model") || (c.Dir == "/bakery") != (field != "cwd") {
 				t.Errorf("%s, %q: %+v %v", name, field, c, err)
 			}
 			if n := strings.Count(logged(), "\n"); (field == "model" || field == "cwd") && n != 1 || field == "" && n != 0 || strings.Contains(logged(), "flour") {

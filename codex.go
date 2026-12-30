@@ -55,11 +55,6 @@ func codexCall(raw []byte) (Call, error) {
 		c.Event, c.Fresh = "start", in.Source == "compact" || in.Source == "clear"
 	case "UserPromptSubmit":
 		c.Event, c.Text, c.Order = "news", cxClean(in.Prompt), true
-		// When the app gets it going again nothing is left of the text. A picture alone comes without any.
-		c.User = !cxLetter.MatchString(c.Text) && (c.Text != "" || in.Prompt == "")
-		if e := cxInput(Event{Kind: "user", Text: c.Text}); len(e) == 0 || e[0].Kind == "answer" {
-			c.User = len(e) > 0 // they answered a question of the session
-		}
 	case "PreToolUse":
 		c.Event = "before"
 	case "PostToolUse": // hooks of an older version, still in use in a session that was open when this one came

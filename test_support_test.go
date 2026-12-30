@@ -139,7 +139,7 @@ func (st *stage) types(text string) Answer {
 	} else {
 		st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": text}})
 	}
-	return st.call("news", Call{User: true, Text: text})
+	return st.call("news", Call{Text: text})
 }
 
 // works lets it do one more thing after an hour of work: somebody looks then.

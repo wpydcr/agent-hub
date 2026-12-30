@@ -109,14 +109,11 @@ func react(h host, c Call) (a Answer) {
 		}
 		seen(h, c, func(s *State) {
 			s.Ended, s.Waits = time.Time{}, false
-			if c.User || c.Order {
+			if c.Order { // whether it was the user who spoke only the record says, and takes goes by that
 				s.Cut = false
 			}
-			if c.User { // what was found before they spoke may not hold any more. What they said is in the record, with who said it
-				s.Advice, s.Tells, s.Busy = "", "", 0
-				if !s.Put {
-					a.Tell, s.Put = putIt, true
-				}
+			if !s.Put && !s.child() && (h.child == nil || !h.child(s.Record)) {
+				a.Tell, s.Put = putIt, true
 			}
 		})
 	case c.Event == "before":
@@ -147,7 +144,7 @@ func seen(h host, c Call, f func(*State)) State {
 		if s.Exe == "" || c.Event == "start" {
 			s.Exe = h.exe()
 		}
-		if s.Ended.IsZero() && !s.Active.IsZero() && c.Event != "start" && !c.User { // until they came back it may have been dead for days: no hook tells of an error
+		if s.Ended.IsZero() && !s.Active.IsZero() && c.Event != "start" { // it may have been dead for days, as no hook tells of an error: takes puts that right when they come back
 			s.Busy += time.Since(s.Active)
 			s.Since += time.Since(s.Active)
 		}

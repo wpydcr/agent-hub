@@ -38,7 +38,7 @@ func TestOldHooksSaySo(t *testing.T) {
 			os.WriteFile(filepath.Join(home, "hooks.json"), x.hooks, 0o600)
 		}
 		a := gate(x.host, Call{Event: "start", Session: "p1", Dir: home})
-		b := gate(x.host, Call{Event: "news", Session: "p1", Dir: home, User: true, Text: "Count the stock before noon"})
+		b := gate(x.host, Call{Event: "news", Session: "p1", Dir: home, Text: "Count the stock before noon"})
 		if strings.Contains(a.Tell, "older version") || strings.Contains(b.Show, "an older version wrote the hooks") != x.told {
 			t.Errorf("%s: the session reads %q, they read %q", what, a.Tell, b.Show)
 		}

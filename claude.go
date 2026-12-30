@@ -34,8 +34,7 @@ var claude = host{
 // The host wraps what does not come from the user in one of these. If one is missed, the message only
 // counts as the user's until the record says otherwise.
 var (
-	ccWrapped = regexp.MustCompile(`^\s*<(task-notification|agent-message|cross-session-message|teammate-message)\b`)
-	ccLetter  = regexp.MustCompile(`^\s*<(cross-session-message|teammate-message)\b`)
+	ccLetter = regexp.MustCompile(`^\s*<(cross-session-message|teammate-message)\b`)
 )
 
 func claudeCall(raw []byte) (Call, error) {
@@ -64,7 +63,7 @@ func claudeCall(raw []byte) (Call, error) {
 		if strings.Contains(head(in.Prompt, 200), "<summary>Stop hook feedback</summary>") {
 			return c, nil // our own words, or another plugin's: nothing has arrived
 		}
-		c.Event, c.Text, c.User, c.Order = "news", in.Prompt, !ccWrapped.MatchString(in.Prompt), ccLetter.MatchString(in.Prompt)
+		c.Event, c.Text, c.Order = "news", in.Prompt, ccLetter.MatchString(in.Prompt)
 	case "PreToolUse":
 		c.Event = "before"
 	case "SubagentStart":

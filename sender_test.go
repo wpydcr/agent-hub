@@ -84,7 +84,7 @@ func TestSameModel(t *testing.T) {
 			st.line(r)
 		}
 		st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "Paint the boat."}})
-		st.call("news", Call{User: true, Text: "Paint the boat.", Model: x.hook})
+		st.call("news", Call{Text: "Paint the boat.", Model: x.hook})
 		if x.after != nil {
 			st.line(x.after)
 		}

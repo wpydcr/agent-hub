@@ -58,7 +58,7 @@ func TestCompactIsSeen(t *testing.T) {
 	if a := st.call("start", Call{}); a.Show != "" {
 		t.Error("said where nobody sees it:", a.Show)
 	}
-	if a := st.call("news", Call{User: true, Text: "A poster for the fair."}); a.Show != "set to 400000" {
+	if a := st.call("news", Call{Text: "A poster for the fair."}); a.Show != "set to 400000" {
 		t.Errorf("the user is not told: %+v", a)
 	}
 }

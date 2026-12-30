@@ -24,11 +24,8 @@ func ccIn(t *testing.T, event string, more cxObject) Call {
 }
 
 func TestClaudeCall(t *testing.T) {
-	if c := ccIn(t, "UserPromptSubmit", cxObject{"prompt": "Plan four days in Lisbon with my parents"}); c.Event != "news" || !c.User {
+	if c := ccIn(t, "UserPromptSubmit", cxObject{"prompt": "Plan four days in Lisbon with my parents"}); c.Event != "news" {
 		t.Errorf("%+v", c)
-	}
-	if c := ccIn(t, "UserPromptSubmit", cxObject{"prompt": "<task-notification>\n<task-id>a1</task-id>"}); c.User {
-		t.Error("a helper's report was taken for the user")
 	}
 	c := ccIn(t, "Stop", cxObject{"last_assistant_message": "The hotels are being checked.", "background_tasks": []any{cxObject{"type": "subagent", "description": "check hotel lifts"}}})
 	if c, err := claudeCall([]byte(`{"hook_event_name":"UserPromptSubmit","prompt":"<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\nagent-hub read what"}`)); err != nil || c.Event != "" {

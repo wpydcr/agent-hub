@@ -23,12 +23,12 @@ func TestCodexDecisionIsDelivered(t *testing.T) {
 
 func TestCodexCallKeepsPluginContextOutOfUserText(t *testing.T) {
 	call := cxIn(t, "UserPromptSubmit", cxObject{"prompt": "# Context from my IDE setup:\ninternal details\n## My request for Codex:\nCount the stock before noon"})
-	if !call.User || call.Text != "Count the stock before noon" {
-		t.Fatalf("plugin context was treated as user text: user=%v text=%q", call.User, call.Text)
+	if call.Text != "Count the stock before noon" {
+		t.Fatalf("plugin context was treated as user text: text=%q", call.Text)
 	}
 	call = cxIn(t, "UserPromptSubmit", cxObject{"prompt": "<codex_internal_context>plugin-only</codex_internal_context>"})
-	if call.User || call.Text != "" {
-		t.Fatalf("plugin-only message was delivered as user text: user=%v text=%q", call.User, call.Text)
+	if call.Text != "" {
+		t.Fatalf("plugin-only message was delivered as user text: text=%q", call.Text)
 	}
 }
 

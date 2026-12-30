@@ -24,7 +24,6 @@ type Call struct {
 	Record  string // raw session record
 	Model   string
 	Text    string // news: what arrived; stop: the last reply
-	User    bool   // news: the user typed it, not a helper, a timer or another session
 	Order   bool   // news: another session wrote, not a helper
 	Fresh   bool   // start: the memory of the session was cut down or emptied
 	Tool    string // before

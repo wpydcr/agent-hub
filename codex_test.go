@@ -313,12 +313,8 @@ func cxIn(t *testing.T, event string, more cxObject) Call {
 }
 
 func TestCodexCall(t *testing.T) {
-	if c := cxIn(t, "UserPromptSubmit", cxObject{"prompt": "Count the stock before noon"}); c.Event != "news" || !c.User {
+	if c := cxIn(t, "UserPromptSubmit", cxObject{"prompt": "Count the stock before noon"}); c.Event != "news" {
 		t.Errorf("%+v", c)
-	}
-	letter := "<codex_delegation>\n <source_thread_id>p</source_thread_id>\n <input>Count the stock</input>\n</codex_delegation>"
-	if c := cxIn(t, "UserPromptSubmit", cxObject{"prompt": letter}); c.User {
-		t.Error("another session's letter was taken for the user")
 	}
 	if c := cxIn(t, "PreToolUse", cxObject{"agent_id": "h1"}); c.Agent != "h1" {
 		t.Error("a helper's action must be told apart from the session's own")
