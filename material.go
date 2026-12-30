@@ -626,34 +626,50 @@ func (m Material) atWork(before []string) string {
 
 const toldThem = "What it has said since it was last given something to do, oldest first. They have read what it said at a stop; an app may fold away what it said on the way. Its own words, no evidence"
 
-// stands is what they have been told since their last word: the reply each time the session stopped and went on, so many of them, and
-// what it said on the way, as far as there is room. What it did last does not show that every round ends with the same fault in another
-// place, and what it handed over on the way is not to be asked for again. The end of a reply is where it says what is still wrong.
+// stands is what they have been told since their last word: the reply each time the session stopped and went on, the first and so many of
+// the latest, and what it said on the way, as far as there is room. What it did last does not show that every round ends with the same
+// fault in another place, and what it handed over on the way is not to be asked for again. The first reply is the one that answers them,
+// however often it has stopped since for a letter or a timer. The end of a reply is where it says what is still wrong.
 func stands(evs []Event, replies, room int, last string) (list []string) {
-	given := assignments(evs)
-	for _, e := range slices.Backward(evs) {
-		if len(given) > 0 && e == given[len(given)-1] {
-			break
+	if given := assignments(evs); len(given) > 0 {
+		evs = evs[slices.Index(evs, given[len(given)-1])+1:]
+	}
+	first, gone := slices.IndexFunc(evs, Event.ended), 0
+	mark := func() {
+		if gone > 0 { // what is not there reads as if it had never been said
+			list = append(list, fmt.Sprintf("… %d more left out here …", gone))
 		}
+		gone = 0
+	}
+	for i, e := range slices.Backward(evs) {
 		text := linked.ReplaceAllString(e.Text, "$1")
 		switch {
 		case e.Kind != "say" || strings.TrimSpace(e.Text) == "" || strings.TrimSpace(e.Text) == strings.TrimSpace(last):
 			continue
-		case e.OK != nil && *e.OK:
-			if replies--; replies < 0 {
+		case e.ended():
+			if replies--; replies < 0 && i != first {
+				gone++
 				continue
 			}
 			text = "at a stop: " + short(text, 250, 550)
 		default:
 			text = "on the way: " + short(text, 220, 80)
 			if room -= len([]rune(text)); room < 0 {
+				gone++
 				continue
 			}
 		}
+		mark()
 		list = append(list, clock(e.At)+" "+text)
 	}
+	mark()
 	slices.Reverse(list)
 	return list
+}
+
+// ended: with these words it ended a turn.
+func (e Event) ended() bool {
+	return e.Kind == "say" && e.OK != nil && *e.OK && strings.TrimSpace(e.Text) != ""
 }
 
 // linked is a link or a picture in a reply: where it leads takes more room than what it says.
