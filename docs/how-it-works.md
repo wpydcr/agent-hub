@@ -6,14 +6,14 @@ A hook runs when Claude Code or Codex reports an event. It can hand the session 
 
 You do, and for a child session the session that launched it does. The program reads that from the app's own record and keeps the two apart. A timer, a letter from another session, the report of a helper and everything agent-hub says itself are not work.
 
-This one rule keeps the plugin from setting itself off: **only somebody who gives work opens a new account for model calls.**
+This one rule keeps the plugin from setting itself off: **only somebody who gives work opens a new account for model calls.** There is one exception: a session is looked at once more when one that it launched has stopped short, see [the look at a stop](#the-look-at-a-stop).
 
 ## What can it cost?
 
 | Look | When |
 |---|---|
 | [At work](../prompts/course.md) | after 3 minutes of work on what you said, then after every 12 minutes in which it did something |
-| [At a stop](../prompts/stop.md) | once after you have given it work; again each time it has worked for 3 minutes since. Reading files does not count |
+| [At a stop](../prompts/stop.md) | once after you have given it work; again each time it has worked for 3 minutes since. Reading files does not count. Also once after a session that it launched has stopped with something open that it can do nothing about |
 | [Project tree](../prompts/grow.md) | once an hour for each session that got something done |
 
 Your next message starts the first row over and gives the second a new look at once. Nobody is asked twice about the same stop or for the same work. A look that gets no answer does not count as one: at work the next is due after 3 more minutes of work, and a stop is looked at as the table below says. An answer that makes no sense does count. One at work that comes too late does not make the next one wait longer. When a session stops only until its helpers are back, the look at work goes on. A session that only talked and used no tool is not looked at. `~/.agent-hub/log.txt` has the tokens of every call.
@@ -37,6 +37,8 @@ It also goes through what the last reply asks of you, and says of each thing who
 The reviewer also says of each gap whether one more step may close it, or whether it goes round after round because nobody knows yet what causes it or which way works. For the first kind the session reads the next step. For the second it reads none, because it would do that step itself: it is to give the whole direction to a child session, or back to the one that has been at it, and to check what comes back. This is only for a main session in an app that can open sessions. If it may not open one without you, it is to offer it to you. If you want the work done in this session, it stays there.
 
 It is sent back again only when it has worked on in between, or you have written again, and another round can bring the result nearer. If it does nothing, it may stop. A stop after some work that nobody looked at stands in the log.
+
+A session that was launched may stop although something is missing, because what could be tried was tried, or because it waits for a word. What to do then is for the session that gave the work. If that one only passes the report on, it has done no work, and nobody would be at it any more. So its next stop is looked at too, once for each such stop of the other one. If the other one has only just stopped, this look waits up to 20 seconds for what comes of the look at that. It does not see one that stops later than the session that launched it and sends no word after that.
 
 It keeps quiet when you have stopped the session, when you or the session has moved on, when helpers are still out, and when anything goes wrong. Quiet does not mean that all is there.
 

@@ -136,6 +136,7 @@ type State struct {
 	Advised []string  `json:",omitempty"` // the last few of these
 	About   string    // what it is at, by the last look
 	Missing string    // what was not there when it stopped
+	Unmet   string    // the same, as far as it cannot do anything about it itself
 	Waited  time.Time // when it was last told to wait for its helpers
 
 	Told  map[string]time.Time // when each helper last got what they said
@@ -192,7 +193,7 @@ func outline(t Tree, all []State) string {
 func (s *State) renew(at time.Time) {
 	if at.After(s.Word) {
 		s.Word, s.Busy = at, min(s.Busy, max(0, time.Since(at)))
-		s.Advice, s.Tells, s.Missing, s.Gaps, s.Shared = "", "", "", nil, nil
+		s.Advice, s.Tells, s.Missing, s.Unmet, s.Gaps, s.Shared = "", "", "", "", nil, nil
 		s.Offered = false
 		if at.After(s.Ended) { // whoever launched it may give it work again after the user stopped it, and no hook tells of that
 			s.Cut = false
@@ -215,7 +216,23 @@ func (s State) wentOn(last time.Time, worked, span time.Duration) bool {
 // they talk, and they see the answer themselves.
 func (s State) due() bool {
 	asked := s.Asked.After(s.Word) && !s.Asked.Before(s.Ended)
-	return !s.Used.IsZero() && !asked && s.news(s.Looked, s.Since, 0, lookFirst)
+	return !s.Used.IsZero() && !asked && (s.news(s.Looked, s.Since, 0, lookFirst) || !s.Word.IsZero() && s.handed(State.short))
+}
+
+// handed says whether a session that it launched has stopped since the last look at a stop of its own. What to do about that is for whoever
+// gave the work. Passed on in a line it counts as no work, so nobody would look, and nobody would be at it any more.
+func (s State) handed(how func(State) bool) bool {
+	return slices.ContainsFunc(recent(), func(c State) bool {
+		return c.Host == s.Host && s.launched(c) && !c.works() && !c.Cut && c.Ended.After(s.Looked) && how(c)
+	})
+}
+
+// short: something is open that it cannot do anything about itself.
+func (s State) short() bool { return s.Unmet != "" }
+
+// judging: it has stopped, and what comes of the look at that is not known yet.
+func (s State) judging() bool {
+	return time.Since(s.Ended) < judgeMax && (s.due() || !s.Asked.Before(s.Ended) && s.Asked.After(s.Looked))
 }
 
 // takes notes what the record says somebody has said to it.
@@ -232,8 +249,11 @@ func (s *State) takes(e Event) {
 		s.Said = append(s.Said, w)
 		s.Said = s.Said[max(0, len(s.Said)-saidKeep):]
 		s.renew(e.At)
-	case e.Kind == "peer":
-		if s.Boss != "" && s.Boss == e.From {
+	case e.Kind == "peer" || e.Kind == "report":
+		if e.At.After(s.Ended) { // it is at work again, and not every host has a hook that tells of that
+			s.Ended, s.Waits = time.Time{}, false
+		}
+		if e.Kind == "peer" && s.Boss != "" && s.Boss == e.From {
 			s.renew(e.At)
 		}
 	}

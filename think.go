@@ -285,6 +285,8 @@ type verdict struct {
 	Job  string
 	Open []gap
 	Asks many[plea]
+
+	unmet []string // what is open and not for the session to move on
 }
 
 type gap struct {
@@ -308,23 +310,28 @@ func (v *verdict) read(raw string, given []Event, record, reply string) error {
 		return errors.New("no verdict in: " + tail(raw, 200))
 	}
 	all := v.Open
-	v.Open = []gap{}
+	v.Open, v.unmet = []gap{}, nil
 	record, reply = squeeze(record), squeeze(reply)
 	said := func(quote string) bool {
 		return slices.ContainsFunc(given, func(e Event) bool { return directQuote(e.Text, strings.TrimSpace(quote)) })
 	}
 	claimed := false
 	for _, g := range all {
-		if g.Turn != "session" {
+		mine := g.Turn == "session"
+		if !mine && g.Turn != "nobody" && g.Turn != "user" {
 			continue
 		}
-		claimed = true
+		claimed = claimed || mine
 		g.What, g.Next, g.Rounds = oneLine(g.What), oneLine(g.Next), oneLine(g.Rounds)
 		line := squeeze(g.Line)
-		if g.What == "" || g.Next == "" || !said(g.Quote) || line == "" || !strings.Contains(record, line) {
+		if g.What == "" || mine && g.Next == "" || !said(g.Quote) || line == "" || !strings.Contains(record, line) {
 			continue
 		}
-		v.Open = append(v.Open, g)
+		if mine {
+			v.Open = append(v.Open, g)
+		} else {
+			v.unmet = append(v.unmet, g.What)
+		}
 	}
 	v.Asks = slices.DeleteFunc(v.Asks, func(l plea) bool {
 		if l.Whose != "session" && l.Whose != "elsewhere" {
@@ -484,6 +491,7 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 			return
 		}
 		now.Fails, now.Why, now.Saw, now.Up, now.Boss, now.Root = 0, "", began, s.Up, s.Boss, s.Root
+		now.Unmet = short(strings.Join(v.unmet, " "), 300, 0)
 		if now.Missing = v.missing(); v.nothing() {
 			outcome = "let go"
 			return
@@ -527,8 +535,8 @@ func below(s State, evs []Event) (lines []string) {
 		case c.works():
 			how = "no sign of it for " + span(time.Since(c.Active))
 		}
-		if c.Missing != "" {
-			how += "; missing when it stopped: " + c.Missing
+		if missing := strings.TrimSpace(c.Missing + " " + c.Unmet); missing != "" {
+			how += "; missing when it stopped: " + missing
 		}
 		if text := sent[c.ID]; text != "" {
 			how += fmt.Sprintf("; this session wrote to it: %q", short(veil(text), 600, 0))

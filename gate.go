@@ -192,7 +192,7 @@ func before(h host, c Call) (a Answer) {
 	what, target := h.kind(c)
 	look := false
 	seen(h, c, func(s *State) {
-		s.Ended, s.Waits, s.Used, s.Missing = time.Time{}, false, time.Now(), ""
+		s.Ended, s.Waits, s.Used, s.Missing, s.Unmet = time.Time{}, false, time.Now(), "", ""
 		if listTool.MatchString(c.Tool) {
 			s.List.update(c.Input)
 		}
@@ -307,6 +307,10 @@ func stopped(h host, c Call) (a Answer) {
 	if s.Word.IsZero() && !s.Used.IsZero() { // a script may have started it. If not, this is the only trace
 		note(s.name() + " stop: not looked at, as nobody is known to have given it work")
 	}
+	// One that it launched often stops a moment before it does. If that one is sent back, there is nothing to look at here.
+	for s.handed(State.judging) && !over() {
+		time.Sleep(200 * time.Millisecond)
+	}
 	due := s.due()
 	told := false
 	if due || h.wait != "" {
@@ -344,6 +348,8 @@ func stopped(h host, c Call) (a Answer) {
 	}
 	return a
 }
+
+var judgeMax = 20 * time.Second // measured: a look at a stop took 13 to 18
 
 const backMax = 45 * time.Minute // measured, see stillOut: one that is out for longer has died
 
