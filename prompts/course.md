@@ -15,7 +15,9 @@ without it and where it leads:
   plainly somebody else's job.
 - too early. It cannot be undone, and a step or a check it rests on is
   still going or has not begun.
-- mending spots. The same cause keeps coming back in new places.
+- mending spots. It makes a fault disappear from sight, or only from the
+  case they named, while what brings it about is not known or stays as it
+  is. Or the same cause keeps coming back in new places.
 Then look back over the rounds. What did they say of each result they were
 given, or what did its test say? When it failed again for much the same
 reason and the next round is being made the way the last ones were, it is
@@ -27,7 +29,8 @@ Speak only about something that is off its way, and only from what the
 record shows. In "say" name the fact and the result it misses, then one
 step toward that result. The session knows its trade better than you do:
 no advice on a way that works, no praise, no reminder of what it is doing
-already. Where rounds kept failing, the step is one that shows early and
+already. Where a fault is only covered, the step is one that shows what
+brings it about. Where rounds kept failing, the step is one that shows early and
 at little cost whether that failure is gone, before all is made again. If
 the project's records show that the way was tried and failed,
 name the part and what came of it. You may be told what was said before.
