@@ -4,7 +4,7 @@ A hook runs when Claude Code or Codex reports an event. It can hand the session 
 
 ## Who gives work?
 
-You do, and for a child session the session that launched it does. The program reads that from the app's own record and keeps the two apart. A timer, a letter from another session, the report of a helper and everything agent-hub says itself are not work.
+You do, and for a child session the session that launched it does. The program reads that from the app's own record and keeps the two apart. What the launching session writes later counts too. In Claude the desktop app keeps a list of which session writes under which name; where that is missing, only its first message counts. A timer, a letter from another session, the report of a helper and everything agent-hub says itself are not work.
 
 This one rule keeps the plugin from setting itself off: **only somebody who gives work opens a new account for model calls.** There is one exception: a session is looked at once more when one that it launched has stopped short, see [the look at a stop](#the-look-at-a-stop).
 

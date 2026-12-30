@@ -90,7 +90,7 @@ func TestCopyOfAnother(t *testing.T) {
 	given := all.put("given", append(copied, ccComes(`{"id":"first","via":"fork"},{"id":"old","via":"fork"},{"id":"old","via":"launch","started":"given"}`),
 		`{"type":"user","uuid":"g1","timestamp":"2031-04-05T06:00:00Z","turnOrigin":"host_synthetic","message":{"content":"Ask three ferries for their fares"}}`, ccTyped("u6", "Only morning ones", 0))...)
 	for path, child := range map[string]bool{me: false, first: false, given: true} {
-		s := State{Host: "claude", ID: "x", Record: path, Boss: map[bool]string{false: "whoever launched this session"}[child]}
+		s := State{Host: "claude", ID: "x", Record: path, Boss: map[bool]string{false: theLauncher}[child]}
 		evs, err := readHere(claude, path)
 		if s.sees(claude, evs); err != nil || s.child() != child {
 			t.Errorf("%s: a child: %t, given work by %q, %v", filepath.Base(path), s.child(), s.Boss, err)

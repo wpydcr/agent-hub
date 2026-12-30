@@ -257,14 +257,45 @@ type ccOrigin struct {
 	HandbackReportText string
 }
 
+// theLauncher stands for the session that launched this one: the first message of a record does not say who that was.
+const theLauncher = "whoever launched this session"
+
 // What an agent or another session sent. A helper's final report is kept apart: it is the result of
 // work this session handed out.
 func (o ccOrigin) mail(text string) Event {
 	if o.Handback {
 		return Event{Kind: "report", From: firstOf(o.Name, o.From), Text: firstOf(o.HandbackReportText, text)}
 	}
-	return Event{Kind: "peer", From: firstOf(o.Name, o.From), Text: firstOf(ccClean(o.Body), text)}
+	from := firstOf(o.Name, o.From)
+	if from == theLauncher { // anybody may call themselves that
+		from = o.From
+	}
+	return Event{Kind: "peer", From: from, Text: firstOf(ccClean(o.Body), text)}
 }
+
+// launchedBy says whether a letter comes from the session that launched the one of this record. That one writes under the name that the
+// app has for it, and the record has the id of its conversation. The app keeps in a file which belong together, also those that the
+// session has left behind. Where there is no such file the letter is one from somebody.
+func (o ccOrigin) launchedBy(path string) bool {
+	dir, err := os.UserConfigDir()
+	if err != nil || !ccSender.MatchString(o.From) {
+		return false
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "Claude", "claude-code-sessions", "*", "*", o.From+".json"))
+	me := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+	return slices.ContainsFunc(files, func(f string) bool {
+		var app struct {
+			CliSessionID       string
+			PriorCliSessionIDs []string
+		}
+		b, err := os.ReadFile(f)
+		return err == nil && json.Unmarshal(b, &app) == nil && slices.ContainsFunc(ccSources(path), func(s ccSource) bool {
+			return s.Via == "launch" && s.Started == me && s.ID != "" && (s.ID == app.CliSessionID || slices.Contains(app.PriorCliSessionIDs, s.ID))
+		})
+	})
+}
+
+var ccSender = regexp.MustCompile(`^local_[\w-]+$`)
 
 type ccLine struct {
 	Type, UUID, TurnOrigin, RowSource, ToolDenialKind string
@@ -314,7 +345,7 @@ func ccText(raw json.RawMessage) string {
 }
 
 var (
-	ccNoise   = regexp.MustCompile(`(?s)<system-reminder[^>]*>.*?</system-reminder[^>]*>\s*|<artifact-content-authored-by-others/>\s*|\[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT\]\s*`)
+	ccNoise   = regexp.MustCompile(`(?s)<system-reminder[^>]*>.*?</system-reminder[^>]*>\s*|<artifact-content-authored-by-others/>\s*|\[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT\]\s*|\s*The session that sent this message has handled Artifact content written by [^\n]*\z`)
 	ccCommand = regexp.MustCompile(`(?s)<command-name>(.*?)</command-name>`)
 	ccArgs    = regexp.MustCompile(`(?s)<command-args>(.*?)</command-args>`)
 	ccTags    = regexp.MustCompile(`</?(?:system-reminder|side-sessions-event)[^>]*>`)
@@ -429,6 +460,21 @@ var ccResult = regexp.MustCompile(`(?s)<result>(.*?)</result>`)
 
 func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 	calls := map[string][]int{} // call id -> places in evs
+	known := map[string]bool{}  // whoever has written -> whether that is the one that launched it
+	mail := func(o ccOrigin, text string) Event {
+		m := o.mail(text)
+		if m.Kind == "peer" {
+			is, ok := known[o.From]
+			if !ok {
+				is = o.launchedBy(path)
+				known[o.From] = is
+			}
+			if is {
+				m.From = theLauncher
+			}
+		}
+		return m
+	}
 	back := func(o ccOrigin, text string) {
 		if m := ccBack.FindStringSubmatch(text); m != nil && o.Kind == "task-notification" {
 			for _, i := range calls[m[1]] {
@@ -475,7 +521,7 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 				if o := l.Attachment.Origin; o.Kind == "human" {
 					add("user", t)
 				} else if o.Kind == "peer" {
-					m := o.mail(t)
+					m := mail(o, t)
 					add(m.Kind, m.Text).From = m.From
 				}
 			}
@@ -564,13 +610,13 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 			case l.Origin.Kind == "human", l.Origin.Kind == "" && l.TurnOrigin == "human":
 				add("user", t)
 			case l.Origin.Kind == "peer":
-				m := l.Origin.mail(t)
+				m := mail(l.Origin, t)
 				add(m.Kind, m.Text).From = m.From
 			case l.Origin.Kind == "auto-continuation": // they have allowed what the host's own check had refused
 				add("report", t).From = "the app"
 			case l.Origin.Kind != "" || l.TurnOrigin == "":
 			case l.TurnOrigin == "sdk", (from == 0 || from == ccOwn(path)) && !slices.ContainsFunc(evs, Event.arrived):
-				add("peer", t).From = "whoever launched this session"
+				add("peer", t).From = theLauncher
 			default: // nobody typed it: the app passes on what the sessions it started have reported
 				add("report", strings.TrimSpace(ccTags.ReplaceAllString(raw, ""))).From = "the app"
 			}
