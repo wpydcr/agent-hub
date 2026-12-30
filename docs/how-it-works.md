@@ -30,13 +30,13 @@ The session gets the advice once, at its next action. It is dropped when you wri
 
 ## The look at a stop
 
-The reviewer reads your messages, what was done, what came of it, what the session has said since you last spoke, what it was sent back for since then, and the last reply. To send the session back it must copy the words that ask for the missing result, say what is missing and name a step that is possible now. The program checks that the words are in a message that gives this session work. The same message sends it back again only when it has worked on in between and another round can bring the result nearer. If it does nothing, it may stop. A stop after some work that nobody looked at stands in the log.
+The reviewer reads your messages, what was done, what came of it, what the session has said since you last spoke, what it was sent back for since then, and the last reply. It is not asked whether the session may stop. It lists what is still open in the work that you last asked for and shows each gap in two passages: your words that ask for it, and the place in the record that shows it is not there. For each it says who has to move now: the session, you, somebody who is at it, or nobody. The program looks both passages up, and sends the session back only for what the session itself can do now. A step that others would see, that costs money or that cannot be undone is never an order: the session is told to ask you. The same message sends it back again only when it has worked on in between and another round can bring the result nearer. If it does nothing, it may stop. A stop after some work that nobody looked at stands in the log.
 
 It keeps quiet when you have stopped the session, when you or the session has moved on, when helpers are still out, and when anything goes wrong. Quiet does not mean that all is there.
 
 | App | Stop behavior |
 |---|---|
-| Codex | The check has three minutes; it usually takes 15 seconds. Codex does not wake a session when its helpers are done, so a session that stops before that is told once to wait for them. No model is asked for that. |
+| Codex | The check has three minutes; it usually takes 25 seconds. Codex does not wake a session when its helpers are done, so a session that stops before that is told once to wait for them. No model is asked for that. |
 | Claude Code | The check runs in the background, for three minutes at most. You may see the reply before the session goes on. |
 
 ## What does the session read?

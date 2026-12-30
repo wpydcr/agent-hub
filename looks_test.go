@@ -220,7 +220,7 @@ func TestUpdateAfterItWasSentBack(t *testing.T) {
 
 // Once all is there, or when nobody could look, a few seconds of work bring no other look. Three minutes do.
 func TestShortWorkBringsNoLookAtTheStop(t *testing.T) {
-	for name, reply := range map[string]string{"fine": `{"leave":true}`, "failed": ""} {
+	for name, reply := range map[string]string{"fine": letGo, "failed": ""} {
 		t.Run(name, func(t *testing.T) {
 			st := onStage(t)
 			st.types("Repair the pump and write down what was wrong")
@@ -462,19 +462,57 @@ func TestReplyFromBeforeTheySpoke(t *testing.T) {
 	}
 }
 
-func TestVerdictOfTheWrongKind(t *testing.T) {
-	for raw, bad := range map[string]bool{
-		`{"leave":true}`: false,
-		`{"leave":"true","quote":"Sweep the hall","missing":"x","action":"y"}`: true,
-		`{"quote":"Sweep the hall","missing":"x","action":"y"}`:                true,
-		`{"leave":false,"quote":"Sweep the hall","missing":"x","action":"y"}`:  false,
-		`{"leave":false,"quote":"Sweep the hall","missing":"","action":"y"}`:   true,
+// Whether it is sent back follows from what the outsider shows, never from what it thinks of that.
+func TestVerdictNeedsBothPassages(t *testing.T) {
+	const record = "[1, user] Sweep the hall and lock the gate\n\n# The last reply\nThe hall is swept. The **gate** is still open."
+	given := []Event{{Kind: "user", Text: "Sweep the hall and lock the gate"}}
+	with := func(change cxObject) string {
+		g := cxObject{"what": "The gate is open.", "quote": "lock the gate", "line": "The gate is still open", "turn": "session", "next": "Lock it.", "outside": false}
+		for k, v := range change {
+			g[k] = v
+		}
+		return asJSON(cxObject{"open": []any{g}})
+	}
+	for name, c := range map[string]struct {
+		raw  string
+		back int
+		bad  bool
+	}{
+		"shown":                 {with(nil), 1, false},
+		"nothing open":          {`{"job":"Lock up","open":[]}`, 0, false},
+		"theirs":                {with(cxObject{"turn": "user"}), 0, false},
+		"somebody is at it":     {with(cxObject{"turn": "others"}), 0, false},
+		"tried":                 {with(cxObject{"turn": "nobody"}), 0, false},
+		"no list":               {`{"leave":false}`, 0, true},
+		"nothing":               {`{}`, 0, true},
+		"not their words":       {with(cxObject{"quote": "paint the gate"}), 0, true},
+		"not in the record":     {with(cxObject{"line": "The gate has rusted"}), 0, true},
+		"without a line":        {with(cxObject{"line": "**"}), 0, true},
+		"without a step":        {with(cxObject{"next": ""}), 0, true},
+		"without what is there": {with(cxObject{"what": " "}), 0, true},
 	} {
 		var v verdict
-		if err := v.read(raw, []Event{{Kind: "user", Text: "Sweep the hall"}}); (err != nil) != bad {
-			t.Errorf("%s: %v", raw, err)
+		if err := v.read(c.raw, given, record); (err != nil) != c.bad || len(v.Open) != c.back {
+			t.Errorf("%s: %v, %+v", name, err, v)
 		}
 	}
+}
+
+// What others see or what cannot be undone is not ordered from outside, whatever the outsider says. If it does not say, neither.
+func TestStepsBeyondTheSessionAreAsked(t *testing.T) {
+	onHosts(t, func(t *testing.T, st *stage) {
+		st.types("Write the notice for the tenants and clear the old notices away")
+		st.write("notice.txt")
+		away := open("clear the old notices away", "The old notices are still there.", "Delete them.")
+		away["outside"] = true
+		unsure := open("clear the old notices away", "The archive is full.", "Empty it.")
+		delete(unsure, "outside")
+		st.reply.Store(asJSON(cxObject{"open": []any{open("Write the notice", "The notice has no date.", "Add it."), away, unsure}}))
+		w := st.stop("The notice is written.").Wake
+		if strings.Count(w, "ask the user first") != 2 || !strings.Contains(w, "ask the user first: Delete them.") || !strings.Contains(w, "ask the user first: Empty it.") || !strings.Contains(w, "The notice has no date. Add it.") {
+			t.Error(w)
+		}
+	})
 }
 
 // It has only just begun: that is no failure, and nothing may be said about it.

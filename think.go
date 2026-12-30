@@ -226,32 +226,73 @@ func (s *State) sees(h host, evs []Event) {
 	}
 }
 
-// verdict is what the outsider says about a stop.
+// verdict is what the outsider finds open at a stop. Whether the session may stop is not for it to say: asked for a yes or no it said
+// yes without looking. It has to show each gap in two passages and say who has to move, and the rest follows from that.
 type verdict struct {
-	Leave                  any // only a plain true or false counts: anything else is no verdict, and it may stop
-	Quote, Missing, Action string
-	source                 string // the message that the quote is from, by its sum
+	Job    string
+	Open   []gap
+	source string // the message that asks for the first of them, by its sum
 }
 
-func (v *verdict) read(raw string, given []Event) error {
-	err := object(raw, v)
-	leave, ok := v.Leave.(bool)
-	if err != nil || !ok {
+type gap struct {
+	What, Quote, Line, Turn, Next string
+	Outside                       any // whether the step reaches beyond their machine or cannot be undone: only a plain false says no
+}
+
+// read keeps what the session itself has to do now, as far as both passages stand where they are said to.
+func (v *verdict) read(raw string, given []Event, record string) error {
+	if err := object(raw, v); err != nil || v.Open == nil {
 		return errors.New("no verdict in: " + tail(raw, 200))
 	}
-	if leave {
-		return nil
-	}
-	v.Missing, v.Action = oneLine(v.Missing), oneLine(v.Action)
-	for _, e := range given {
-		if directQuote(e.Text, strings.TrimSpace(v.Quote)) {
-			v.source = fmt.Sprintf("%.12x", sha256.Sum256([]byte(e.Text)))
+	all := v.Open
+	v.Open = []gap{}
+	record = squeeze(record)
+	claimed := false
+	for _, g := range all {
+		if g.Turn != "session" {
+			continue
 		}
+		claimed = true
+		g.What, g.Next = oneLine(g.What), oneLine(g.Next)
+		source := ""
+		for _, e := range given {
+			if directQuote(e.Text, strings.TrimSpace(g.Quote)) {
+				source = fmt.Sprintf("%.12x", sha256.Sum256([]byte(e.Text)))
+			}
+		}
+		line := squeeze(g.Line)
+		if g.What == "" || g.Next == "" || source == "" || line == "" || !strings.Contains(record, line) {
+			continue
+		}
+		v.source = firstOf(v.source, source)
+		v.Open = append(v.Open, g)
 	}
-	if v.Missing == "" || v.Action == "" || v.source == "" {
-		return errors.New("something is missing by it, but not what, what to do or who asked for it")
+	if claimed && len(v.Open) == 0 {
+		return errors.New("something is open by it, but not what, what to do, who asked for it or where that shows")
 	}
 	return nil
+}
+
+// missing is all of it in one line, for the log and the page.
+func (v verdict) missing() string {
+	var list []string
+	for _, g := range v.Open {
+		list = append(list, g.What)
+	}
+	return short(strings.Join(list, " "), 300, 0)
+}
+
+// sendBack is what the session gets to read. A step that others see or that cannot be undone is never an order: they decide on it.
+func (v verdict) sendBack() string {
+	lines := []string{"agent-hub: “" + short(v.Open[0].Quote, 200, 60) + "”"}
+	for _, g := range v.Open {
+		next := short(g.Next, 250, 0)
+		if g.Outside != false {
+			next = "Do not do this yourself, ask the user first: " + next
+		}
+		lines = append(lines, "- "+short(g.What, 250, 0)+" "+next)
+	}
+	return strings.Join(append(lines, "Stay within the original permissions. Do not answer this hook or repeat the previous reply."), "\n")
 }
 
 // judged looks at a stop. The look counts before anybody is asked, and the verdict holds only while the session stands where it stood.
@@ -280,7 +321,8 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 		for _, j := range c.Running {
 			m.Running = append(m.Running, j.name())
 		}
-		err = ask(ctx, h, s, stopPrompt, m.atStop(last), func(raw string) error { return v.read(raw, assignments(evs)) }, func() bool { return moved(readState(statePath(h.name, s.ID))) })
+		record := m.atStop(last)
+		err = ask(ctx, h, s, stopPrompt, record, func(raw string) error { return v.read(raw, assignments(evs), record) }, func() bool { return moved(readState(statePath(h.name, s.ID))) })
 	}
 	outcome := "overtaken"
 	_, lost := change(h.name, s.ID, func(now *State) {
@@ -292,11 +334,11 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 			return
 		}
 		now.Fails, now.Why, now.Saw, now.Up, now.Boss, now.Root = 0, "", began, s.Up, s.Boss, s.Root
-		if now.Missing = ""; v.Leave == true {
+		if now.Missing = v.missing(); len(v.Open) == 0 {
 			outcome = "let go"
 			return
 		}
-		if now.Missing = short(v.Missing, 300, 0); slices.Contains(now.Sent, v.source) && !s.wentOn(s.Looked, s.Since, lookFirst) {
+		if slices.Contains(now.Sent, v.source) && !s.wentOn(s.Looked, s.Since, lookFirst) {
 			outcome = "let go, with this missing that it was sent back for and did not go on with: " + now.Missing
 			return
 		}
@@ -304,7 +346,7 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 		now.Gaps = append(now.Gaps, clock(began)+" "+now.Missing)
 		now.Gaps = now.Gaps[max(0, len(now.Gaps)-gapsMax):]
 		outcome = "sent back for " + now.Missing
-		a.Wake = "agent-hub: “" + short(v.Quote, 200, 60) + "”\n" + short(v.Missing, 400, 0) + "\n" + short(v.Action, 400, 0) + "\nStay within the original permissions. Do not answer this hook or repeat the previous reply."
+		a.Wake = v.sendBack()
 	})
 	note(fmt.Sprintf("%s stop: %s after %s", s.name(), outcome, span(time.Since(began))))
 	if lost != nil { // it would be sent back for the same thing again

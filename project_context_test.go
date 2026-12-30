@@ -170,7 +170,7 @@ func TestProjectRecordReachesReviewButCannotAssignWork(t *testing.T) {
 	if s := st.state(); len(s.Nodes) == 0 || s.Nodes[0] != "A" {
 		t.Fatal("the session did not take the part")
 	}
-	st.reply.Store(`{"leave":false,"quote":"Post it to the club","missing":"No post","action":"Send it"}`)
+	st.reply.Store(lacks("Post it to the club", "No post", "Send it"))
 	a := st.call("stop", Call{Text: "Every entry is present."})
 	st.busy.Wait()
 	if got := st.asked.Load().(string); !strings.Contains(got, "Every entry is present.") || !strings.Contains(got, "guide.odt") || a.Wake != "" {

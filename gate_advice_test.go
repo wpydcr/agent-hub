@@ -216,13 +216,8 @@ func TestSlipInAShortAnswer(t *testing.T) {
 		t.Errorf("%+v %v", c, err)
 	}
 	var v verdict
-	if err := v.read(`{"leave":true,"quote":5,"missing":["Thanks"]}`, evs); err != nil || v.Leave != true {
+	if err := v.read(`{"job":5,"open":[]}`, evs, "When does the ferry leave?"); err != nil || len(v.Open) != 0 {
 		t.Error(v, err)
-	}
-	for _, none := range []string{`{}`, `{"leave":"true","quote":"When does the ferry leave?","missing":"The time","action":"Ask."}`, `{"leave":false,"quote":"When does the ferry leave?","action":"Ask."}`, `{"leave":false,"quote":"When does the ferry leave?","missing":"The time"}`} {
-		if err := new(verdict).read(none, evs); err == nil {
-			t.Error("nobody can tell what that means, and it counts:", none)
-		}
 	}
 }
 

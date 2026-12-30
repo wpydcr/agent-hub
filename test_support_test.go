@@ -45,7 +45,7 @@ const (
 	onItsWay  = `{"job":"Move the clinic","in_hand":[{"what":"Reading the lease","without":"Whether they may move at all","course":"on its way"}],"say":"","tell_them":""}`
 	lostSight = `{"job":"Move the clinic","in_hand":[{"what":"Packing the archive","course":"on its way"},{"what":"The fourteenth shade for the sign","without":"nothing","course":"lost sight"}],
 "say":"The sign has its colour. The lease is still not signed.","tell_them":"It was still painting the sign."}`
-	letGo = `{"leave":true}`
+	letGo = `{"open":[]}`
 )
 
 func onStage(t *testing.T) *stage {
@@ -182,5 +182,10 @@ func cxSaid(at time.Time, text string) any {
 
 // lacks is an outsider's word that something they asked for is missing.
 func lacks(quote, missing, action string) string {
-	return asJSON(cxObject{"leave": false, "quote": quote, "missing": missing, "action": action})
+	return asJSON(cxObject{"open": []any{open(quote, missing, action)}})
+}
+
+// open is one gap, as the outsider has to show it. Their own words are in every record, so they serve as the line.
+func open(quote, what, next string) cxObject {
+	return cxObject{"what": what, "quote": quote, "line": quote, "turn": "session", "next": next, "outside": false}
 }
