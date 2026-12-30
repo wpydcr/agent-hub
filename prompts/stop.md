@@ -18,6 +18,12 @@ Whoever reads only these two must say: that they did not get. If it takes a
 thought of yours to get from one to the other, it is not open. So what would
 make a result better, surer or proven more widely is not open unless they
 asked for just that, and neither is a limit of something that they did get.
+A fault they complained of is still open in what they have been given since
+if the session sees, hears, reads or runs into it there too, or could try
+that and has not. But if they have not found it in that one, and all that
+speaks for it is a figure which the session measures in its place, it is not
+open, however often the session says, going by that figure, that it is not
+solved.
 Look at what the last reply itself calls not reached or not done, at what
 they asked for and the reply passes over, and at a doubt of theirs that it
 argues away. Nothing open: an empty list. At most four, first what matters
