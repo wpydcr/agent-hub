@@ -77,7 +77,7 @@ func TestSentBackByARuleOfTheirs(t *testing.T) {
 				}
 				st.rules("/home/x/RULES.md", "User", "Find what brings a fault about before you mend it.")
 				st.worked("The organ wheezes")
-				st.reply.Store(asJSON(cxObject{"open": []any{cxObject{"what": "Nobody knows why it wheezes.", "quote": x.quote, "line": "The bellows are taped.", "turn": "session", "next": "Listen to each pipe.", "outside": false}}}))
+				st.reply.Store(openAre(cxObject{"what": "Nobody knows why it wheezes.", "quote": x.quote, "line": "The bellows are taped.", "next": "Listen to each pipe.", "outside": false}))
 				if w := st.stop("The bellows are taped.").Wake; (w != "") != x.wakes {
 					t.Errorf("sent back with %q", w)
 				}

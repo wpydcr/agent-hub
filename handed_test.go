@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -128,23 +130,27 @@ func TestWriteToEachOther(t *testing.T) {
 	})
 }
 
-// What is open and not its own to do is no reason to send a session back, and must not be forgotten either.
+// What they would hardly come back for is no reason to send a session back, and must not be forgotten either: whoever launched it reads it.
 func TestLeftOpenIsKept(t *testing.T) {
-	for turn, want := range map[string]string{"nobody": "It still rains in.", "user": "It still rains in.", "others": ""} {
-		for line, there := range map[string]bool{"Get the barn dry before the harvest": true, "The roof has blown away": false} {
-			t.Run(turn+" "+line, func(t *testing.T) {
+	const asked, missing = "Get the barn dry before the harvest", "It still rains in."
+	for push, back := range map[int]bool{10: false, 49: false, 50: true, 95: true} {
+		for line, there := range map[string]bool{asked: true, "The roof has blown away": false} {
+			t.Run(fmt.Sprint(push, " ", line), func(t *testing.T) {
 				onHosts(t, func(t *testing.T, st *stage) {
-					st.types("Get the barn dry before the harvest")
+					st.types(asked)
 					st.write("plan.md")
-					g := open("Get the barn dry before the harvest", "It still rains in.", "")
-					g["turn"], g["line"] = turn, line
-					st.reply.Store(asJSON(cxObject{"open": []any{g}}))
-					want := want
-					if !there {
-						want = "" // nothing in the record shows it
+					g := open(asked, missing, "Lay new tiles.")
+					g["line"] = line
+					st.reply.Store(asJSON(cxObject{"push": push, "open": []any{g}}))
+					want := ""
+					if !back && there {
+						want = missing
 					}
-					if a := st.stop("Two leaks are left."); a.Wake != "" || st.state().Unmet != want {
+					if a := st.stop("Two leaks are left."); (a.Wake != "") != (back && there) || st.state().Unmet != want {
 						t.Errorf("sent back with %q, kept %q", a.Wake, st.state().Unmet)
+					}
+					if log := logged(); strings.Contains(log, "let go, as they would more likely go along than push for this: "+missing) != (want != "") {
+						t.Errorf("the log does not say what it was let go with: %s", log)
 					}
 					s := State{Unmet: "It still rains in.", Ended: time.Now()}
 					if s.takes(Event{Kind: "user", Text: "Paint the door", At: time.Now()}); s.Unmet != "" {

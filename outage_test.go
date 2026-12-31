@@ -195,11 +195,7 @@ func TestWordsOfAnErrorAreNoReply(t *testing.T) {
 		if tc.before != "" {
 			st.said(tc.before)
 		}
-		asks := []any{} // not even an outsider that takes them for the session's gets it told that it has asked for that
-		if tc.words != "" {
-			asks = append(asks, cxObject{"ask": tc.words, "whose": "session", "quote": "", "next": "Look at the cable."})
-		}
-		st.reply.Store(asJSON(cxObject{"open": []any{open(tc.job, "It is not done.", "Do the rest.")}, "asks": asks}))
+		st.reply.Store(lacks(tc.job, "It is not done.", "Do the rest."))
 		if tc.event == "StopFailure" { // the host may have written it down by then
 			st.line(cxObject{"type": "assistant", "timestamp": now(), "isApiErrorMessage": true, "message": cxObject{"content": []any{cxObject{"type": "text", "text": tc.words}}}})
 		}
@@ -211,9 +207,6 @@ func TestWordsOfAnErrorAreNoReply(t *testing.T) {
 		a := gate(st.h, c)
 		if st.calls.Load() != 1 || !strings.Contains(a.Wake, "It is not done.") {
 			t.Errorf("%s: asked %d times: %+v", tc.job, st.calls.Load(), a)
-		}
-		if own := tc.event == "Stop" && tc.words != ""; strings.Contains(a.Wake, tc.words) != own && tc.words != "" {
-			t.Errorf("%s: it is told of its own request: %v, %q", tc.job, !own, a.Wake)
 		}
 		in := st.asked.Load().(string)
 		if got := strings.TrimSpace(strings.TrimPrefix(section(in, "The last reply"), "The last reply")); got != tc.want {

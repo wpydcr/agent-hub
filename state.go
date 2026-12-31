@@ -136,7 +136,7 @@ type State struct {
 	Advised []string  `json:",omitempty"` // the last few of these
 	About   string    // what it is at, by the last look
 	Missing string    // what was not there when it stopped
-	Unmet   string    // the same, as far as it cannot do anything about it itself
+	Unmet   string    // the same, as far as it was let go all the same
 	Waited  time.Time // when it was last told to wait for its helpers
 
 	Told  map[string]time.Time // when each helper last got what they said

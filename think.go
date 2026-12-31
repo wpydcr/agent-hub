@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -34,6 +34,10 @@ const (
 	looksMax   = 20 // kept of each session
 	looksAge   = 72 * time.Hour
 )
+
+// pushes is how sure the outsider has to be that they push: at least as likely as not. Below it something is open that they would not have
+// come back for, and to be sent back for that only costs them time.
+const pushes = 50
 
 // Arbitrary: a short outage puts the verdict on a stop off by no more than that.
 var askAgain = 5 * time.Minute
@@ -295,83 +299,56 @@ func (s *State) sees(h host, evs []Event) {
 	}
 }
 
-// verdict is what the outsider finds open at a stop. Whether the session may stop is not for it to say: asked for a yes or no it said
-// yes without looking. It has to show each gap in two passages and say who has to move, and the rest follows from that.
+// verdict is what the outsider finds at a stop. Whether the session may stop is not for it to say: asked for a yes or no it said yes
+// without looking, and asked for what is missing it always found something. It says how sure it is that they would push, and shows what
+// for in two passages.
 type verdict struct {
-	Job  string
+	Push any // a number, as a word at times
 	Open []gap
-	Asks many[plea]
 
-	unmet []string // what is open and not for the session to move on
+	unmet []string // what is open and not worth sending it back for
 }
 
 type gap struct {
-	What, Quote, Line, Turn, Next string
-	Outside                       any    // whether the step reaches beyond their machine or cannot be undone: only a plain false says no
-	Rounds                        string // the direction it is part of, where no single step closes it
+	What, Quote, Line, Next string
+	Outside                 any    // whether the step reaches beyond their machine or cannot be undone: only a plain false says no
+	Rounds                  string // the direction it is part of, where no single step closes it
 }
 
 // goes says whether a gap is for a session of its own. Asked at another moment, about the work and not about what is missing, whoever
 // looked named no direction, or one that had nothing to do with it.
 func (g gap) goes(tool string) bool { return tool != "" && g.Rounds != "" && g.Outside == false }
 
-// plea is something that the last reply leaves to them. Whose it is, asked for each by itself, shows what a list of gaps does not: that
-// they settled it before, or that another session waits for it. The step that comes with it is not read, as it may publish or pay.
-type plea struct{ Ask, Whose, Quote string }
-
-// read keeps what the session itself has to do now and what it leaves to them and should not, as far as the passages stand where they
-// are said to: given has all that is their words.
-func (v *verdict) read(raw string, given []Event, record, reply string) error {
+// read keeps what the session has to do now, as far as the passages stand where they are said to: given has all that is their words.
+func (v *verdict) read(raw string, given []Event, record string) error {
+	*v = verdict{} // what an answer leaves out is not taken from the one before
 	if err := object(raw, v); err != nil || v.Open == nil {
 		return errors.New("no verdict in: " + tail(raw, 200))
 	}
 	all := v.Open
-	v.Open, v.unmet = []gap{}, nil
-	record, reply = squeeze(record), squeeze(reply)
-	said := func(quote string) bool {
-		return slices.ContainsFunc(given, func(e Event) bool { return directQuote(e.Text, strings.TrimSpace(quote)) })
+	v.Open = []gap{}
+	push, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(v.Push)), 64)
+	if err != nil || !(push >= 0 && push <= 100) {
+		return errors.New("it does not say how sure it is that they push: " + tail(raw, 200))
 	}
-	claimed := false
+	record = squeeze(record)
 	for _, g := range all {
-		mine := g.Turn == "session"
-		if !mine && g.Turn != "nobody" && g.Turn != "user" {
-			continue
-		}
-		claimed = claimed || mine
 		g.What, g.Next, g.Rounds = oneLine(g.What), oneLine(g.Next), oneLine(g.Rounds)
 		line := squeeze(g.Line)
-		if g.What == "" || mine && g.Next == "" || !said(g.Quote) || line == "" || !strings.Contains(record, line) {
+		if g.What == "" || g.Next == "" || line == "" || !strings.Contains(record, line) ||
+			!slices.ContainsFunc(given, func(e Event) bool { return directQuote(e.Text, strings.TrimSpace(g.Quote)) }) {
 			continue
 		}
-		if mine {
-			v.Open = append(v.Open, g)
-		} else {
+		if push < pushes {
 			v.unmet = append(v.unmet, g.What)
+		} else {
+			v.Open = append(v.Open, g)
 		}
 	}
-	v.Asks = slices.DeleteFunc(v.Asks, func(l plea) bool {
-		if l.Whose != "session" && l.Whose != "elsewhere" {
-			return true
-		}
-		claimed = true
-		ask := squeeze(l.Ask)
-		return ask == "" || !strings.Contains(reply, ask) || l.Whose == "session" && strings.TrimSpace(l.Quote) != "" && !said(l.Quote)
-	})
-	if claimed && v.nothing() {
+	if push >= pushes && len(all) > 0 && len(v.Open) == 0 {
 		return errors.New("something is open by it, but not what, what to do, who asked for it or where that shows")
 	}
 	return nil
-}
-
-func (v verdict) nothing() bool { return len(v.Open)+len(v.Asks) == 0 }
-
-func (v verdict) leaves(whose string) (list []plea) {
-	for _, l := range v.Asks {
-		if l.Whose == whose && len(list) < 4 { // arbitrary, as many as there are gaps
-			list = append(list, l)
-		}
-	}
-	return list
 }
 
 // missing is all of it in one line, for the log and the page.
@@ -380,57 +357,24 @@ func (v verdict) missing() string {
 	for _, g := range v.Open {
 		list = append(list, g.What)
 	}
-	text, also := short(strings.Join(list, " "), 300, 0), "the reply asks them for what "
-	if text != "" {
-		also = " Also, " + also
-	}
-	for _, x := range [][2]string{{"session", "is settled or its own to do"}, {"elsewhere", "is not part of this job"}} {
-		for _, l := range v.leaves(x[0]) {
-			text, also = text+also+x[1]+": “"+short(l.Ask, 80, 0)+"”", "; what "
-		}
-	}
-	return text
+	return short(strings.Join(list, " "), 300, 0)
 }
 
 // sendBack is what the session gets to read. A step that others see or that cannot be undone is never an order: they decide on it.
-// Where the reply has asked them for something that they settled, no step is named at all. It is mostly the same thing as one of the
-// gaps, and to be told to ask first is then as wrong as to be told to do it: that is between their words and the permissions it has.
 // Nor is a step named of what goes round after round.
 func (v verdict) sendBack(h host, s State) string {
-	lines, quoted, own := []string{"agent-hub, about your last reply:"}, "", v.leaves("session")
+	lines := []string{"agent-hub: “" + short(v.Open[0].Quote, 200, 60) + "”"}
 	tool, away := s.opener(h), ""
 	if slices.ContainsFunc(v.Open, func(g gap) bool { return g.goes(tool) }) {
 		away = handOver(tool)
 	}
 	end := away + "\nStay within the original permissions. Do not answer this hook or repeat the previous reply."
-	if len(v.Open) > 0 {
-		quoted = v.Open[0].Quote
-		lines[0] = "agent-hub: “" + short(quoted, 200, 60) + "”"
-	}
-	for _, l := range own {
-		line := "- You ask for this: “" + short(l.Ask, 120, 0) + "”"
-		if l.Quote != "" && l.Quote != quoted {
-			line += ", though you were told: “" + short(l.Quote, 120, 0) + "”"
-		}
-		lines = append(lines, line+".")
-	}
-	if len(own) > 0 {
-		now := "what needs no yes, do now"
-		if away != "" {
-			now = "what needs no yes goes ahead now"
-		}
-		lines = append(lines, "Go by what you were told and the permissions you have: "+now+". Leave the rest as asked.")
-	}
-	for _, l := range v.leaves("elsewhere") {
-		lines = append(lines, "- “"+short(l.Ask, 120, 0)+"” is not part of this job. Do not bring it to the user again, and do not do it yourself.")
-	}
 	for _, g := range v.Open {
 		line := "- " + short(g.What, 250, 0)
 		next := short(g.Next, 250, 0)
 		switch {
 		case g.goes(tool):
 			line = "- For a session of its own: " + short(g.Rounds, 200, 0)
-		case len(own) > 0:
 		case g.Outside != false:
 			line += " Do not do this yourself, ask the user first: " + next
 		default:
@@ -439,17 +383,6 @@ func (v verdict) sendBack(h host, s State) string {
 		lines = append(lines, line)
 	}
 	return head(strings.Join(lines, "\n"), tellMax-len([]rune(end))) + end
-}
-
-// asksPart is where the question of a stop deals with what the reply asks for.
-var asksPart = regexp.MustCompile(`(?s)"asks": .*?\n\n|,"asks":\[.*?\]`)
-
-// stopQuestion leaves that out for a child: its reply goes to the session that launched it, and that one says what it may be asked for.
-func stopQuestion(child bool) string {
-	if child {
-		return asksPart.ReplaceAllString(stopPrompt, "")
-	}
-	return stopPrompt
 }
 
 // judged looks at a stop. Nobody else is asked about it from then on, and the verdict holds only while the session stands where it stood.
@@ -486,7 +419,7 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 		record, theirs := m.atStop(last), slices.Concat(assignments(evs), rules(evs), m.Here)
 		stale := func() bool { return moved(readState(statePath(h.name, s.ID))) }
 		for wait, told := askAgain, false; ; wait, told = longer(wait), true {
-			err = ask(ctx, h, s, stopQuestion(s.child()), record, func(raw string) error { return v.read(raw, theirs, record, last) }, stale)
+			err = ask(ctx, h, s, stopPrompt, record, func(raw string) error { return v.read(raw, theirs, record) }, stale)
 			if !errors.As(err, new(noAnswer)) || time.Until(until) < wait {
 				break
 			}
@@ -523,8 +456,11 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 		}
 		now.Fails, now.Why, now.Up, now.Boss, now.Root = 0, "", s.Up, s.Boss, s.Root
 		now.Unmet = short(strings.Join(v.unmet, " "), 300, 0)
-		if now.Missing = v.missing(); v.nothing() {
+		if now.Missing = v.missing(); len(v.Open) == 0 {
 			outcome = "let go"
+			if now.Unmet != "" {
+				outcome += ", as they would more likely go along than push for this: " + now.Unmet
+			}
 			return
 		}
 		now.Ended = time.Time{}

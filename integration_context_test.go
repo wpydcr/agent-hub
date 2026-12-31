@@ -90,7 +90,7 @@ func TestProposalIsReferenceOnly(t *testing.T) {
 			t.Error(moment, got)
 		}
 	}
-	if err := new(verdict).read(lacks(evs[1].Text, "The doors", "Check them."), assignments(evs), evs[1].Text, ""); err == nil {
+	if err := new(verdict).read(lacks(evs[1].Text, "The doors", "Check them."), assignments(evs), evs[1].Text); err == nil {
 		t.Error("its own proposal passes for what they asked for")
 	}
 }

@@ -470,24 +470,31 @@ func TestReplyFromBeforeTheySpoke(t *testing.T) {
 func TestVerdictNeedsBothPassages(t *testing.T) {
 	const record = "[1, user] Sweep the hall and lock the gate\n\n# The last reply\nThe hall is swept. The **gate** is still open."
 	given := []Event{{Kind: "user", Text: "Sweep the hall and lock the gate"}}
-	with := func(change cxObject) string {
-		g := cxObject{"what": "The gate is open.", "quote": "lock the gate", "line": "The gate is still open", "turn": "session", "next": "Lock it.", "outside": false}
+	sure := func(push any, change cxObject) string {
+		g := cxObject{"what": "The gate is open.", "quote": "lock the gate", "line": "The gate is still open", "next": "Lock it.", "outside": false}
 		for k, v := range change {
 			g[k] = v
 		}
-		return asJSON(cxObject{"open": []any{g}})
+		return asJSON(cxObject{"push": push, "open": []any{g}})
 	}
+	with := func(change cxObject) string { return sure(80, change) }
 	for name, c := range map[string]struct {
 		raw  string
 		back int
 		bad  bool
 	}{
 		"shown":                 {with(nil), 1, false},
-		"nothing open":          {`{"job":"Lock up","open":[]}`, 0, false},
-		"theirs":                {with(cxObject{"turn": "user"}), 0, false},
-		"somebody is at it":     {with(cxObject{"turn": "others"}), 0, false},
-		"tried":                 {with(cxObject{"turn": "nobody"}), 0, false},
-		"no list":               {`{"leave":false}`, 0, true},
+		"just as likely":        {sure(50, nil), 1, false},
+		"as a word":             {sure(" 80 ", nil), 1, false},
+		"not likely":            {sure(49, nil), 0, false},
+		"not likely, not shown": {sure(20, cxObject{"line": "The gate has rusted"}), 0, false},
+		"nothing open":          {`{"push":100,"open":[]}`, 0, false},
+		"not how sure":          {asJSON(cxObject{"open": []any{}}), 0, true},
+		"sure in words":         {sure("very", nil), 0, true},
+		"more than sure":        {sure(101, nil), 0, true},
+		"less than not":         {sure(-1, nil), 0, true},
+		"no number at all":      {sure("NaN", nil), 0, true},
+		"no list":               {`{"push":80}`, 0, true},
 		"nothing":               {`{}`, 0, true},
 		"not their words":       {with(cxObject{"quote": "paint the gate"}), 0, true},
 		"not in the record":     {with(cxObject{"line": "The gate has rusted"}), 0, true},
@@ -496,9 +503,14 @@ func TestVerdictNeedsBothPassages(t *testing.T) {
 		"without what is there": {with(cxObject{"what": " "}), 0, true},
 	} {
 		var v verdict
-		if err := v.read(c.raw, given, record, ""); (err != nil) != c.bad || len(v.Open) != c.back {
+		if err := v.read(c.raw, given, record); (err != nil) != c.bad || len(v.Open) != c.back {
 			t.Errorf("%s: %v, %+v", name, err, v)
 		}
+	}
+	var v verdict
+	v.read(with(nil), given, record)
+	if err := v.read(`{"open":[]}`, given, record); err == nil {
+		t.Error("how sure it is comes from the answer before")
 	}
 }
 
@@ -511,7 +523,7 @@ func TestStepsBeyondTheSessionAreAsked(t *testing.T) {
 		away["outside"] = true
 		unsure := open("clear the old notices away", "The archive is full.", "Empty it.")
 		delete(unsure, "outside")
-		st.reply.Store(asJSON(cxObject{"open": []any{open("Write the notice", "The notice has no date.", "Add it."), away, unsure}}))
+		st.reply.Store(openAre(open("Write the notice", "The notice has no date.", "Add it."), away, unsure))
 		w := st.stop("The notice is written.").Wake
 		if strings.Count(w, "ask the user first") != 2 || !strings.Contains(w, "ask the user first: Delete them.") || !strings.Contains(w, "ask the user first: Empty it.") || !strings.Contains(w, "The notice has no date. Add it.") {
 			t.Error(w)
@@ -668,5 +680,67 @@ func TestWorkAfterTheUserStoppedIt(t *testing.T) {
 				t.Errorf("the log says: %s", b)
 			}
 		})
+	}
+}
+
+// Whoever launched a session gets what it was asked for, and is told of nothing in the name of the user.
+func TestStopOfAChild(t *testing.T) {
+	for _, c := range []struct{ said, reply string }{
+		{"Cut the harbour scene to two minutes", "It is three minutes long. Do you want it shorter?"},
+		{"Bring the footnotes in order", "Chapter 2 is still open. Which edition does it quote?"},
+	} {
+		for _, kid := range []bool{true, false} {
+			t.Run(fmt.Sprint(c.said, ", child: ", kid), func(t *testing.T) {
+				onHosts(t, func(t *testing.T, st *stage) {
+					if !kid {
+						st.types(c.said)
+					} else if os.WriteFile(st.path, nil, 0o600); st.h.wait != "" {
+						st.line(cxObject{"type": "session_meta", "payload": cxObject{"id": "s1"}})
+						st.letter("the-planner", c.said)
+					} else {
+						st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "peer", "from": "the-planner"}, "message": cxObject{"content": c.said}})
+					}
+					st.write("work.txt")
+					line, _, _ := strings.Cut(c.reply, ".")
+					st.reply.Store(lacks(c.said, line, "Go on with it."))
+					w := st.stop(c.reply).Wake
+					if s := st.state(); s.child() != kid {
+						t.Fatalf("not the sample it should be, given work by %q", s.Boss)
+					}
+					if !strings.Contains(w, "Go on with it.") {
+						t.Errorf("what is missing no longer counts: %q", w)
+					}
+					if kid && strings.Contains(w, "user") {
+						t.Error("the words of the session that launched it pass for the user's:", w)
+					}
+				})
+			})
+		}
+	}
+}
+
+// However much there is to say, what it may do stands at the end of it.
+func TestPermissionsAreNotCutOff(t *testing.T) {
+	st := onStage(t)
+	st.inApp(true)
+	st.types("Move the clinic")
+	st.write("first.txt")
+	long := strings.Repeat("The lease has to be signed by the owner. ", 400)
+	var gaps []any
+	for range 9 {
+		gaps = append(gaps, open("Move the clinic", long, long))
+	}
+	st.reply.Store(openAre(gaps...))
+	if w := st.stop("It is not signed.").Wake; len([]rune(w)) > tellMax || !strings.HasSuffix(w, "repeat the previous reply.") {
+		t.Errorf("%d characters: %s", len([]rune(w)), w)
+	}
+	time.Sleep(2 * time.Millisecond)
+	st.worked("Move the clinic")
+	for _, g := range gaps {
+		g.(cxObject)["rounds"] = long
+	}
+	st.reply.Store(openAre(gaps...))
+	if w := st.stop("It is not signed.").Wake; len([]rune(w)) > tellMax || !strings.Contains(w, handedOver) || !strings.Contains(w, "something is missing.\nStay within") || !strings.HasSuffix(w, "repeat the previous reply.") {
+		t.Errorf("with a part to hand over, %d characters: %s", len([]rune(w)), w)
 	}
 }

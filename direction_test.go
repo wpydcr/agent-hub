@@ -56,8 +56,6 @@ func rounds(quote, what, next, direction string) cxObject {
 	return g
 }
 
-func openAre(gaps ...any) string { return asJSON(cxObject{"open": gaps}) }
-
 // A part that goes round after round is not done when the next step is: told that step, the session did it itself, time after time, though
 // it had been told to hand the part over. So whoever finds the gap says which kind it is, and of such a part it reads no step. The look at
 // the work has nothing to do with it: it may have named nobody, or something else.
@@ -185,48 +183,26 @@ func TestDirectionIsToldOnce(t *testing.T) {
 	}
 }
 
-// A reply can also ask them for what is not theirs to give, or a step is theirs to allow. What it reads of both does not order one thing
-// and its opposite.
+// Beside a part that goes to another session, a step can be theirs to allow and one can be small. What it reads of them does not order
+// one thing and its opposite.
 func TestDirectionBesideOtherWords(t *testing.T) {
-	const said, part, small = "The sourdough must not collapse any more. Put the recipe on our page when it is right", "Find out why the sourdough collapses", "Write the price on the board."
-	const reply = "It still collapses. Shall I try once more? The choir is waiting for your song list."
-	settled, other := asksFor("Shall I try once more?", "session", "The sourdough must not collapse any more", "Bake again."), asksFor("The choir is waiting for your song list", "elsewhere", "", "")
-	gap, step := rounds("The sourdough must not collapse any more", "It still collapses.", "Bake it with less water.", part), open("The sourdough must not collapse any more", "The price is missing.", small)
+	const said, small = "The sourdough must not collapse any more. Put the recipe on our page when it is right", "Write the price on the board."
+	gap := rounds("The sourdough must not collapse any more", "It still collapses.", "Bake it with less water.", "Find out why the sourdough collapses")
+	step := open("The sourdough must not collapse any more", "The price is missing.", small)
 	public := open("Put the recipe on our page when it is right", "The page has no recipe.", "Publish it.")
 	public["outside"] = true
-	for name, c := range map[string]struct {
-		gaps, asks []any
-		hands      bool
-		has        []string
-	}{
-		"settled long ago":        {[]any{gap}, []any{settled}, true, []string{"what needs no yes goes ahead", "Leave the rest as asked."}},
-		"settled, a small gap":    {[]any{step}, []any{settled}, false, []string{"what needs no yes, do now"}},
-		"settled, no gap":         {[]any{}, []any{settled}, false, []string{"what needs no yes, do now"}},
-		"of another session":      {[]any{gap}, []any{other}, true, []string{"do not do it yourself."}},
-		"only of another session": {[]any{}, []any{other}, false, []string{"do not do it yourself."}},
-		"a step that is for them": {[]any{gap, public, step}, []any{}, true, []string{"ask the user first: Publish it.", "missing. " + small}},
-		"all of it":               {[]any{gap, public, step}, []any{settled, other}, true, []string{"what needs no yes goes ahead", "do not do it yourself."}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			onHosts(t, func(t *testing.T, st *stage) {
-				st.inApp(true)
-				st.worked(said)
-				st.reply.Store(asJSON(cxObject{"open": c.gaps, "asks": c.asks}))
-				w := st.stop(reply).Wake
-				if w == "" || strings.Contains(w, handedOver) != c.hands {
-					t.Fatalf("handed over: %t, %s", !c.hands, w)
-				}
-				for _, want := range c.has {
-					if strings.Count(w, want) != 1 {
-						t.Errorf("%q does not stand there once: %s", want, w)
-					}
-				}
-				for _, no := range []string{"do now", "Bake"} {
-					if c.hands && strings.Contains(w, no) {
-						t.Errorf("%q goes against the rest: %s", no, w)
-					}
-				}
-			})
-		})
-	}
+	onHosts(t, func(t *testing.T, st *stage) {
+		st.inApp(true)
+		st.worked(said)
+		st.reply.Store(openAre(gap, public, step))
+		w := st.stop("It still collapses.").Wake
+		for _, want := range []string{handedOver, "ask the user first: Publish it.", "missing. " + small} {
+			if strings.Count(w, want) != 1 {
+				t.Errorf("%q does not stand there once: %s", want, w)
+			}
+		}
+		if strings.Contains(w, "Bake") {
+			t.Error("the step goes against the rest:", w)
+		}
+	})
 }
