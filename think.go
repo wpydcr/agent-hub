@@ -393,9 +393,12 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 	}
 	helpers := helping(h, c.Running, evs)
 	out := len(helpers) > 0
-	mine, asked := false, time.Now()
+	mine, letter, asked := false, false, time.Now()
 	_, bad := change(h.name, s.ID, func(now *State) {
 		if mine = now.due(true, out) && !moved(*now); mine {
+			rest := *now
+			rest.Heard = asked
+			letter = !rest.due(true, out) // nothing else sets this look off
 			now.Asked = asked
 		}
 	})
@@ -449,7 +452,9 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 			return
 		}
 		fresh := now.Acted.After(now.Stop.At) || now.News.After(now.Stop.At)
-		now.Stop, now.Owes = glance{At: asked}, false
+		if now.Stop, now.Owes = (glance{At: asked}), false; letter {
+			now.Heard = asked
+		}
 		now.Work = now.Stop // it saw all that one at work would see
 		if err != nil {
 			return

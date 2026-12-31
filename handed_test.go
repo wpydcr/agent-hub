@@ -107,26 +107,40 @@ func (st *stage) ends(result string) {
 	st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "task-notification"}, "message": cxObject{"content": "<task-notification><tool-use-id>t1</tool-use-id><status>completed</status>" + result + "</task-notification>"}})
 }
 
-// Two sessions can write to each other for hours. A letter buys one look, whatever comes of it, and an answer that nobody wrote to since
-// buys none: what the outsider says must not keep them at it.
+// Two sessions can write to each other for hours. Letters alone buy one look in a while, whatever comes of it, and an answer that nobody
+// wrote to since buys none. The word of whoever gives it work is not held up by them, nor is the first letter by a look at that.
 func TestWriteToEachOther(t *testing.T) {
 	onHosts(t, func(t *testing.T, st *stage) {
 		waitsForRoof(st)
 		st.reply.Store(letGo)
-		for i := range 10 {
-			st.later(50 * time.Second)
-			if letter := i%2 == 0; letter && st.h.wait != "" {
-				st.letter("the-roofer", "What about the ridge?")
-			} else if letter {
-				st.peer(cxObject{"from": "the-roofer"}, "What about the ridge?")
-			}
+		stop := func(what string, want int) {
+			t.Helper()
 			st.write("letter.txt")
 			before := st.asks()
 			st.stop("I have answered.")
-			if n := st.asks() - before; n != 1-i%2 {
-				t.Errorf("round %d: %d looks", i, n)
+			if n := st.asks() - before; n != want {
+				t.Errorf("%s: %d looks", what, n)
 			}
 		}
+		writes := func() {
+			if st.h.wait != "" {
+				st.letter("the-roofer", "What about the ridge?")
+			} else {
+				st.peer(cxObject{"from": "the-roofer"}, "What about the ridge?")
+			}
+		}
+		for i := range 10 {
+			st.later(50 * time.Second)
+			if i%2 == 0 {
+				writes()
+			}
+			stop(fmt.Sprint("round ", i), map[int]int{0: 1}[i])
+		}
+		st.types("And the gutter")
+		stop("they spoke", 1)
+		st.later(lookAfter - 9*50*time.Second)
+		writes()
+		stop("a while after the letter that was looked at", 1)
 	})
 }
 
