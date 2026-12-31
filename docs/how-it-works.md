@@ -43,7 +43,7 @@ The reviewer reads your messages with what the session said to you after each, w
 
 The reviewer also says of each gap whether one more step may close it, or whether it goes round after round because nobody knows yet what causes it or which way works. For the first kind the session reads the next step. For the second it reads none, because it would do that step itself: it is to give the whole direction to a child session, or back to the one that has been at it, and to check what comes back. This is only for a main session in an app that can open sessions. If it may not open one without you, it is to offer it to you. If you want the work done in this session, it stays there.
 
-It is sent back again only after it has gone on working or you have written again. Of a stop that nobody looked at, the log says why.
+It is sent back again only after it has gone on working or you have written again, and not for something that being sent back has brought no nearer. Of a stop that nobody looked at, the log says why.
 
 A session that was launched may stop although something is missing, because what could be tried was tried, or because it waits for a word. What to do then is for the session that gave the work. If that one only passes the report on, nobody would be at it any more. That is why a report counts.
 
