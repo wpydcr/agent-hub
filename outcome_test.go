@@ -214,7 +214,7 @@ func TestAllTheySaid(t *testing.T) {
 		see  func([]Event) string
 		most int
 	}{
-		"a look":  {func(evs []Event) string { return section((Material{Events: evs}).atStop("Working on it"), theirWords) }, requestsMax},
+		"a look":  {func(evs []Event) string { return section((Material{Events: evs}).atStop("Working on it"), theirWords) }, requestsMax + repliesMax},
 		"the map": {func(evs []Event) string { return section(ForMap{Events: evs}.String(), "What they said") }, wordsMax},
 	} {
 		said := func(texts ...string) string {

@@ -13,10 +13,7 @@ func (m Material) looks() map[string]string {
 	return map[string]string{"at work": m.atWork(nil), "at a stop": m.atStop("All is ready.")}
 }
 
-const (
-	theirWords = "User words and assignments"
-	itsReplies = "Earlier replies"
-)
+const theirWords = "User words and assignments"
 
 func TestReviewContextSeparatesSources(t *testing.T) {
 	events := []Event{
@@ -89,7 +86,7 @@ func TestProposalIsReferenceOnly(t *testing.T) {
 		{Kind: "say", Text: "Ready."},
 	}
 	for moment, got := range (Material{Events: evs}).looks() {
-		if in := section(got, itsReplies); !strings.Contains(in, "Before request 2: "+evs[1].Text) || strings.Contains(got, "Draft in progress") || strings.Contains(section(got, theirWords), evs[1].Text) {
+		if in := section(got, theirWords); !strings.Contains(in, "\n  the session, "+clock(evs[1].At)+", at a stop: "+evs[1].Text+"\n[2, user, ") {
 			t.Error(moment, got)
 		}
 	}
@@ -104,7 +101,7 @@ func TestReferenceBeforeTurnClosed(t *testing.T) {
 	st.line(cxObject{"type": "response_item", "timestamp": now(), "payload": cxObject{"type": "message", "role": "assistant", "phase": "final_answer", "content": []any{cxObject{"type": "output_text", "text": "Verify the tides."}}}})
 	st.line(cxSaid(time.Now(), "Do that."))
 	evs, err := readHere(st.h, st.path)
-	if err != nil || !strings.Contains(replyContext(evs, assignments(evs)), "Verify the tides.") {
+	if err != nil || !strings.Contains(strings.Join(Material{Events: evs}.talk(3, 1200, ""), "\n"), "Verify the tides.") {
 		t.Error("lost the proposal when the user replied before turn completion", err)
 	}
 }

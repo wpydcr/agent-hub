@@ -415,10 +415,9 @@ func TestLookAtWorkSeesTheRoundsBefore(t *testing.T) {
 		{Kind: "peer", From: "helper", Text: "The thermometer is fine."},
 		said("The right loaf is even now. "+strings.Repeat("It took a while. ", 200)+"The left one has sunk.", &yes),
 	}
-	const title = "What it has said since"
-	in := section(Material{Events: evs}.atWork(nil), title)
+	in := section(Material{Events: evs}.atWork(nil), theTalk)
 	for text, want := range map[string]bool{"The right one has sunk": true, "The right loaf is even now": true, "The left one has sunk": true, "The loaves": true,
-		"loaves-one.jpg": false, "free from noon": false, "on the way: Looking at the oven": true, "thermometer": false} {
+		"loaves-one.jpg": false, "free from noon.\n[2, user": true, "on the way: Looking at the oven": true, "thermometer": false} {
 		if strings.Contains(in, text) != want {
 			t.Errorf("%q is there: %v", text, !want)
 		}
@@ -426,11 +425,8 @@ func TestLookAtWorkSeesTheRoundsBefore(t *testing.T) {
 	for i := range 40 {
 		evs = append(evs, said(fmt.Sprintf("Turning tray %02d. %s", i, strings.Repeat("It is hot. ", 200)), nil), said(fmt.Sprintf("Round %02d. %s", i, strings.Repeat("Even here, sunk there. ", 200)), &yes))
 	}
-	if in := section(Material{Events: evs}.atWork(nil), title); len([]rune(in)) > 10000 || !strings.Contains(in, "Round 39") || !strings.Contains(in, "tray 39") {
+	if in := section(Material{Events: evs}.atWork(nil), theTalk); len([]rune(in)) > 10000 || !strings.Contains(in, "Round 39") || !strings.Contains(in, "tray 39") {
 		t.Errorf("%d characters, the latest round among them: %v", len([]rune(in)), strings.Contains(in, "Round 39"))
-	}
-	if strings.Contains(Material{Events: evs[:3]}.atWork(nil), title) {
-		t.Error("it has said nothing yet and there is a heading for it")
 	}
 }
 
@@ -443,7 +439,7 @@ func TestStopSeesWhatItHandedOverBefore(t *testing.T) {
 		{Kind: "peer", From: "helper", Text: "All four are insured."}}
 	for last, want := range map[string]int{"": 0, "All four are insured, so the list stands.": 1} {
 		in := Material{Events: append(slices.Clone(evs), reply(last+"\n"))}.atStop(last)
-		if !strings.Contains(section(in, "What it has said since"), "Adler charges 1,900") {
+		if !strings.Contains(section(in, theTalk), "Adler charges 1,900") {
 			t.Errorf("it stopped with %q, and what it handed over before is not there: %s", last, in)
 		}
 		if n := strings.Count(in, "so the list stands"); n != want {
@@ -451,7 +447,7 @@ func TestStopSeesWhatItHandedOverBefore(t *testing.T) {
 		}
 	}
 	evs = append(evs, Event{Kind: "user", Text: "And who can come on the 14th?"})
-	if in := (Material{Events: evs}).atStop("Adler."); strings.Contains(section(in, "What it has said since"), "1,900") {
+	if in := (Material{Events: evs}).atStop("Adler."); strings.Index(in, "1,900") > strings.Index(in, "And who can come") {
 		t.Error("they have asked for something else since, and it passes for an answer to that")
 	}
 }

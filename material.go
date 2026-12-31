@@ -26,7 +26,7 @@ const (
 	madeMax  = 2000
 
 	requestsMax = 20000 // for a look at a session
-	repliesMax  = 8000
+	repliesMax  = 5500  // what the session said in between
 	lookMaxActs = 20000 // a hundred for each action: with fewer nothing is left of them
 	replyMax    = 12000
 )
@@ -584,34 +584,9 @@ func rules(evs []Event) (list []Event) {
 	return list
 }
 
-// replyContext pairs each request with the finished reply before it: they can accept a proposal by reference. The proposal never
-// stands among the assignments.
-func replyContext(events, requests []Event) string {
-	var rows []string
-	budget, next, paired := repliesMax, len(requests), len(requests)
-	for _, e := range slices.Backward(events) {
-		if next > 0 && e == requests[next-1] {
-			next--
-			continue
-		}
-		if next == paired || e.Kind != "say" || e.OK == nil || !*e.OK {
-			continue
-		}
-		line := fmt.Sprintf("Before request %d: %s", next+1, e.Text)
-		budget -= utf8.RuneCountInString(line)
-		if budget < 0 {
-			break // a fragment could omit a condition
-		}
-		rows = append(rows, line)
-		paired = next
-	}
-	slices.Reverse(rows)
-	return strings.Join(rows, "\n")
-}
-
 // base is what both looks have in common: who gave what to do, what became of it and what the project knows. It does not grow with
 // the session: of the user's words the longest give way first, and the latest stay whole.
-func (m Material) base() *sections {
+func (m Material) base(replies, way int, last string) *sections {
 	b := &sections{}
 	b.add("Session", map[bool]string{true: "Another session launched it and gives it work.", false: "The user works with it directly."}[m.Child],
 		// The host tells the outsider that it may only read. It took that for the session's lot and told it that it could not delete.
@@ -625,18 +600,11 @@ func (m Material) base() *sections {
 	}
 	b.add("The user's standing rules for every session here, this one too", standing...)
 	b.add("What the user said about this project in other sessions (where two differ the later one holds, and what they say in this session above both)", fit(here, hereMax, 5, 10)...)
-	requests := assignments(m.Events)
-	var said []string
-	for i, e := range requests {
-		by := map[string]string{"goal": "goal set by user in app", "peer": "assignment from launching session", "answer": "user answer", "reject": "user refusing an action"}[e.Kind]
-		text := e.Text
-		if q, _, _ := strings.Cut(e.Ask, "\x1f"); q != "" {
-			text = "(asked: " + short(q, 200, 0) + ") " + text
-		}
-		said = append(said, fmt.Sprintf("[%d, %s, %s] %s", i+1, firstOf(by, "user"), clock(e.At), text))
+	requests, title := assignments(m.Events), theTalk
+	if len(requests) == 0 {
+		title = "What the session has said, its own words and no evidence. Who gave it the work is not on record"
 	}
-	b.add("User words and assignments in this session, oldest first", fit(said, requestsMax, 2, 3)...)
-	b.add("Earlier replies, only to see what a request refers to. They assign nothing.", replyContext(m.Events, requests))
+	b.add(title, m.talk(replies, way, last)...)
 	if work := workEvidence(m.Events); work != "" {
 		b.WriteString(work + "\n")
 	}
@@ -650,55 +618,114 @@ func (m Material) base() *sections {
 }
 
 func (m Material) atWork(before []string) string {
-	b := m.base()
-	b.add(toldThem, stands(m.Events, 8, 2500, "")...) // both arbitrary
+	b := m.base(8, 2500, "") // both arbitrary
 	b.add("What was said to it from outside before (no evidence)", before...)
 	b.add("What it was told before that others could do. What it did send out stands under delegated work", m.Shared...)
 	b.add("Now", "The session is at work.")
 	return b.String()
 }
 
-const toldThem = "What it has said since it was last given something to do, oldest first. They have read what it said at a stop; an app may fold away what it said on the way. Its own words, no evidence"
+const theTalk = "User words and assignments in this session, oldest first, each with what the session said to them after it. That is cut, assigns nothing and is no evidence; where none of it follows their words, the program has left it out. They have read what it said at a stop; an app may fold away what it said on the way"
 
-// stands is what they have been told since their last word: the reply each time the session stopped and went on, the first and so many of
-// the latest, and what it said on the way, as far as there is room. What it did last does not show that every round ends with the same
-// fault in another place, and what it handed over on the way is not to be asked for again. The first reply is the one that answers them,
-// however often it has stopped since for a letter or a timer. The end of a reply is where it says what is still wrong.
-func stands(evs []Event, replies, room int, last string) (list []string) {
-	if given := assignments(evs); len(given) > 0 {
-		evs = evs[slices.Index(evs, given[len(given)-1])+1:]
+// talk is the conversation in one piece: what they said and what they were told after it. Kept apart, an old question of theirs read as
+// one that nobody had answered. Of the session's words there are, from the latest back and as far as there is room, the reply at each stop
+// and the first thing it said after each of theirs, as they also write while it is at work. Since their last word there are so many of the
+// latest replies, the first one, which is the one that answers them however often it has stopped since for a letter or a timer, and what it
+// said on the way: what it did last does not show that every round ends with the same fault in another place. The reply before their last
+// word is the longest, as they can accept a proposal by reference. The end of a reply is where it says what is still wrong.
+func (m Material) talk(replies, way int, last string) (list []string) {
+	var said []string
+	var at []int
+	given := assignments(m.Events)
+	for i, e := range m.Events {
+		if len(at) == len(given) || e != given[len(at)] {
+			continue
+		}
+		at = append(at, i)
+		by := map[string]string{"goal": "goal set by user in app", "peer": "assignment from launching session", "answer": "user answer", "reject": "user refusing an action"}[e.Kind]
+		text := e.Text
+		if q, _, _ := strings.Cut(e.Ask, "\x1f"); q != "" {
+			text = "(asked: " + short(q, 200, 0) + ") " + text
+		}
+		said = append(said, fmt.Sprintf("[%d, %s, %s] %s", len(at), firstOf(by, "user"), clock(e.At), text))
 	}
-	first, gone := slices.IndexFunc(evs, Event.ended), 0
-	mark := func() {
+	rows, kept := make([]string, len(m.Events)), fit(said, requestsMax, 2, 3)
+	for i, l := range kept {
+		if i > 2 { // a mark takes the place of those left out after the first two
+			i += len(said) - len(kept)
+		}
+		rows[at[i]] = l
+	}
+	theirs, first, proposal, answers := -1, -1, -1, map[int]bool{}
+	if len(at) > 0 {
+		theirs = at[len(at)-1]
+	}
+	open := false
+	for i, e := range m.Events {
+		switch {
+		case slices.Contains(at, i):
+			open = true
+		case e.Kind != "say" || strings.TrimSpace(e.Text) == "":
+		case e.ended() && i < theirs:
+			open, proposal = false, i
+		case e.ended() && first < 0:
+			open, first = false, i
+		case open:
+			answers[i], open = true, false
+		}
+	}
+	room, gone := repliesMax, 0
+	mark := func(i int) {
 		if gone > 0 { // what is not there reads as if it had never been said
-			list = append(list, fmt.Sprintf("… %d more left out here …", gone))
+			rows[i] = strings.TrimSpace(rows[i] + fmt.Sprintf("\n… %d more left out here …", gone))
 		}
 		gone = 0
 	}
-	for i, e := range slices.Backward(evs) {
-		text := linked.ReplaceAllString(e.Text, "$1")
-		switch {
-		case e.Kind != "say" || strings.TrimSpace(e.Text) == "" || strings.TrimSpace(e.Text) == strings.TrimSpace(last):
+	for i, e := range slices.Backward(m.Events) {
+		if rows[i] != "" {
+			mark(i)
 			continue
+		}
+		text, where := linked.ReplaceAllString(e.Text, "$1"), "on the way: "
+		if e.Kind != "say" || strings.TrimSpace(text) == "" || i > theirs && strings.TrimSpace(e.Text) == strings.TrimSpace(last) {
+			continue
+		}
+		switch {
+		case i == proposal:
+			text, where = short(text, 1200, 800), "at a stop: "
 		case e.ended():
+			where = "at a stop: "
+			if i < theirs {
+				text = short(text, 150, 300)
+				break
+			}
 			if replies--; replies < 0 && i != first {
 				gone++
 				continue
 			}
-			text = "at a stop: " + short(text, 250, 550)
+			text = short(text, 250, 550)
+		case answers[i]:
+			text = short(text, 200, 150)
+		case i > theirs && way > 0:
+			text = short(text, 220, 80)
+			way -= len([]rune(text))
+		case i > theirs:
+			gone++
+			continue
 		default:
-			text = "on the way: " + short(text, 220, 80)
-			if room -= len([]rune(text)); room < 0 {
-				gone++
-				continue
-			}
+			continue
 		}
-		mark()
-		list = append(list, clock(e.At)+" "+text)
+		text = "  the session, " + clock(e.At) + ", " + where + text
+		if room -= len([]rune(text)); room < 0 && i != first {
+			if i > theirs {
+				gone++
+			}
+			continue
+		}
+		rows[i] = text
+		mark(i)
 	}
-	mark()
-	slices.Reverse(list)
-	return list
+	return slices.DeleteFunc(rows, func(l string) bool { return l == "" })
 }
 
 // ended: with these words it ended a turn.
@@ -712,11 +739,10 @@ var linked = regexp.MustCompile(`!?\[([^\]]*)\]\([^)]*\)`)
 // atStop: the reply may not be in the record yet. An empty one is empty, and no earlier one takes its place. But they have read the
 // earlier ones, and it may have been told to wait and not to answer.
 func (m Material) atStop(last string) string {
-	b := m.base()
+	b := m.base(3, 1200, last) // both arbitrary
 	b.add("Sessions that this one has launched", m.Below...)
 	b.add("Helpers still at work, and what each was given to do. Nobody else is at the rest", m.Helpers...)
 	b.add("Commands still going. One that ends gets the session going again.", m.Running...)
-	b.add(toldThem, stands(m.Events, 3, 1200, last)...) // both arbitrary
 	b.add("What it was sent back for since they last spoke, oldest first", m.Gaps...)
 	none := "(it stopped without a word)"
 	if m.Broke {
@@ -810,7 +836,10 @@ func latest(evs []Event, looked time.Time, room, count int, includeDispatch bool
 		opened = nil
 	}
 	known := func(e Event) bool { return !looked.IsZero() && !e.At.After(looked) }
-	action := func(e Event) bool { return e.acts() && (includeDispatch || e.Kind != "dispatch") }
+	// A letter to a session that this one did not launch stands nowhere else: what they had asked to be told there read as never sent.
+	action := func(e Event) bool {
+		return e.acts() && (includeDispatch || e.Kind != "dispatch" || e.Work == "message")
+	}
 	from, again := len(evs), map[string]bool{}
 	for n := 0; from > 0 && (n < 20 || n < count && !known(evs[from-1])); from-- { // arbitrary
 		if action(evs[from-1]) {

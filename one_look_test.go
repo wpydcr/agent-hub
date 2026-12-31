@@ -24,7 +24,13 @@ func (st *stage) rules(file, kind, text string) {
 
 // given is what stands there as work given to the session.
 func given(material string) string {
-	return section(material, "User words and assignments in this session")
+	var theirs []string
+	for _, l := range strings.Split(section(material, "User words and assignments in this session"), "\n") {
+		if !strings.HasPrefix(l, "  the session, ") { // what it said to them in between is not theirs
+			theirs = append(theirs, l)
+		}
+	}
+	return strings.Join(theirs, "\n")
 }
 
 const standing = "The user's standing rules"
