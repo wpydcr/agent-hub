@@ -3,7 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -97,61 +103,260 @@ func TestOldFindingsStay(t *testing.T) {
 	}
 }
 
-// A session can go on for hours without ever coming to an end: it is sent back, or it never stops. The map hears once an hour
-// of what it does.
-func TestMapWhileItGoesOn(t *testing.T) {
-	for _, x := range []struct {
-		name string
-		grew time.Duration
-		back bool
-		want int32
-	}{{"sent back, two hours after the last time", 2 * time.Hour, true, 1}, {"sent back, ten minutes after", 10 * time.Minute, true, 0},
-		{"still at it, two hours after", 2 * time.Hour, false, 1}, {"still at it, ten minutes after", 10 * time.Minute, false, 0}} {
-		st := onStage(t)
-		st.worked("We have to open by March. Move the clinic.")
-		st.reply.Store(lacks("Move the clinic", "Boxes", "Move the boxes."))
-		change("claude", "s1", func(s *State) { s.Grew, s.Acted = time.Now().Add(-x.grew), time.Now() })
-		st.grown.Store(0)
-		if x.back {
-			if a := st.call("stop", Call{Text: "Half of it is there."}); a.Wake == "" {
-				t.Error("nobody sends it back, so this tries nothing")
-			}
-		} else {
-			st.works("todo.md")
-		}
-		if st.busy.Wait(); st.calls.Load() != 1 {
-			t.Error("nobody looks at it, so this tries nothing")
-		}
-		if n := st.grown.Load(); n != x.want {
-			t.Errorf("%s: %d times on the map, want %d", x.name, n, x.want)
+// readers are the ways to read the map. Each returns what whoever reads gets to see.
+var readers = map[string]func(*stage) string{
+	"a session begins": func(st *stage) string {
+		return gate(st.h, Call{Event: "start", Session: "s2", Dir: st.root}).Tell
+	},
+	"a session turns to it": func(st *stage) string {
+		gate(st.h, Call{Event: "start", Session: "s2", Dir: st.t.TempDir()})
+		return gate(st.h, Call{Event: "before", Session: "s2", Tool: "Write", Input: map[string]any{"file_path": filepath.Join(st.root, "a.txt")}}).Tell
+	},
+	"a command": func(st *stage) string { return st.tree() },
+	"the page":  func(st *stage) string { return st.page("") },
+}
+
+func (st *stage) tree() string {
+	r, w, _ := os.Pipe()
+	was := os.Stdout
+	os.Stdout = w
+	run(st.root, "tree", nil)
+	os.Stdout = was
+	w.Close()
+	b, _ := io.ReadAll(r)
+	return string(b)
+}
+
+func (st *stage) page(query string) string {
+	r := httptest.NewRequest("GET", "/look?root="+url.QueryEscape(st.root)+query, nil)
+	r.Header.Set("X-Key", "k")
+	w := httptest.NewRecorder()
+	pageServer(st.root, "k", func() {}).ServeHTTP(w, r)
+	return w.Body.String()
+}
+
+// writes lets the map be written for real, in a process of its own as it were, and says what whoever keeps it answers.
+func (st *stage) writes(says string, takes time.Duration) {
+	st.reply.Store(says)
+	st.delay = takes
+	launch = func(args ...string) error {
+		st.grown.Add(1)
+		st.busy.Add(1)
+		go func() {
+			defer st.busy.Done()
+			growNow(st.h, args[2])
+		}()
+		return nil
+	}
+}
+
+// clinic is a project with a map and a session that got something done there two hours after it was last put on it.
+func clinic(t *testing.T) *stage {
+	st := onStage(t)
+	edit(t, st.root, "claude/x", Op{Do: "add", ID: "c", Name: "The clinic", State: "doing"})
+	st.worked("We have to open by March. Move the clinic.")
+	change("claude", "s1", func(s *State) { s.Grew, s.Acted = time.Now().Add(-2*time.Hour), time.Now() })
+	return st
+}
+
+const lease = `{"ops":[{"do":"add","in":"A","name":"The lease","state":"broken"}]}`
+
+// Nobody reads the map while a session goes on, stops or is sent back, so nothing is put there. When somebody is about to read it, what the
+// session did is, once an hour at most, and whoever reads the map in between can tell that it is not all there.
+func TestMapIsWrittenForWhoeverReadsIt(t *testing.T) {
+	mapWait = 100 * time.Millisecond
+	defer func() { mapWait = 90 * time.Second }()
+	for name, reads := range readers {
+		for grew, want := range map[time.Duration]int32{2 * time.Hour: 1, 10 * time.Minute: 0} {
+			t.Run(fmt.Sprint(name, ", ", grew), func(t *testing.T) {
+				st := clinic(t)
+				change("claude", "s1", func(s *State) { s.Grew = time.Now().Add(-grew) })
+				st.grown.Store(0)
+				st.works("todo.md")
+				st.reply.Store(lacks("Move the clinic", "Boxes", "Move the boxes."))
+				if a := st.stop("Half of it is there."); a.Wake == "" {
+					t.Error("nobody sends it back, so this tries nothing")
+				}
+				st.reply.Store(letGo)
+				st.works("todo.md")
+				st.stop("All of it is there.")
+				if st.busy.Wait(); st.calls.Load() < 3 {
+					t.Error("nobody looks at it, so this tries nothing:", st.calls.Load())
+				}
+				if n := st.grown.Load(); n != 0 {
+					t.Errorf("put on the map %d times, and nobody has read it", n)
+				}
+				saw := reads(st)
+				if st.grown.Load() != want {
+					t.Errorf("somebody reads it: put there %d times, want %d", st.grown.Load(), want)
+				}
+				if strings.Contains(saw, "The clinic") && !strings.Contains(saw, "Not on this map yet, what these did: claude/s1 since ") {
+					t.Error("the old map passes for the new one:", saw)
+				}
+				if want == 0 && !strings.Contains(saw, "The clinic") {
+					t.Error("nothing is under way, and it gets no map:", saw)
+				}
+			})
 		}
 	}
 }
 
-// An update that failed has used up its hour, whoever comes by: this session when it stops and the next one that begins. After that it
-// is tried again.
+// A page that is open behind others goes on asking. Nobody reads it.
+func TestPageBehindOthers(t *testing.T) {
+	st := clinic(t)
+	if st.page("&hidden=true"); st.grown.Load() != 0 {
+		t.Error("the map is written for a page that nobody looks at")
+	}
+	if st.page("&hidden=false"); st.grown.Load() != 1 {
+		t.Error("somebody looks at the page, and the map is not written")
+	}
+}
+
+// Whoever asks for the map by a command waits for it and gets the new one, with nothing about what is missing.
+func TestTreeIsWaitedFor(t *testing.T) {
+	st := clinic(t)
+	st.writes(lease, 500*time.Millisecond)
+	if s := st.tree(); !strings.Contains(s, "The lease") || strings.Contains(s, "Not on this map") {
+		t.Error("it was not waited for:", s)
+	}
+	if st.tree(); st.grown.Load() != 1 {
+		t.Error("nothing was done since, and it is written again")
+	}
+}
+
+// When nothing comes of an update, whoever has waited for it is not kept, and learns whose work is not there.
+func TestTreeWithoutAnAnswer(t *testing.T) {
+	defer func() { mapWait = 90 * time.Second }()
+	for name, x := range map[string]struct {
+		says        string
+		takes, wait time.Duration
+	}{"it fails": {"", 300 * time.Millisecond, 90 * time.Second}, "it takes too long": {lease, 3 * time.Second, time.Second}} {
+		st := clinic(t)
+		st.writes(x.says, x.takes)
+		mapWait = x.wait
+		began := time.Now()
+		if s := st.tree(); !strings.Contains(s, "The clinic") || strings.Contains(s, "The lease") || !strings.Contains(s, "what these did: claude/s1 since ") {
+			t.Error(name+": the old map passes for the new one:", s)
+		}
+		if took := time.Since(began); took < min(x.takes, x.wait) || took > 2500*time.Millisecond {
+			t.Error(name+": waited for", took)
+		}
+		st.busy.Wait()
+	}
+}
+
+// Two sessions begin at the same moment. The map is written once, neither gets the old one, and both get the new one, once, at their first
+// action after that.
+func TestTwoBeginAtOnce(t *testing.T) {
+	st := clinic(t)
+	st.writes(lease, time.Second)
+	both := func(event string) (said [2]string) {
+		var wg sync.WaitGroup
+		for i := range said {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				said[i] = gate(st.h, Call{Event: event, Session: fmt.Sprint("new", i), Dir: st.root, Tool: "Write", Input: map[string]any{"file_path": filepath.Join(st.root, "a.txt")}}).Tell
+			}()
+		}
+		wg.Wait()
+		return said
+	}
+	a := both("start")
+	for st.state().Grows.IsZero() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	for i, b := range both("before") {
+		if strings.Contains(a[i]+b, "The clinic") {
+			t.Error("it got the map from before:", a[i]+b)
+		}
+	}
+	if st.busy.Wait(); st.calls.Load() != 1 {
+		t.Errorf("the same thing was written down %d times", st.calls.Load())
+	}
+	for _, s := range both("before") {
+		if !strings.Contains(s, "The lease") || strings.Contains(s, "Not on this map yet, what these did: claude/s1") {
+			t.Error("it is written, and the session does not get it:", s)
+		}
+	}
+	for _, s := range both("before") {
+		if strings.Contains(s, "The lease") {
+			t.Error("it gets it again:", s)
+		}
+	}
+}
+
+// Whoever was at the map has failed or was killed. The next session does not wait for that, and is told.
+func TestNobodyIsAtTheMapAnyMore(t *testing.T) {
+	for name, ends := range map[string]func(*State){
+		"failed": func(s *State) { s.Grows, s.Unput = time.Now().Add(-time.Second), true },
+		"killed": func(s *State) { s.Grows = time.Now().Add(-growMax - time.Second) },
+	} {
+		st := clinic(t)
+		change("claude", "s1", func(s *State) { s.Grows = time.Now() }) // it is being written
+		if s := readers["a session begins"](st); strings.Contains(s, "The clinic") {
+			t.Fatal("it got the map from before:", s)
+		}
+		change("claude", "s1", ends)
+		s := gate(st.h, Call{Event: "before", Session: "s2", Tool: "Read"}).Tell
+		if !strings.Contains(s, "The clinic") || !strings.Contains(s, "Not on this map yet, what these did: claude/s1 since ") {
+			t.Errorf("%s, and the next session gets: %s", name, s)
+		}
+	}
+}
+
+// An update that failed has used up its hour. After that it is tried again when somebody reads the map.
 func TestFailedMapWaitsAnHour(t *testing.T) {
 	for ago, want := range map[time.Duration]int32{30 * time.Minute: 0, 61 * time.Minute: 1} {
-		st := onStage(t)
-		st.worked("Move the clinic")
-		change("claude", "s1", func(s *State) { s.Grew = time.Now().Add(-5 * time.Hour) })
+		st := clinic(t)
 		st.reply.Store("")
 		growNow(st.h, "s1")
-		if s := st.state(); st.calls.Load() != 1 || !s.Acted.After(s.Grew) || s.Grows.IsZero() {
+		if s := st.state(); st.calls.Load() != 1 || !s.Unput || !s.Acted.After(s.Grew) || s.Grows.IsZero() {
 			t.Fatal("it did not fail, so this tries nothing:", s.Grew, s.Grows)
 		}
 		st.reply.Store(letGo)
 		st.later(ago)
-		for who, comes := range map[string]func(){
-			"it stops":           func() { st.call("stop", Call{Text: "The boxes are packed."}) },
-			"another one begins": func() { gate(st.h, Call{Event: "start", Session: "s2", Dir: st.root}) },
-		} {
-			change("claude", "s1", func(s *State) { s.Active = time.Now().Add(-2 * hangs) })
-			st.grown.Store(0)
-			if comes(); st.grown.Load() != want {
-				t.Errorf("%v after it failed, %s: tried %d times, want %d", ago, who, st.grown.Load(), want)
-			}
+		if readers["a session begins"](st); st.grown.Load() != want {
+			t.Errorf("%v after it failed: tried %d times, want %d", ago, st.grown.Load(), want)
 		}
+		change("claude", "s1", func(s *State) { s.Grows = time.Time{} })
+		st.reply.Store(`{"ops":[]}`)
+		if growNow(st.h, "s1"); st.state().Unput {
+			t.Error("it is there, and still counts as failed")
+		}
+	}
+}
+
+// A session whose memory was cut down gets the map again. What it did itself since it was last put there is not on it, and it is told.
+func TestOwnWorkIsNotOnMap(t *testing.T) {
+	const own = "Nor is what you did last."
+	st := clinic(t)
+	if s := st.call("start", Call{Fresh: true}).Tell; !strings.Contains(s, "The clinic") || !strings.Contains(s, own) {
+		t.Error("it takes the old map for what it has done:", s)
+	}
+	change("claude", "s1", func(s *State) { s.Grew = time.Now() })
+	if s := st.call("start", Call{Fresh: true}).Tell; !strings.Contains(s, "The clinic") || strings.Contains(s, own) {
+		t.Error("all of it is there:", s)
+	}
+	other := st.t.TempDir()
+	os.MkdirAll(filepath.Join(other, ".git"), 0o755)
+	edit(t, other, "claude/x", Op{Do: "add", ID: "g", Name: "The garden"})
+	st.write("todo.md")
+	if s := st.call("before", Call{Tool: "Write", Input: map[string]any{"file_path": filepath.Join(other, "a.txt")}}).Tell; !strings.Contains(s, "The garden") || strings.Contains(s, own) {
+		t.Error("it did nothing in this project yet:", s)
+	}
+}
+
+// After a long silence many have something for the map. That is not paid for all at once, and the reader sees how many are left.
+func TestManyBehind(t *testing.T) {
+	st := onStage(t)
+	edit(t, st.root, "claude/x", Op{Do: "add", ID: "c", Name: "The clinic", State: "doing"})
+	old := time.Now().Add(-2 * time.Hour)
+	for i := range 5 {
+		change("claude", fmt.Sprint("late", i), func(s *State) { s.Root, s.Active, s.Acted, s.Ended = st.root, old, old, old })
+	}
+	if s := readers["the page"](st); st.grown.Load() != behindMax || !strings.Contains(s, "what these did: claude/late0, claude/late1, claude/late2, 2 more.") {
+		t.Error(st.grown.Load(), "at once:", s)
 	}
 }
 

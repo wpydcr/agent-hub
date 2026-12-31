@@ -14,7 +14,7 @@ This one rule keeps the plugin from setting itself off: **only somebody who give
 |---|---|
 | [At work](../prompts/course.md) | after 3 minutes of work on what you said, then after every 12 minutes in which it did something |
 | [At a stop](../prompts/stop.md) | once after you have given it work; again each time it has worked for 3 minutes since. Reading files does not count. While helpers are out: when it has worked for 3 minutes since the last look of either kind; such a look stands for the next one at work too. Also once after a session that it launched has stopped with something open that it can do nothing about |
-| [Project tree](../prompts/grow.md) | once an hour for each session that got something done |
+| [Project tree](../prompts/grow.md) | when somebody is about to read it: a session begins in the project or turns to it, `agent-hub tree`, the page. For each other session that got something done since, two at a time and once an hour at most |
 
 Your next message starts the first row over and gives the second a new look at once. Nobody is asked twice about the same stop or for the same work. A look that gets no answer does not count as one: at work the next is due after 3 more minutes of work, and a stop is looked at as the table below says. An answer that makes no sense does count. One at work that comes too late does not make the next one wait longer. A session that only talked and used no tool is not looked at. `~/.agent-hub/log.txt` has the tokens of every call.
 
@@ -55,7 +55,7 @@ A helper gets your latest words in the session that sent it, and later what you 
 
 ## What carries over?
 
-The project tree can record the parts of the result, evidence locations, failed attempts, decisions and notes. A session looks up a part with `agent-hub tree <id>`. The looks get a small selection of relevant parts. What it says is background: it gives nobody work.
+The project tree can record the parts of the result, evidence locations, failed attempts, decisions and notes. A session looks up a part with `agent-hub tree <id>`. The looks get a small selection of relevant parts. What it says is background: it gives nobody work. A session that begins while the tree is being written gets the overview at its first action after that. `agent-hub tree` waits for it, 90 seconds at most. Whose work is still not on it stands below it, also when an update has failed.
 
 Codex uses `codex exec` for model calls. Claude Code uses the session connection when available and can fall back to the Claude CLI, which may need a separate login. The first update of the tree can read the project README, recent commit titles, folder names and older `.agent/` notes.
 

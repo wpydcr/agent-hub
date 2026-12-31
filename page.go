@@ -80,6 +80,7 @@ type pageData struct {
 	Nodes    []pageNode
 	Sessions []pageSession // those at work, those that others work for, and those that stopped before all was there
 	Files    []string
+	Behind   string            // whose work the map does not have
 	Heard    map[string]string // when a hook last ran in each host; empty: never
 	Deaf     map[string]string // hosts where sessions do things and no hook runs; when they last did
 	Run      string            // what sets up the hooks of Codex
@@ -142,7 +143,7 @@ func look(root string) pageData {
 		d.Sessions = append(d.Sessions, p)
 	}
 	d.Heard, d.Deaf = heard(d.Root, all)
-	d.Files = ownFiles(d.Root)
+	d.Files, d.Behind = ownFiles(d.Root), notOnMap(State{Root: firstOf(d.Root, root)})
 	return d
 }
 
@@ -365,7 +366,13 @@ func pageServer(root, key string, touched func()) http.Handler {
 		}
 		return nil
 	}
-	api("GET /look", func(r *http.Request) (any, error) { return look(firstOf(r.FormValue("root"), root)), nil })
+	api("GET /look", func(r *http.Request) (any, error) {
+		d := look(firstOf(r.FormValue("root"), root))
+		if r.FormValue("hidden") != "true" { // a page left open behind others asks as well, and nobody reads it
+			upToDate(State{Root: firstOf(d.Root, r.FormValue("root"), root)}) // it may have none yet
+		}
+		return d, nil
+	})
 	api("POST /edit", func(r *http.Request) (any, error) {
 		var in struct {
 			Root string

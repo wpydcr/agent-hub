@@ -158,26 +158,16 @@ func seen(h host, c Call, f func(*State)) State {
 }
 
 // begin gives a session the outline of its project, once: when it is opened again it still has that. Only when its memory was cut
-// down does it get what it was told a second time.
+// down does it get what it was told a second time. While others' results are being put on the map it gets none yet, see before.
 func begin(h host, c Call) (a Answer) {
 	followIcon()
-	first := false
 	s := seen(h, c, func(s *State) {
 		if c.Fresh {
 			s.Maps, s.Put = nil, false
 		}
-		if first = !slices.ContainsFunc(s.Maps, func(m string) bool { return samePath(m, s.Root) }); first {
-			if a.Tell = s.turnsTo(s.Root); a.Tell == "" {
-				s.Maps = append(s.Maps, s.Root)
-			}
-		}
 	})
-	behind := 0
-	for _, o := range others(s) { // nobody has written down what it got done
-		if behind < behindMax && o.grows() && time.Since(o.Active) > hangs {
-			behind++
-			launch("grow", o.Host, o.ID)
-		}
+	if s.lacksMap(s.Root) && !upToDate(s) {
+		seen(h, c, func(s *State) { a.Tell = s.turnsTo(s.Root) })
 	}
 	a.Show = outdated(h.name) // to the user: the session has something else to do
 	if exe, _ := os.Executable(); h.name == "codex" && cxStale(exe) {
@@ -190,7 +180,13 @@ func begin(h host, c Call) (a Answer) {
 func before(h host, c Call) (a Answer) {
 	arrivals(h, c)
 	what, target := h.kind(c)
-	look := false
+	look, was := false, readState(statePath(h.name, c.Session))
+	writing, root := beingWritten, projectOf(what, target)
+	turns := root != "" && !samePath(root, was.Root)
+	if turns {
+		was.Root, writing = root, upToDate
+	}
+	gives := was.lacksMap(was.Root) && !writing(was)
 	seen(h, c, func(s *State) {
 		s.Ended, s.Waits, s.Used, s.Missing, s.Unmet = time.Time{}, false, time.Now(), "", ""
 		if listTool.MatchString(c.Tool) {
@@ -216,9 +212,11 @@ func before(h host, c Call) (a Answer) {
 			}
 			a.Tell, s.Put = strings.TrimSpace(how+"\n"+a.Tell), true
 		}
-		if r := projectOf(what, target); r != "" && !samePath(r, s.Root) {
-			a.Tell += "\n" + s.turnsTo(r)
-			s.Root = r
+		if gives {
+			a.Tell += "\n" + s.turnsTo(was.Root)
+		}
+		if turns {
+			s.Root = root
 		}
 		a.Tell += s.left()
 		a.Show, s.Why = firstOf(a.Show, s.unchecked()), ""
@@ -365,9 +363,6 @@ func stopped(h host, c Call) (a Answer) {
 		default:
 			skipped("as it has done nothing since the last look at one")
 		}
-	}
-	if s = readState(statePath(h.name, c.Session)); s.grows() {
-		launch("grow", h.name, s.ID)
 	}
 	if over() {
 		return Answer{}

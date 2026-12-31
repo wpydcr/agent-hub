@@ -60,6 +60,10 @@ func run(dir, cmd string, a []string) error {
 		growNow(hosts[a[0]], a[1])
 	case cmd == "tree":
 		root := projectRoot(dir)
+		waitForMap(State{Root: root})
+		if left := notOnMap(State{Root: root}); left != "" {
+			defer fmt.Println("\n" + left)
+		}
 		t, all := readTree(root), others(State{Root: root})
 		switch {
 		case len(t) == 0:

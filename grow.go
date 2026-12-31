@@ -26,6 +26,7 @@ const (
 	cardMax     = 2400
 	keptMax     = 60
 	growMax     = 3 * time.Minute // a call that hangs never comes back; it is tried again later
+	mapAge      = 14 * 24 * time.Hour
 )
 
 // grow writes on the tree what a stretch of work came to. The outsider reads the record and says what
@@ -137,9 +138,81 @@ func atHand(root string) string {
 	return b.String()
 }
 
-// grows says whether what a session got done has to go on the map now: once an hour at most, however often it stops. What comes after
-// that is put there when it stops later on, or when another session begins on the project. An attempt that failed counts too: Grows
-// stays then.
+// upToDate has what the other sessions of a project got done put on its map, and says whether somebody is at that. It is asked when
+// somebody is about to read the map, and at no other time: of the updates that were made as the work went on, two in three were
+// overwritten by the next one before anybody had read them.
+func upToDate(me State) bool {
+	list := onProject(me)
+	slices.SortFunc(list, func(a, b State) int { return b.Active.Compare(a.Active) })
+	begun := 0
+	for _, o := range list {
+		if begun < behindMax && o.grows() && launch("grow", o.Host, o.ID) == nil {
+			begun++
+		}
+	}
+	return begun > 0 || beingWritten(me)
+}
+
+func beingWritten(me State) bool { return slices.ContainsFunc(onProject(me), State.isPut) }
+
+var mapWait = 90 * time.Second // measured: of 403 updates, 99 in 100 took 81 s or less
+
+// waitForMap is for whoever has asked for the map and can wait. The process that writes takes a moment before it says that it is at it.
+func waitForMap(me State) {
+	began := time.Now()
+	if !upToDate(me) {
+		return
+	}
+	// In this order: asked the other way round, one that begins in between is seen by neither.
+	for time.Since(began) < mapWait && (time.Since(began) < 5*time.Second && slices.ContainsFunc(onProject(me), State.grows) || beingWritten(me)) {
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// notOnMap names those whose work the map does not have, so that nobody takes an old one for new: an update can fail, it takes a while,
+// and there is one an hour at most.
+func notOnMap(me State) string {
+	var who []string
+	for _, o := range onProject(me) {
+		switch {
+		case !o.Acted.After(o.Grew):
+		case o.Grew.IsZero():
+			who = append(who, o.name())
+		default:
+			who = append(who, o.name()+" since "+o.Grew.Local().Format("01-02 15:04"))
+		}
+	}
+	if len(who) == 0 {
+		return ""
+	}
+	slices.Sort(who)
+	if more := len(who) - 3; more > 0 { // arbitrary
+		who = append(who[:3], fmt.Sprintf("%d more", more))
+	}
+	return "Not on this map yet, what these did: " + strings.Join(who, ", ") + "."
+}
+
+// onProject are the other sessions that have worked on a project. What one of them did stands on no map while nobody reads it, so they
+// count for longer than those that somebody may want to talk to.
+func onProject(me State) []State {
+	if !canHost(me.Root) {
+		return nil
+	}
+	return slices.DeleteFunc(sessions(mapAge), func(s State) bool { return s.ID == me.ID || s.Root == "" || !samePath(s.Root, me.Root) })
+}
+
+// lacksMap: it has not been given the one of this project yet.
+func (s State) lacksMap(root string) bool {
+	return canHost(root) && !slices.ContainsFunc(s.Maps, func(m string) bool { return samePath(m, root) })
+}
+
+// isPut: somebody is putting what it did on the map. Whoever has been at it for longer than that takes was killed.
+func (s State) isPut() bool {
+	return !s.Unput && s.Acted.After(s.Grew) && !s.Grows.IsZero() && time.Since(s.Grows) < growMax
+}
+
+// grows says whether what a session got done has to go on the map when somebody wants to read that: once an hour at most. An attempt
+// that failed counts too: Grows stays then.
 func (s State) grows() bool {
 	return s.unwritten() && time.Since(s.Grew) > time.Hour && time.Since(s.Grows) > time.Hour
 }
@@ -154,7 +227,7 @@ func growNow(h host, id string) {
 	mine, began := false, time.Now()
 	s, err := change(h.name, id, func(s *State) {
 		if mine = s.unwritten(); mine {
-			s.Grows = began
+			s.Grows, s.Unput = began, false
 		}
 	})
 	if err != nil || !mine {
@@ -173,7 +246,8 @@ func growNow(h host, id string) {
 	ids, err := grow(ctx, h, s, evs, parent)
 	note(fmt.Sprintf("%s tree: %v after %s, %v", s.name(), ids, span(time.Since(began)), err))
 	change(h.name, id, func(now *State) {
-		if now.Root = s.Root; err == nil { // else Grows stays, and nobody tries again for an hour
+		now.Root, now.Unput = s.Root, err != nil
+		if err == nil { // else Grows stays, and nobody tries again for an hour
 			now.Grew, now.Grows = began, time.Time{}
 		}
 		for _, id := range ids {

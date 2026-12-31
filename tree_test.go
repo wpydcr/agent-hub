@@ -282,7 +282,9 @@ func TestDiedAtIt(t *testing.T) {
 		"A2": `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Six lines so far."}]}}`,
 	} {
 		rec := cxSample(t, cxTyped("Listen to the old one first"), row)
-		change("codex", "9-4444444"+id, func(s *State) { s.Root, s.Record, s.Nodes, s.Active, s.Acted = st.root, rec, []string{id}, at, at })
+		change("codex", "9-4444444"+id, func(s *State) {
+			s.Root, s.Record, s.Nodes, s.Active, s.Acted, s.Grew = st.root, rec, []string{id}, at, at, at
+		})
 	}
 	s := st.call("start", Call{}).Tell
 	if !strings.Contains(s, "A1 The toast [doing] <- codex/444444A1, 20 min ago, its last turn ended with an error: Audio input is not supported\n") || !strings.Contains(s, "A2 The poem [doing] <- codex/444444A2, 20 min ago") || strings.Count(s, "an error") != 1 {

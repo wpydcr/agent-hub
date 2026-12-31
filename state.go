@@ -146,6 +146,7 @@ type State struct {
 	Maps  []string             // the projects whose map it was given since its memory was last cut down
 	Grew  time.Time            // up to when its results are on the tree
 	Grows time.Time            // since when somebody is putting them there
+	Unput bool                 `json:",omitempty"` // whoever did last has failed
 	Left  []string             // what others have put on its nodes and it has not read yet
 	Fails int                  // looks that failed in a row
 	Why   string               // why the last one did
@@ -171,11 +172,19 @@ func (s *State) on(id string) {
 
 // turnsTo gives it the map of a project that it turns to, once. It may have been opened somewhere else.
 func (s *State) turnsTo(root string) string {
-	if root == "" || !canHost(root) || slices.ContainsFunc(s.Maps, func(m string) bool { return samePath(m, root) }) {
+	if !s.lacksMap(root) {
 		return ""
 	}
+	here := samePath(s.Root, root)
 	s.Maps, s.Root = append(s.Maps, root), root
-	return outline(readTree(root), append(others(*s), *s))
+	o := outline(readTree(root), append(others(*s), *s))
+	if o != "" {
+		o = strings.TrimSpace(o + "\n" + notOnMap(*s))
+		if here && s.Acted.After(s.Grew) { // its memory was cut down, and it would look for that on the map
+			o += "\nNor is what you did last."
+		}
+	}
+	return o
 }
 
 // outline is what a session gets of a map: which parts there are, how they stand and who is at them. The rest it looks up when it needs it.

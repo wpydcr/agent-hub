@@ -43,7 +43,7 @@ async function call(path, body) {
 }
 async function pull(force) {
   let t
-  try { t = await call('/look?root=' + encodeURIComponent(root)) }
+  try { t = await call('/look?root=' + encodeURIComponent(root) + '&hidden=' + document.hidden) }
   catch (e) { if (e instanceof TypeError) { bar.dataset.gone = 1; bar.textContent = 'agent-hub has gone to sleep. Open it again from the desktop.' } else say(e.message); return }
   if (bar.dataset.gone) { bar.textContent = ''; delete bar.dataset.gone }
   const s = JSON.stringify(t)
@@ -58,14 +58,14 @@ function top() { const r = kids(''); return r.length === 1 && kids(r[0].ID).leng
 function part(f) { try { app.append(...[f()].flat().filter(Boolean)) } catch (e) { app.append($('p', { class: 'why' }, 'This part of the page could not be shown: ' + e.message)) } }
 function draw() {
   const y = scrollY, box = document.querySelector('.tree'), x = box ? box.scrollLeft : 0
-  if (!D.Root) return app.replaceChildren($('p', { class: 'say' }, 'Nothing here yet. Work with Claude Code or Codex as you always do: once a session has brought something about, its project shows up here by itself. A session opened right in your home folder, on the desktop, in Documents or in Downloads shows up only when it works on a project elsewhere: give the work a folder of its own.'), $('p', { class: 'say' }, heard()))
+  if (!D.Root) return app.replaceChildren($('p', { class: 'say' }, 'Nothing here yet. Work with Claude Code or Codex as you always do: once a session has brought something about, its project shows up here by itself. A session opened right in your home folder, on the desktop, in Documents or in Downloads shows up only when it works on a project elsewhere: give the work a folder of its own.'), $('p', { class: 'say' }, D.Behind), $('p', { class: 'say' }, heard()))
   const [head, tabs] = top(), name = r => r.split(/[\\/]/).filter(Boolean).pop()
   if (!tabs.some(n => n.ID === tab)) tab = tabs.length ? tabs[0].ID : ''
   app.replaceChildren($('header', {},
     $('select', { title: D.Root, onchange: e => { root = e.target.value; tab = open = ''; file = null; pull(true) } }, D.Projects.map(r => $('option', { value: r, selected: r === D.Root }, name(r)))),
     $('span', { class: 'sp' }), $('button', { class: files ? '' : 'on', onclick: () => { files = false; draw() } }, 'Progress'), $('button', { class: files ? 'on' : '', onclick: () => { files = true; draw() } }, 'Rules and memory')))
   if (files) return drawFiles()
-  part(() => [$('h1', {}, head ? $('button', { title: 'What this project is for: read and change', onclick: () => pick(head.ID) }, head.Name) : name(D.Root)), head && $('p', { class: 'why' }, [head.Now, head.Why].filter(Boolean).join(' — '))])
+  part(() => [$('h1', {}, head ? $('button', { title: 'What this project is for: read and change', onclick: () => pick(head.ID) }, head.Name) : name(D.Root)), head && $('p', { class: 'why' }, [head.Now, head.Why].filter(Boolean).join(' — ')), D.Behind && $('p', { class: 'why' }, D.Behind)])
   part(() => {
     const left = D.Sessions.filter(s => !s.Works), some = folded.left === false ? left : left.slice(0, 3) // arbitrary
     const now = [...deaf(), ...[...D.Sessions.filter(s => s.Works), ...some].map(session),

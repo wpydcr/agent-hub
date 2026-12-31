@@ -270,7 +270,7 @@ func TestOpening(t *testing.T) {
 
 // They answer in a dialog and turn everything round with it. That is their word like any other.
 
-// A session that died has told nobody what it had got done. The next one in the project sees to it.
+// What a session got done is on no map, whether it died or is still at work. The next one in the project sees to it.
 func TestLeftBehind(t *testing.T) {
 	st := onStage(t)
 	old := time.Now().Add(-2 * hangs)
@@ -278,14 +278,13 @@ func TestLeftBehind(t *testing.T) {
 		"died":    func(s *State) {},
 		"at-work": func(s *State) { s.Active = time.Now() },
 		"grown":   func(s *State) { s.Grew = time.Now() },
-		"stopped": func(s *State) { s.Ended = old },
 		"idle":    func(s *State) { s.Acted = time.Time{} },
 	} {
 		change("claude", id, func(s *State) { s.Root, s.Active, s.Acted = st.root, old, old; f(s) })
 	}
 	st.call("start", Call{})
 	if n := st.grown.Load(); n != 2 {
-		t.Errorf("the results of %d sessions are written down, one had died and one was stopped", n)
+		t.Errorf("the results of %d sessions are written down, one had died and one is at work", n)
 	}
 }
 

@@ -248,9 +248,6 @@ func lookAt(h host, id string) {
 		}
 	})
 	note(fmt.Sprintf("%s work: %s after %s", s.name(), outcome, span(time.Since(began))))
-	if s.grows() {
-		launch("grow", h.name, id)
-	}
 }
 
 func (s *State) failed(err error) string {
