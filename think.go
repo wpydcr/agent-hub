@@ -306,7 +306,7 @@ type verdict struct {
 	Push any // a number, as a word at times
 	Open []gap
 
-	unmet []string // what is open and not worth sending it back for
+	unmet, unasked []string // what is open and not worth sending it back for, and what no words of theirs ask for
 }
 
 type gap struct {
@@ -319,34 +319,33 @@ type gap struct {
 // looked named no direction, or one that had nothing to do with it.
 func (g gap) goes(tool string) bool { return tool != "" && g.Rounds != "" && g.Outside == false }
 
-// read keeps what the session has to do now, as far as the passages stand where they are said to: given has all that is their words.
+// read keeps what the session has to do now, as far as both passages stand. given is all their words: what none of these ask for is not open.
 func (v *verdict) read(raw string, given []Event, record string) error {
 	*v = verdict{} // what an answer leaves out is not taken from the one before
 	if err := object(raw, v); err != nil || v.Open == nil {
 		return errors.New("no verdict in: " + tail(raw, 200))
 	}
-	all := v.Open
-	v.Open = []gap{}
+	all, broken := v.Open, false
+	v.Open, record = nil, squeeze(record)
 	push, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(v.Push)), 64)
 	if err != nil || !(push >= 0 && push <= 100) {
 		return errors.New("it does not say how sure it is that they push: " + tail(raw, 200))
 	}
-	record = squeeze(record)
 	for _, g := range all {
 		g.What, g.Next, g.Rounds = oneLine(g.What), oneLine(g.Next), oneLine(g.Rounds)
-		line := squeeze(g.Line)
-		if g.What == "" || g.Next == "" || line == "" || !strings.Contains(record, line) ||
-			!slices.ContainsFunc(given, func(e Event) bool { return directQuote(e.Text, strings.TrimSpace(g.Quote)) }) {
-			continue
-		}
-		if push < pushes {
+		switch line := squeeze(g.Line); {
+		case !slices.ContainsFunc(given, func(e Event) bool { return directQuote(e.Text, strings.TrimSpace(g.Quote)) }):
+			v.unasked = append(v.unasked, g.What)
+		case g.What == "" || g.Next == "" || line == "" || !strings.Contains(record, line):
+			broken = true
+		case push < pushes:
 			v.unmet = append(v.unmet, g.What)
-		} else {
+		default:
 			v.Open = append(v.Open, g)
 		}
 	}
-	if push >= pushes && len(all) > 0 && len(v.Open) == 0 {
-		return errors.New("something is open by it, but not what, what to do, who asked for it or where that shows")
+	if push >= pushes && broken && len(v.Open) == 0 {
+		return errors.New("something they asked for is open by it, but not what, what to do or where that shows")
 	}
 	return nil
 }
@@ -392,8 +391,7 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 		return now.Cut || !now.Ended.Equal(s.Ended) || !now.Word.Equal(s.Word) || over()
 	}
 	helpers := helping(h, c.Running, evs)
-	out := len(helpers) > 0
-	mine, letter, asked := false, false, time.Now()
+	mine, letter, out, asked := false, false, len(helpers) > 0, time.Now()
 	_, bad := change(h.name, s.ID, func(now *State) {
 		if mine = now.due(true, out) && !moved(*now); mine {
 			rest := *now
@@ -465,6 +463,8 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 			outcome = "let go"
 			if now.Unmet != "" {
 				outcome += ", as they would more likely go along than push for this: " + now.Unmet
+			} else if len(v.unasked) > 0 {
+				outcome += ", as no words of theirs ask for this: " + short(strings.Join(v.unasked, " "), 300, 0)
 			}
 			return
 		}
