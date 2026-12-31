@@ -27,15 +27,15 @@ import (
 type Event struct {
 	ID   string // the host's own id; dedup and matching results to calls rely on it
 	At   time.Time
-	Kind string // user answer reject stop peer report timer say ask edit run use dispatch read plan goal tool error compact
-	Text string // user, answer, reject, peer, report, timer, say, error: exact words; ask: the question and what it offers, a line each; edit, read: file path; run: command; use: what the tool was given; dispatch: brief; plan: the open items; goal: what it is, empty once it is taken back; tool: tool name
+	Kind string // user answer reject stop peer report back timer say ask edit run use dispatch read plan goal tool error compact rules
+	Text string // user, answer, reject, peer, report, timer, say, error: exact words; ask: the question and what it offers, a line each; edit, read: file path; run: command; use: what the tool was given; dispatch: brief; plan: the open items; goal: what it is, empty once it is taken back; tool: tool name; rules: all of a file that the host gives to every session, as it was then
 	Ask  string // ask, answer: the question and options the session wrote. Not the user's words
-	Note string // run and dispatch: the short label the session gave this step; use: the tool; tool: what it was given; ask: what the tool calls the question
-	From string // peer, report: the session or helper that sent it; goal: "user" when they set it in the app
+	Note string // run and dispatch: the short label the session gave this step; use: the tool; tool: what it was given; ask: what the tool calls the question; peer, report: the name of who sent it; rules: the file
+	From string // peer, report: the id of the session or helper that sent it; goal: "user" when they set it in the app
 	To   string // dispatch: the session it was sent to, when there was one already, or the helper that got the work; tool: the helper it stopped
-	Work string // helper, session, follow-up, message or interrupt, from the host tool
+	Work string // helper, session, follow-up, message or interrupt, from the host tool; card: a session that the user may start or not, false once it is taken back
 	OK   *bool  // nil when the host recorded no outcome; ask: nil while it is open, false when they never saw it or let it pass; say: true when it ended a turn
-	Out  string // the end of the raw result; read: its beginning
+	Out  string // the end of the raw result; read: its beginning; report: how the turn of that session ended, as the app says
 	Diff string // edit: the lines that have gone, each with a - in front, and those that have come, with a +
 
 	Barred bool // refused by the host's own check and not by the user; Out is all the host said
@@ -255,10 +255,16 @@ type ccOrigin struct {
 	Body               string // without what the host wraps around it
 	Handback           bool
 	HandbackReportText string
+	SenderTaskID       string // the helper that hands its report over
+	FromSession        string // From is an address of the computer then
+	VerifiedLocal      bool   // the host has made sure of that
 }
 
 // theLauncher stands for the session that launched this one: the first message of a record does not say who that was.
 const theLauncher = "whoever launched this session"
+
+// theApp signs what reached a session of Claude's and nobody wrote: a clock, or a word of the app's own. It is no news of anybody's work.
+const theApp = "the app"
 
 // What an agent or another session sent. A helper's final report is kept apart: it is the result of
 // work this session handed out.
@@ -266,34 +272,66 @@ func (o ccOrigin) mail(text string) Event {
 	if o.Handback {
 		return Event{Kind: "report", From: firstOf(o.Name, o.From), Text: firstOf(o.HandbackReportText, text)}
 	}
-	from := firstOf(o.Name, o.From)
-	if from == theLauncher { // anybody may call themselves that
-		from = o.From
+	from := o.From
+	if o.VerifiedLocal {
+		from = firstOf(o.FromSession, from)
 	}
-	return Event{Kind: "peer", From: from, Text: firstOf(ccClean(o.Body), text)}
+	return Event{Kind: "peer", From: from, Note: o.Name, Text: firstOf(ccClean(o.Body), text)}
 }
 
-// launchedBy says whether a letter comes from the session that launched the one of this record. That one writes under the name that the
-// app has for it, and the record has the id of its conversation. The app keeps in a file which belong together, also those that the
-// session has left behind. Where there is no such file the letter is one from somebody.
-func (o ccOrigin) launchedBy(path string) bool {
-	dir, err := os.UserConfigDir()
-	if err != nil || !ccSender.MatchString(o.From) {
-		return false
+// ccNames turns the names that the app has for sessions into the ids of their conversations, by which everything else here knows them. It
+// is asked wherever a record names a session, so that one that was opened, written to, or heard of is the same one each time. The app keeps
+// in a file which conversations belong to a name, also those that the session has left behind. Where there is no such file the name stays.
+type ccNames struct {
+	path  string // the record that names them
+	known map[string]string
+}
+
+func (n ccNames) of(name string) string {
+	if !ccSender.MatchString(name) {
+		return name
 	}
-	files, _ := filepath.Glob(filepath.Join(dir, "Claude", "claude-code-sessions", "*", "*", o.From+".json"))
-	me := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-	return slices.ContainsFunc(files, func(f string) bool {
+	if id, ok := n.known[name]; ok {
+		return id
+	}
+	id, me := name, strings.TrimSuffix(filepath.Base(n.path), ".jsonl")
+	dir, err := os.UserConfigDir()
+	files, _ := filepath.Glob(filepath.Join(dir, "Claude", "claude-code-sessions", "*", "*", name+".json"))
+	for _, f := range files {
 		var app struct {
 			CliSessionID       string
 			PriorCliSessionIDs []string
 		}
-		b, err := os.ReadFile(f)
-		return err == nil && json.Unmarshal(b, &app) == nil && slices.ContainsFunc(ccSources(path), func(s ccSource) bool {
-			return s.Via == "launch" && s.Started == me && s.ID != "" && (s.ID == app.CliSessionID || slices.Contains(app.PriorCliSessionIDs, s.ID))
-		})
-	})
+		if err != nil || json.Unmarshal(contents(f), &app) != nil || app.CliSessionID == "" {
+			continue
+		}
+		id = app.CliSessionID
+		if slices.ContainsFunc(ccSources(n.path), func(s ccSource) bool {
+			return s.Via == "launch" && s.Started == me && s.ID != "" && (s.ID == id || slices.Contains(app.PriorCliSessionIDs, s.ID))
+		}) {
+			id = theLauncher
+			break
+		}
+	}
+	n.known[name] = id
+	return id
 }
+
+func contents(file string) []byte {
+	b, _ := os.ReadFile(file)
+	return b
+}
+
+// What the app says about sessions that this one has opened, in its own words. Only there is it said which session a card has become.
+var (
+	ccOpened  = regexp.MustCompile(`\(session_id: (local_[\w-]+)`)
+	ccCard    = regexp.MustCompile(`\(task_id: (task_\w+)`)
+	ccTaken   = regexp.MustCompile(`^Task (task_\w+) withdrawn`)
+	ccClicked = regexp.MustCompile(`The user started your proposal (task_\w+) \("([^\n]*?)"\) as session (local_[\w-]+)`)
+	ccStopped = regexp.MustCompile(`The session "([^\n]*?)" you started \((local_[\w-]+)\) ([^.\n]+)\.(?:[^"\n]{0,200}? It reported \([^)\n]*\): "([^"]*)")?`)
+)
+
+const brokeOff = "ended its turn with an error"
 
 var ccSender = regexp.MustCompile(`^local_[\w-]+$`)
 
@@ -308,6 +346,7 @@ type ccLine struct {
 		Type   string
 		Prompt json.RawMessage
 		Origin ccOrigin
+		Files  []struct{ Type, Path, Content string } // of the standing rules
 	}
 	ToolUseResult json.RawMessage
 
@@ -460,29 +499,57 @@ var ccResult = regexp.MustCompile(`(?s)<result>(.*?)</result>`)
 
 func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 	calls := map[string][]int{} // call id -> places in evs
-	known := map[string]bool{}  // whoever has written -> whether that is the one that launched it
+	names := ccNames{path, map[string]string{}}
+	cards, helpers := map[string]int{}, map[string]int{}         // proposal, helper -> its place in evs
+	started, reports := map[string]string{}, map[string]string{} // call id -> the proposal that it starts; helper -> what it has handed over
+	handed := func(helper string) {
+		if i, ok := helpers[helper]; ok && reports[helper] != "" {
+			yes := true
+			evs[i].OK, evs[i].Out, evs[i].To = &yes, reports[helper], ""
+		}
+	}
 	mail := func(o ccOrigin, text string) Event {
 		m := o.mail(text)
-		if m.Kind == "peer" {
-			is, ok := known[o.From]
-			if !ok {
-				is = o.launchedBy(path)
-				known[o.From] = is
-			}
-			if is {
-				m.From = theLauncher
-			}
+		m.From = names.of(m.From)
+		if o.Handback && o.SenderTaskID != "" {
+			reports[o.SenderTaskID] = m.Text
+			handed(o.SenderTaskID)
 		}
 		return m
 	}
-	back := func(o ccOrigin, text string) {
+	opened := func(i int, name string) {
+		yes := true
+		evs[i].Work, evs[i].To, evs[i].OK = "session", names.of(name), &yes
+	}
+	// news is what the app says about sessions that this one has opened, before what they typed or by itself.
+	news := func(text string, at time.Time) (any bool) {
+		for _, m := range ccClicked.FindAllStringSubmatch(text, -1) {
+			i, ok := cards[m[1]]
+			if any = true; !ok {
+				i, evs = len(evs), append(evs, Event{At: at, Kind: "dispatch", Note: m[2]})
+			}
+			opened(i, m[3])
+		}
+		for _, m := range ccStopped.FindAllStringSubmatch(text, -1) {
+			e := Event{At: at, Kind: "report", From: names.of(m[2]), Note: m[1], Out: m[3], Text: m[4]}
+			if any = true; e.Out == brokeOff { // these words are the app's
+				e.Text = ""
+			}
+			evs = append(evs, e)
+		}
+		return any
+	}
+	back := func(o ccOrigin, text string, at time.Time) {
 		if m := ccBack.FindStringSubmatch(text); m != nil && o.Kind == "task-notification" {
+			if ccResult.MatchString(text) { // a helper's: a command has none
+				evs = append(evs, Event{At: at, Kind: "back"})
+			}
 			for _, i := range calls[m[1]] {
 				ok := m[2] == "completed"
 				evs[i].OK = &ok
 				if evs[i].Kind == "dispatch" {
 					evs[i].To = ""
-					if r := ccResult.FindStringSubmatch(text); ok && r != nil {
+					if r := ccResult.FindStringSubmatch(text); ok && r != nil && evs[i].Out == "" { // else its report has come, and this only points there
 						evs[i].Out = r[1]
 					}
 				}
@@ -495,7 +562,7 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 		if bytes.Contains(line, []byte(`"subtype":"stop_hook_summary"`)) || bytes.Contains(line, []byte(`"subtype":"turn_duration"`)) {
 			return ccLine{over: true}, true
 		}
-		if !bytes.Contains(line, []byte(`"user"`)) && !bytes.Contains(line, []byte(`"assistant"`)) && !bytes.Contains(line, []byte(`"queued_command"`)) {
+		if !bytes.Contains(line, []byte(`"user"`)) && !bytes.Contains(line, []byte(`"assistant"`)) && !bytes.Contains(line, []byte(`"queued_command"`)) && !bytes.Contains(line, []byte(`"type":"instructions"`)) {
 			return l, false
 		}
 		if json.Unmarshal(line, &l) != nil || l.IsSidechain {
@@ -515,14 +582,23 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 		}
 		switch l.Type {
 		case "attachment": // words that arrived while the session was working
+			for _, f := range l.Attachment.Files {
+				if l.Attachment.Type == "instructions" && f.Type != "AutoMem" && strings.TrimSpace(f.Content) != "" { // that one the session writes itself
+					add("rules", f.Content).Note = f.Path
+				}
+			}
 			raw := ccText(l.Attachment.Prompt)
-			back(l.Attachment.Origin, raw)
+			back(l.Attachment.Origin, raw, l.Timestamp)
+			if l.Attachment.Type == "queued_command" && l.Attachment.Origin.Kind != "peer" {
+				news(raw, l.Timestamp)
+			}
 			if t := ccClean(raw); l.Attachment.Type == "queued_command" && t != "" {
 				if o := l.Attachment.Origin; o.Kind == "human" {
 					add("user", t)
 				} else if o.Kind == "peer" {
 					m := mail(o, t)
-					add(m.Kind, m.Text).From = m.From
+					e := add(m.Kind, m.Text)
+					e.From, e.Note = m.From, m.Note
 				}
 			}
 		case "assistant":
@@ -540,7 +616,13 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 							continue
 						}
 					}
+					if p, ok := b.Input["proposal_id"].(string); ok {
+						started[b.ID] = p
+					}
 					for _, e := range ccCall(b, l.Timestamp) {
+						if e.Work == "message" {
+							e.To = names.of(e.To)
+						}
 						calls[b.ID] = append(calls[b.ID], len(evs))
 						evs = append(evs, e)
 					}
@@ -563,6 +645,9 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 						if evs[i].Kind == "dispatch" {
 							evs[i].To = "/" + b.ToolUseID // out until the app says that it has ended
 						}
+						if id := ccHelper(l.ToolUseResult); id != "" && evs[i].Work == "helper" {
+							helpers[id] = i
+						}
 						break
 					}
 					ok := !b.IsError
@@ -580,6 +665,27 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 						evs[i].Out = ""
 						if json.Unmarshal(l.ToolUseResult, &result) == nil && result.Status == "completed" {
 							evs[i].Out = ccText(result.Content)
+						}
+						if id := ccHelper(l.ToolUseResult); id != "" {
+							helpers[id] = i
+							handed(id)
+						}
+					}
+					if evs[i].Work == "session" && ok {
+						if m, c := ccOpened.FindStringSubmatch(out), ccCard.FindStringSubmatch(out); m != nil {
+							if j, ok := cards[started[b.ToolUseID]]; ok { // they said to start it: this is that one
+								evs[i].Text, evs[i].Note, evs[j].OK = evs[j].Text, evs[j].Note, new(bool)
+							}
+							opened(i, m[1])
+						} else if c != nil {
+							evs[i].Work, cards[c[1]] = "card", i
+						} else { // the app has not said that anybody is at it
+							evs[i].OK = nil
+						}
+					}
+					if m := ccTaken.FindStringSubmatch(out); m != nil && evs[i].Kind == "use" && evs[i].Note == "_dismiss_task" {
+						if j, ok := cards[m[1]]; ok && evs[j].Work == "card" {
+							evs[j].OK = new(bool)
 						}
 					}
 					// a hook's refusal has the second kind too, but not the host's words
@@ -601,7 +707,10 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 				return
 			}
 			raw := ccText(l.Message.Content)
-			back(l.Origin, raw)
+			back(l.Origin, raw, l.Timestamp)
+			if l.Origin.Kind != "peer" && news(raw, l.Timestamp) && l.Origin.Kind != "human" && l.TurnOrigin != "human" {
+				return
+			}
 			t := ccClean(raw)
 			switch {
 			case t == "" || l.IsMeta && l.Origin.Kind != "peer" && l.Origin.Kind != "auto-continuation" && l.TurnOrigin != "scheduled":
@@ -611,14 +720,15 @@ func readClaude(path string, from int64) (evs []Event, next int64, err error) {
 				add("user", t)
 			case l.Origin.Kind == "peer":
 				m := mail(l.Origin, t)
-				add(m.Kind, m.Text).From = m.From
+				e := add(m.Kind, m.Text)
+				e.From, e.Note = m.From, m.Note
 			case l.Origin.Kind == "auto-continuation": // they have allowed what the host's own check had refused
-				add("report", t).From = "the app"
+				add("report", t).From = theApp
 			case l.Origin.Kind != "" || l.TurnOrigin == "":
 			case l.TurnOrigin == "sdk", (from == 0 || from == ccOwn(path)) && !slices.ContainsFunc(evs, Event.arrived):
 				add("peer", t).From = theLauncher
 			default: // nobody typed it: the app passes on what the sessions it started have reported
-				add("report", strings.TrimSpace(ccTags.ReplaceAllString(raw, ""))).From = "the app"
+				add("report", strings.TrimSpace(ccTags.ReplaceAllString(raw, ""))).From = theApp
 			}
 		}
 	})
@@ -744,6 +854,13 @@ func (l list) left() (p []string) {
 func ccBackground(raw json.RawMessage) bool {
 	var r struct{ BackgroundTaskID, Status string }
 	return json.Unmarshal(raw, &r) == nil && (r.BackgroundTaskID != "" || r.Status == "async_launched")
+}
+
+// ccHelper is the id that the host has given a helper. It signs its report with that, and not with the call that sent it out.
+func ccHelper(raw json.RawMessage) string {
+	var r struct{ AgentID string }
+	json.Unmarshal(raw, &r)
+	return r.AgentID
 }
 
 // ccPatch is what writing over a file has changed in it; empty when there was none before.

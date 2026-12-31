@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ func workEvidence(evs []Event) string {
 	sent := map[string]int{}
 	for at, e := range evs {
 		switch {
+		case e.Work == "card" && !*e.OK: // taken back
 		case e.Kind == "dispatch" && e.Work != "message":
 			j := job{kind: firstOf(e.Work, "dispatch"), title: firstOf(e.Note, e.Text), status: "unconfirmed", last: at}
 			if e.Text != j.title {
@@ -26,6 +28,8 @@ func workEvidence(evs []Event) string {
 			switch {
 			case e.OK != nil && !*e.OK:
 				j.status = "failed"
+			case e.Work == "card":
+				j.status = "nothing runs until the user starts it"
 			case e.OK != nil:
 				j.status = "accepted"
 				if e.Work == "helper" {
@@ -47,15 +51,22 @@ func workEvidence(evs []Event) string {
 			jobs = append(jobs, j)
 		case e.Kind == "report" || e.Kind == "peer":
 			if i, ok := sent[e.From]; ok {
-				jobs[i].reply, jobs[i].last = e.Text, at
+				jobs[i].reply, jobs[i].last = firstOf(e.Text, jobs[i].reply), at
+				if jobs[i].kind == "session" {
+					jobs[i].status = firstOf(e.Out, "accepted")
+				}
+			}
+		case e.Kind == "dispatch" && e.OK != nil && *e.OK: // a letter
+			if i, ok := sent[e.To]; ok && jobs[i].kind == "session" && jobs[i].reply != "" {
+				jobs[i].status, jobs[i].last = "this session has written to it since it reported", at
 			}
 		case e.Work == "interrupt":
 			if i, ok := sent[e.To]; ok {
 				jobs[i].status = "interrupted"
 				delete(sent, e.To)
 			}
-		case e.Kind == "stop":
-			clear(sent)
+		case e.Kind == "stop": // helpers end with it, and a session goes on
+			maps.DeleteFunc(sent, func(_ string, i int) bool { return jobs[i].kind != "session" })
 		}
 	}
 	if len(jobs) == 0 {

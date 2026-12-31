@@ -92,7 +92,7 @@ func TestLaterLettersOfTheLauncher(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				in := section(Material{Events: evs, Child: true}.atStop("The stalls wait for the trial."), "User words and assignments in this session, oldest first")
+				in := given(Material{Events: evs, Child: true}.atStop("The stalls wait for the trial."))
 				if !strings.Contains(in, "Plan the stalls") || strings.Contains(in, letter) != x.counts {
 					t.Errorf("whoever looks reads:\n%s", in)
 				}

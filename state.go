@@ -119,17 +119,17 @@ type State struct {
 	Read   int64     // how far the record was searched for what has been said
 	Said   []Words   // the last things they typed, as they typed them; a dialog counts
 
-	// What a look at the session may cost hangs on these: see news. The two kinds do not put each other off, they ask different things.
-	Word    time.Time     // when somebody last gave it work or put it right
-	Looking time.Time     // last look at it at work
-	Busy    time.Duration // how long it has been at work since that, or since their word
-	Asked   time.Time     // when somebody was last asked about a stop, whether or not an answer came
-	Looked  time.Time     // last look at a stop
-	Since   time.Duration // how long it has been at work since that, whoever has spoken meanwhile
-	Gaps    []string      `json:",omitempty"` // what was missing each time it was sent back since then
-	Shared  []string      `json:",omitempty"` // what it was told since then that others could do
-	Offered bool          `json:",omitempty"` // it has been told of a part for a session of its own since they last spoke
-	Saw     time.Time     // up to when somebody has seen what it did
+	// Whether somebody looks hangs on these: see due.
+	Word  time.Time // when somebody last gave it work or put it right
+	News  time.Time // when anybody last said something to it: they, a helper, another session
+	Work  glance    // the last look at it, at work or at a stop
+	Stop  glance    // the last one at a stop
+	Asked time.Time // when somebody was last asked about a stop, whether or not an answer came
+	Owes  bool      `json:",omitempty"` // it was sent back, and nobody has looked at a stop since
+
+	Gaps    []string `json:",omitempty"` // what was missing each time it was sent back since their word
+	Shared  []string `json:",omitempty"` // what it was told since then that others could do
+	Offered bool     `json:",omitempty"` // it has been told of a part for a session of its own since they last spoke
 
 	Advice  string    // for its next action
 	Tells   string    // the same for the user, in one line
@@ -153,6 +153,12 @@ type State struct {
 	Lines []string             // for the user, from hooks that cannot show anything
 
 	died string // the error that its last turn ended with, when it has been silent since; others fills it in
+}
+
+// glance is a look that got an answer: when it began, and how long the session has been at work since then or since somebody was last asked.
+type glance struct {
+	At     time.Time
+	Worked time.Duration
 }
 
 type Words struct {
@@ -200,60 +206,46 @@ func outline(t Tree, all []State) string {
 
 // renew takes down that somebody gave it work or put it right. What was found before that is over: it was about something else.
 func (s *State) renew(at time.Time) {
+	if at.After(s.News) {
+		s.News = at
+	}
 	if at.After(s.Word) {
-		s.Word, s.Busy = at, min(s.Busy, max(0, time.Since(at)))
+		s.Word, s.Work.Worked = at, min(s.Work.Worked, max(0, time.Since(at)))
 		s.Advice, s.Tells, s.Missing, s.Unmet, s.Gaps, s.Shared = "", "", "", "", nil, nil
-		s.Offered = false
+		s.Offered, s.Owes = false, false
 		if at.After(s.Ended) { // whoever launched it may give it work again after the user stopped it, and no hook tells of that
 			s.Cut = false
 		}
 	}
 }
 
-// news says whether there is something to look at that nobody has looked at yet. Two things are that: their words, and what it did. The
-// spans only keep the cost down: what it did counts once it has worked for that long since. They never grow. They once doubled, and the
-// longer somebody went on round after round, the less was looked at what came of it.
-func (s State) news(last time.Time, worked, first, again time.Duration) bool {
-	return !s.Word.IsZero() && (!last.After(s.Word) && worked >= first || s.wentOn(last, worked, again))
-}
-
-func (s State) wentOn(last time.Time, worked, span time.Duration) bool {
-	return s.Acted.After(last) && worked > span
-}
-
-// due says whether somebody may be asked about a stop: once about each, and only an answer counts as a look. Where no tool was ever used
-// they talk, and they see the answer themselves.
-// While helpers are out it stops again and again, and what it lacks is mostly theirs to bring. But it may have work of its own that nobody
-// is at, and with somebody always out nobody would ever look. So these stops are looked at in the way work is: once it has worked for a
-// while since anybody last looked, whoever has spoken meanwhile.
-func (s State) due(out bool) bool {
-	asked := s.Asked.After(s.Word) && !s.Asked.Before(s.Ended)
-	if out {
-		return !s.Word.IsZero() && !asked && s.wentOn(s.Looked, s.Since, lookFirst) && s.wentOn(s.Looking, s.Busy, lookFirst)
+// due is the one rule for when somebody looks: when there is something new since the last look. New is what anybody said to the session,
+// and what it did itself; what the outsider told it is not, or the program would set itself off. At a stop their word or a letter counts
+// at once. What it did counts after it has worked for a while: a session that a timer wakes does a little each time, for days. One that
+// has helpers out has not really stopped, so there it goes by that alone, as at work. When it was sent back, the next stop is looked at
+// whoever is out and however little it did, if only it did something: to have read is enough, once.
+// Nobody is asked twice about one stop. Where no tool was ever used they talk, and they see the answer themselves.
+func (s State) due(stopped, out bool) bool {
+	last := s.Work
+	if stopped && !out {
+		last = s.Stop
 	}
-	return !s.Used.IsZero() && !asked && (s.news(s.Looked, s.Since, 0, lookFirst) || !s.Word.IsZero() && s.handed(State.short))
-}
-
-// handed says whether a session that it launched has stopped since the last look at a stop of its own. What to do about that is for whoever
-// gave the work. Passed on in a line it counts as no work, so nobody would look, and nobody would be at it any more.
-func (s State) handed(how func(State) bool) bool {
-	return slices.ContainsFunc(recent(), func(c State) bool {
-		return c.Host == s.Host && s.launched(c) && !c.works() && !c.Cut && c.Ended.After(s.Looked) && how(c)
-	})
-}
-
-// short: something is open that it cannot do anything about itself.
-func (s State) short() bool { return s.Unmet != "" }
-
-// judging: it has stopped, and what comes of the look at that is not known yet.
-func (s State) judging() bool {
-	return time.Since(s.Ended) < judgeMax && (s.due(false) || !s.Asked.Before(s.Ended) && s.Asked.After(s.Looked))
+	did := last.Worked >= lookAfter && (s.Acted.After(last.At) || s.News.After(last.At))
+	switch {
+	case s.Word.IsZero():
+		return false
+	case !stopped:
+		return did
+	case s.Used.IsZero() || s.Asked.After(s.Word) && !s.Asked.Before(s.Ended):
+		return false
+	}
+	return s.Owes && (s.Used.After(last.At) || s.News.After(last.At)) || did || !out && s.News.After(last.At)
 }
 
 // takes notes what the record says somebody has said to it.
 func (s *State) takes(e Event) {
 	if e.human() { // it stood in front of them until then: that was no work
-		s.Busy = min(s.Busy, max(0, time.Since(e.At)))
+		s.Work.Worked = min(s.Work.Worked, max(0, time.Since(e.At)))
 	}
 	switch {
 	case e.human() && strings.TrimSpace(e.Text) != "", e.Kind == "goal" && e.From == "user" && e.Text != "":
@@ -264,7 +256,10 @@ func (s *State) takes(e Event) {
 		s.Said = append(s.Said, w)
 		s.Said = s.Said[max(0, len(s.Said)-saidKeep):]
 		s.renew(e.At)
-	case e.Kind == "peer" || e.Kind == "report":
+	case e.Kind == "peer" || e.Kind == "report" || e.Kind == "back":
+		if e.From != theApp && e.At.After(s.News) {
+			s.News = e.At
+		}
 		if e.At.After(s.Ended) { // it is at work again, and not every host has a hook that tells of that
 			s.Ended, s.Waits = time.Time{}, false
 		}
@@ -357,6 +352,9 @@ func (s *State) parse(b []byte) error {
 		if s.Used.IsZero() {
 			s.Used = s.Acted
 		}
+	}
+	if s.News.Before(s.Word) { // it comes from a version that did not know News
+		s.News = s.Word
 	}
 	return err
 }

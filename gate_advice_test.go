@@ -49,11 +49,18 @@ func TestAdviceExpiresBeforeNewWords(t *testing.T) {
 		do   func(*stage)
 		gone bool
 	}{
-		"they type":           {onStage, func(st *stage) { st.types("Only compare the prices") }, true},
-		"they type on Codex":  {onCodex, func(st *stage) { st.types("Only compare the prices") }, true},
-		"in a dialog":         {onStage, func(st *stage) { dialog["timestamp"] = now(); st.line(dialog) }, true},
-		"whoever launched it": {onCodex, func(st *stage) { st.letter("the-boss", "Only compare the prices") }, true},
-		"some other session":  {onCodex, func(st *stage) { st.letter("the-florist", "Tulips are in") }, false},
+		"they type":              {onStage, func(st *stage) { st.types("Only compare the prices") }, true},
+		"they type on Codex":     {onCodex, func(st *stage) { st.types("Only compare the prices") }, true},
+		"in a dialog":            {onStage, func(st *stage) { dialog["timestamp"] = now(); st.line(dialog) }, true},
+		"whoever launched it":    {onCodex, func(st *stage) { st.letter("the-boss", "Only compare the prices") }, true},
+		"some other session":     {onCodex, func(st *stage) { st.letter("the-florist", "Tulips are in") }, false},
+		"it stops and is let go": {onStage, func(st *stage) { st.stop("The list is there."); st.busy.Wait() }, false},
+		"it stops and is sent back": {onStage, func(st *stage) {
+			st.reply.Store(lacks("Select a supplier", "No supplier is chosen.", "Choose one."))
+			if st.stop("No supplier is chosen.").Wake == "" {
+				st.t.Error("not sent back, so this tries nothing")
+			}
+		}, false},
 		"a timer": {onCodex, func(st *stage) {
 			st.put("automation_run", "<heartbeat>\n<instructions>\nSee how it stands\n</instructions>\n</heartbeat>")
 		}, false},
@@ -123,7 +130,7 @@ func TestOffersAreRemembered(t *testing.T) {
 		st.worked("Plan the wedding")
 		st.course.Store(`{"in_hand":[{"what":"The seating","course":"on its way"}],"share":[{"result":"Compare the six caterers","who":"helper","can_start":true}]}`)
 		look := func() string {
-			change(st.h.name, "s1", func(s *State) { s.Busy = 2 * lookAgain })
+			change(st.h.name, "s1", func(s *State) { s.Work.Worked = 2 * lookAfter })
 			st.write("seating.md")
 			st.busy.Wait()
 			return section(st.asked.Load().(string), "What it was told before that others could do")

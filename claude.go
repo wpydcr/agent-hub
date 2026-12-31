@@ -70,8 +70,11 @@ func claudeCall(raw []byte) (Call, error) {
 		c.Event = "helper"
 	case "Interrupt":
 		c.Event = "interrupt"
-	case "Stop", "StopFailure": // the second one instead of the first, when an error of the API has ended the turn
+	case "Stop", "StopFailure":
 		c.Event, c.Text = "stop", in.Last
+		if in.Event == "StopFailure" { // instead of the other one, when an error of the API has ended the turn. The words are the app's then
+			c.Broke, c.Text = true, ""
+		}
 		for _, b := range in.Background {
 			j := Job{What: firstOf(b.Description, b.Command, b.Type)}
 			if b.Type == "subagent" {

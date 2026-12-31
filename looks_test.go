@@ -21,10 +21,11 @@ func (st *stage) stop(text string) Answer { return st.call("stop", Call{Text: te
 // busyFor says how long it has been at it since somebody looked.
 func (st *stage) busyFor(d time.Duration) {
 	st.write("before.txt") // what they last said is read at an action, and the time counts from there
-	change("claude", "s1", func(s *State) { s.Busy = d })
+	change("claude", "s1", func(s *State) { s.Work.Worked = d })
 }
 
-// What a session does because it was sent back must not get it looked at again, however often it stops.
+// What a session does because it was sent back must not get it looked at again and again. The next stop is looked at when it did
+// anything at all. When it has only read and is sent back all the same, that was the last time.
 func TestOwnDoingsBuyNoLook(t *testing.T) {
 	onHosts(t, func(t *testing.T, st *stage) {
 		st.types("Plan the garden party. The guest list goes into guests.txt.")
@@ -34,19 +35,19 @@ func TestOwnDoingsBuyNoLook(t *testing.T) {
 			t.Fatalf("not sent back: %+v", a)
 		}
 		for i := range 6 {
-			st.call("before", Call{Tool: "Read", Input: map[string]any{"file_path": filepath.Join(st.root, "menu.txt")}})
+			st.call("before", Call{Tool: map[bool]string{true: "view_image", false: "Read"}[st.h.wait != ""], Input: map[string]any{"file_path": filepath.Join(st.root, "menu.txt")}})
 			st.line(cxObject{"type": "assistant", "timestamp": now(), "message": cxObject{"content": []any{cxObject{"type": "text", "text": fmt.Sprint("Read it again ", i)}}}})
-			if a := st.stop("I read it again."); a.Wake != "" {
-				t.Fatalf("stop %d: sent back once more: %s", i, a.Wake)
+			if a := st.stop("I read it again."); (a.Wake != "") != (i == 0) {
+				t.Fatalf("stop %d after it was sent back: %q", i, a.Wake)
 			}
 		}
-		if n := st.asks(); n != 1 {
+		if n := st.asks(); n != 2 {
 			t.Errorf("asked %d times about one message", n)
 		}
 		st.types("And the music?")
 		st.write("music.txt")
 		st.stop("Here is the music.")
-		if n := st.asks(); n != 2 {
+		if n := st.asks(); n != 3 {
 			t.Errorf("they spoke again and nobody looked: %d", n)
 		}
 	})
@@ -56,7 +57,7 @@ func TestOwnDoingsBuyNoLook(t *testing.T) {
 func TestLooksKeepTheirPace(t *testing.T) {
 	st := onStage(t)
 	st.types("Translate the cookbook")
-	want := lookFirst
+	const want = lookAfter
 	for i := range 8 {
 		st.busyFor(want - 10*time.Second)
 		st.write("a.txt")
@@ -68,22 +69,21 @@ func TestLooksKeepTheirPace(t *testing.T) {
 		if n := st.asks(); n != i+1 {
 			t.Fatalf("no look %d after %v of work", i, want)
 		}
-		want = lookAgain
 	}
-	change("claude", "s1", func(s *State) { s.Busy = 5 * lookAgain })
+	change("claude", "s1", func(s *State) { s.Work.Worked = 5 * lookAfter })
 	st.call("before", Call{Tool: "Read", Input: map[string]any{"file_path": filepath.Join(st.root, "b.txt")}})
 	if n := st.asks(); n != 8 {
 		t.Errorf("it did nothing since the last look, and somebody looked again: %d", n)
 	}
 	st.types("Leave out the desserts")
-	st.busyFor(lookFirst + time.Second)
+	st.busyFor(lookAfter + time.Second)
 	st.write("c.txt")
 	if n := st.asks(); n != 9 {
 		t.Errorf("a new word of theirs is looked at soon: %d", n)
 	}
 	began := strings.Count(logged(), "s1 work:")
 	st.call("interrupt", Call{})
-	st.busyFor(lookAgain + time.Second)
+	st.busyFor(lookAfter + time.Second)
 	st.write("d.txt")
 	st.busy.Wait()
 	if n := st.asks(); n != 9 || strings.Count(logged(), "s1 work:") != began {
@@ -121,7 +121,7 @@ func TestFailedLookCounts(t *testing.T) {
 	st := onStage(t)
 	st.types("Book the ferry")
 	st.reply.Store("")
-	st.busyFor(lookFirst + time.Second)
+	st.busyFor(lookAfter + time.Second)
 	st.write("a.txt")
 	st.asks()
 	st.write("b.txt")
@@ -135,10 +135,9 @@ func TestFailedLookCounts(t *testing.T) {
 	}
 }
 
-// Only what it did since it was sent back can send it back again. Neither stopping again nor reading nor a word that asks for nothing
-// new does. But the span stays the same: whoever goes on round after round has something new to show each time. What it was sent back
-// for before stands there, so that it is not kept at the same thing for nothing.
-func TestSentBackAgainOnlyAfterMoreWork(t *testing.T) {
+// It was sent back, did something about it and stops: somebody looks whether it is there now, however little time that took, and learns
+// what it was sent back for and what it said each time. So whoever goes on round after round is not kept at the same thing for nothing.
+func TestSentBackIsFollowedUp(t *testing.T) {
 	onHosts(t, func(t *testing.T, st *stage) {
 		st.types("Repair the pump and write down what was wrong")
 		st.reply.Store(lacks("write down what was wrong", "Nothing says what was wrong.", "Write it down."))
@@ -146,42 +145,29 @@ func TestSentBackAgainOnlyAfterMoreWork(t *testing.T) {
 		if st.stop("It runs.").Wake == "" {
 			t.Fatal("not sent back")
 		}
-		since := func(d time.Duration) { // it has changed something that long after the last look at a stop, and nobody looked meanwhile
-			change(st.h.name, "s1", func(s *State) { s.Ended, s.Active, s.Since, s.Busy = time.Time{}, time.Now().Add(-d), 0, -2*lookAgain })
-			st.write("pump.txt")
-		}
-		for i := range 7 {
+		for i := range 5 {
 			n := st.asks()
-			since(lookFirst - 5*time.Second)
-			if a := st.stop("It runs well."); a.Wake != "" || st.asks() != n {
-				t.Fatalf("back %d came too early: %+v", i+2, a)
-			}
-			if b, _ := os.ReadFile(filepath.Join(filepath.Dir(liveDir()), "log.txt")); !strings.Contains(string(b), "not looked at") {
-				t.Fatal("it did something and stopped, nobody looked, and nothing says so")
-			}
-			since(lookFirst + time.Second)
-			if i%2 == 0 { // which of their words the reviewer quotes makes no difference
-				st.reply.Store(lacks("Repair the pump", "The pump drips.", "Mend it."))
-			} else {
-				st.reply.Store(lacks("write down what was wrong", "Nothing says what was wrong.", "Write it down."))
-			}
+			st.reply.Store([]string{lacks("Repair the pump", "The pump drips.", "Mend it."), lacks("write down what was wrong", "Nothing says what was wrong.", "Write it down.")}[i%2])
+			st.write("pump.txt")
 			if a := st.stop("It runs better."); a.Wake == "" || st.asks() != n+1 {
-				t.Fatalf("it went on and stopped without it, and nobody sent it back a time %d", i+2)
+				t.Fatalf("it did something and stopped without it, and nobody sent it back a time %d", i+2)
 			}
-			if before := section(st.asked.Load().(string), "What it was sent back for"); !strings.Contains(before, "Nothing says what was wrong.") || i > 0 && !strings.Contains(before, "The pump drips.") {
-				t.Fatalf("whoever looks does not learn what it was sent back for: %q", before)
+			if in := section(st.asked.Load().(string), "What it was sent back for"); !strings.Contains(in, "Nothing says what was wrong.") || i > 0 && !strings.Contains(in, "The pump drips.") {
+				t.Fatalf("whoever looks does not learn what it was sent back for: %q", in)
 			}
+		}
+		st.reply.Store(letGo)
+		st.write("notes.txt")
+		if st.stop("The seal was worn. It is in notes.txt."); st.state().Owes {
+			t.Error("it was let go, and still counts as sent back")
 		}
 		n := st.asks()
-		st.ran("cat pump.txt", "It runs better.")
-		change(st.h.name, "s1", func(s *State) { s.Since, s.Acted, s.Busy = 2*time.Hour, s.Looked.Add(-time.Hour), 0 })
-		if a := st.stop("I read it for two hours."); a.Wake != "" || st.asks() != n {
-			t.Errorf("reading alone brought another look: %+v", a)
+		st.write("notes.txt")
+		if st.stop("A comma was missing."); st.asks() != n {
+			t.Error("it was let go, did a little by itself and somebody looked")
 		}
-		st.types("Now paint it")
-		since(4 * time.Minute)
-		if st.stop("Painted."); strings.Contains(st.asked.Load().(string), "What it was sent back for") {
-			t.Error("they spoke, and what was missing before still counts")
+		if !strings.Contains(logged(), "not looked at, after ") {
+			t.Error("it did something and stopped, nobody looked, and nothing says so")
 		}
 	})
 }
@@ -195,7 +181,9 @@ func TestTheirNextWordCanSendItBackForAnEarlierOne(t *testing.T) {
 			onHosts(t, func(t *testing.T, st *stage) {
 				st.types("Repair the pump and write down what was wrong")
 				for _, reply := range before {
-					change(st.h.name, "s1", func(s *State) { s.Ended, s.Active, s.Since = time.Time{}, time.Now().Add(-lookFirst-time.Second), 0 })
+					change(st.h.name, "s1", func(s *State) {
+						s.Ended, s.Active, s.Stop.Worked = time.Time{}, time.Now().Add(-lookAfter-time.Second), 0
+					})
 					st.write("pump.txt")
 					st.reply.Store(reply)
 					if a := st.stop("It runs."); (a.Wake != "") != (reply == missing) {
@@ -223,9 +211,10 @@ func TestTheirNextWordCanSendItBackForAnEarlierOne(t *testing.T) {
 	}
 }
 
-// Once all is there a few seconds of work bring no other look. Three minutes do. When nobody could look, that stop counts for nothing.
+// Once all is there, what it does by itself brings the next look after a while: a timer may wake it every few minutes for days. When
+// nobody could look, that stop counts for nothing.
 func TestShortWorkBringsNoLookAtTheStop(t *testing.T) {
-	for reply, looks := range map[string][]int{letGo: {1, 1, 2, 2, 2, 3}, "": {1, 1, 2, 3, 4, 5}} {
+	for reply, looks := range map[string][]int{letGo: {2, 2, 2, 3, 3, 3}, "": {2, 3, 4, 5, 6, 7}} {
 		t.Run(reply, func(t *testing.T) {
 			st := onStage(t)
 			st.types("Repair the pump and write down what was wrong")
@@ -235,32 +224,42 @@ func TestShortWorkBringsNoLookAtTheStop(t *testing.T) {
 			st.reply.Store(reply)
 			for i, want := range looks {
 				st.write("notes.txt")
-				change("claude", "s1", func(s *State) { s.Since, s.Busy = s.Since+70*time.Second, 0 })
+				change("claude", "s1", func(s *State) { s.Stop.Worked += lookAfter/3 + time.Second })
 				st.stop("The seal was worn. It is in notes.txt.")
 				if n := st.asks(); n != want {
-					t.Errorf("%d times 70 seconds on: %d looks and not %d", i+1, n, want)
+					t.Errorf("%d times a third of the time: %d looks and not %d", i+1, n, want)
 				}
 			}
 		})
 	}
 }
 
-// One that stops again and again is also asked where its work leads: a stop only shows what is missing.
-func TestStopsDoNotPutOffTheLookAtWork(t *testing.T) {
+// Whoever looks at a stop sees all that somebody who looks at the work would. So the next look at work is due a while after that, and one
+// that is still going when the session stops is called off: else two would be paid for the same thing.
+func TestStopStandsForTheLookAtWork(t *testing.T) {
 	st := onStage(t)
 	st.types("Make the garden gate close by itself")
-	st.reply.Store(lacks("close by itself", "It stays open.", "Mend it."))
-	for i := range 3 {
-		st.write("gate.txt")
-		change("claude", "s1", func(s *State) { s.Since, s.Busy = lookAgain+time.Second, s.Busy+61*time.Second })
-		if a := st.stop("It nearly closes."); a.Wake == "" {
-			t.Fatalf("stop %d: not sent back", i)
-		}
-	}
-	n := st.asks()
+	st.busyFor(lookAfter - time.Second)
 	st.write("gate.txt")
-	if got := st.asks(); got != n+1 {
-		t.Errorf("three minutes of work and %d looks at it", got-n)
+	st.stop("It closes.")
+	n := st.asks()
+	change("claude", "s1", func(s *State) { s.Work.Worked += 2 * time.Second })
+	st.write("gate.txt")
+	if got := st.asks(); got != n {
+		t.Errorf("two seconds of work since the last look, and %d more", got-n)
+	}
+	st.course.Store(lostSight)
+	st.delay = 300 * time.Millisecond
+	st.works("gate.txt")
+	st.types("And the lock?")
+	st.busy.Wait()
+	st.works("lock.txt")
+	st.delay = 0
+	time.Sleep(20 * time.Millisecond) // it has begun
+	st.stop("The lock is in.")
+	st.busy.Wait()
+	if a := st.write("lock.txt"); strings.Contains(a.Tell, "lease") {
+		t.Errorf("a look that the stop has taken over still speaks: %q", a.Tell)
 	}
 }
 
@@ -372,8 +371,8 @@ func TestMapComesOnce(t *testing.T) {
 	}
 }
 
-// Letters of others give no work. Those of the session that launched this one do.
-func TestOnlyWhoGivesWorkPays(t *testing.T) {
+// Letters of others give no work, though what has come with them is looked at. Those of the session that launched this one do.
+func TestOnlyOneGivesWork(t *testing.T) {
 	st := onCodex(t)
 	st.letter("boss", "Count the seats in the hall")
 	st.write("seats.txt")
@@ -384,13 +383,13 @@ func TestOnlyWhoGivesWorkPays(t *testing.T) {
 	st.letter("neighbour", "I counted the doors")
 	st.write("doors.txt")
 	st.stop("Noted.")
-	if n := st.asks(); n != 1 {
-		t.Errorf("a letter from somebody else set off a look: %d", n)
+	if n := st.asks(); n != 2 || strings.Contains(given(st.asked.Load().(string)), "I counted the doors") {
+		t.Errorf("%d looks, and a letter from somebody else gives it work: %s", n, given(st.asked.Load().(string)))
 	}
 	st.letter("boss", "Now the balcony")
 	st.write("balcony.txt")
 	st.stop("40 more.")
-	if n := st.asks(); n != 2 {
+	if n := st.asks(); n != 3 || !strings.Contains(given(st.asked.Load().(string)), "Now the balcony") {
 		t.Errorf("more work from the same one and no look: %d", n)
 	}
 }
@@ -565,7 +564,7 @@ func TestUpdateInTheMiddleOfATurn(t *testing.T) {
 		}},
 		"codex": {onCodex, func(st *stage) { st.line(cxSaid(time.Now(), asked)) }},
 		"child": {onCodex, func(st *stage) {
-			st.line(cxObject{"type": "response_item", "timestamp": time.Now().Add(-lookAgain), "payload": cxObject{"type": "function_call_output", "name": "create_thread",
+			st.line(cxObject{"type": "response_item", "timestamp": time.Now().Add(-lookAfter), "payload": cxObject{"type": "function_call_output", "name": "create_thread",
 				"output": "<codex_delegation>\n  <source_thread_id>the-owner</source_thread_id>\n  <input>" + asked + "</input>\n</codex_delegation>"}})
 			st.ran("cat prices.csv", strings.Repeat("bread 3\n", 1<<18)) // more than is read of a record that is new to us
 		}},

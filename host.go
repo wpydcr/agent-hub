@@ -29,6 +29,7 @@ type Call struct {
 	Tool    string // before
 	Input   map[string]any
 	Running []Job  // stop: helpers and commands still going
+	Broke   bool   // stop: an error ended the turn, so there is no reply
 	lost    *error // why something that it tells is not written down
 }
 

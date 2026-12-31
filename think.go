@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -36,6 +37,10 @@ const (
 
 // Arbitrary: a short outage puts the verdict on a stop off by no more than that.
 var askAgain = 5 * time.Minute
+
+// Arbitrary: a session often stops soon after an action. Whoever looks at the work waits so long and for the next thing it does, or the
+// look at the stop comes on top of it and has seen nothing more but the reply. Advice reaches the session no earlier anyway.
+var settles, goesOn = 30 * time.Second, 5 * time.Minute // the second for one long command
 
 // longer is the next wait: twice as long, up to an hour. Without a network a question costs nothing, but where the answers are only slow
 // each one given up may have been paid for.
@@ -201,12 +206,17 @@ func handOver(tool string) string {
 
 // lookAt goes through the work of a session that is at it, in a process of its own. The gate has counted it already.
 func lookAt(h host, id string) {
-	began, s := time.Now(), readState(statePath(h.name, id))
+	start, s := time.Now(), readState(statePath(h.name, id))
+	// They can make it void, and a stop that somebody looks at: that one sees the same and the reply as well. One that has stopped with
+	// its helpers out goes on, and gets the advice then.
+	moved := func(now State) bool { return now.Cut || !now.Word.Equal(s.Word) || now.Asked.After(start) }
+	for now := readState(statePath(h.name, id)); time.Since(start) < goesOn && !now.Acted.After(start.Add(settles)) && !moved(now); now = readState(statePath(h.name, id)) {
+		time.Sleep(min(settles, time.Second))
+	}
+	began := time.Now()
 	evs, err := readHere(h, s.Record)
 	s.sees(h, evs)
 	t := readTree(s.Root)
-	// Only they can make it void. One that has stopped may go on, and gets the advice then. If they speak first, renew takes it away.
-	moved := func(now State) bool { return now.Cut || !now.Word.Equal(s.Word) }
 	var c Course
 	if err == nil {
 		m := s.material(evs, t)
@@ -215,15 +225,15 @@ func lookAt(h host, id string) {
 	outcome := "overtaken"
 	s, _ = change(h.name, id, func(now *State) {
 		if err != nil && !errors.Is(err, errStale) {
-			if outcome = now.failed(err); errors.As(err, new(noAnswer)) { // nobody has looked: the next one is due after as much work as the first
-				now.Looking, now.Busy = time.Time{}, 0
+			if outcome = now.failed(err); !errors.As(err, new(noAnswer)) { // an answer that makes no sense was paid for, and that look is over
+				now.Work.At = began
 			}
 			return
 		}
 		if moved(*now) || err != nil {
 			return
 		}
-		now.Fails, now.Why, now.Saw, now.Up, now.Boss, now.Root = 0, "", began, s.Up, s.Boss, s.Root
+		now.Fails, now.Why, now.Work.At, now.Up, now.Boss, now.Root = 0, "", began, s.Up, s.Boss, s.Root
 		now.About = short(c.Job, 120, 0)
 		for _, id := range c.Parts {
 			if t[canon(id)] != nil {
@@ -301,7 +311,7 @@ func (g gap) goes(tool string) bool { return tool != "" && g.Rounds != "" && g.O
 type plea struct{ Ask, Whose, Quote string }
 
 // read keeps what the session itself has to do now and what it leaves to them and should not, as far as the passages stand where they
-// are said to.
+// are said to: given has all that is their words.
 func (v *verdict) read(raw string, given []Event, record, reply string) error {
 	if err := object(raw, v); err != nil || v.Open == nil {
 		return errors.New("no verdict in: " + tail(raw, 200))
@@ -376,7 +386,7 @@ func (v verdict) missing() string {
 // sendBack is what the session gets to read. A step that others see or that cannot be undone is never an order: they decide on it.
 // Where the reply has asked them for something that they settled, no step is named at all. It is mostly the same thing as one of the
 // gaps, and to be told to ask first is then as wrong as to be told to do it: that is between their words and the permissions it has.
-// Whose words they are is left open, as a session may have its work from another one. Nor is a step named of what goes round after round.
+// Nor is a step named of what goes round after round.
 func (v verdict) sendBack(h host, s State) string {
 	lines, quoted, own := []string{"agent-hub, about your last reply:"}, "", v.leaves("session")
 	tool, away := s.opener(h), ""
@@ -422,9 +432,19 @@ func (v verdict) sendBack(h host, s State) string {
 	return head(strings.Join(lines, "\n"), tellMax-len([]rune(end))) + end
 }
 
+// asksPart is where the question of a stop deals with what the reply asks for.
+var asksPart = regexp.MustCompile(`(?s)"asks": .*?\n\n|,"asks":\[.*?\]`)
+
+// stopQuestion leaves that out for a child: its reply goes to the session that launched it, and that one says what it may be asked for.
+func stopQuestion(child bool) string {
+	if child {
+		return asksPart.ReplaceAllString(stopPrompt, "")
+	}
+	return stopPrompt
+}
+
 // judged looks at a stop. Nobody else is asked about it from then on, and the verdict holds only while the session stands where it stood.
 // No hook comes again for a session that has stopped. So where no answer can be got, this one waits and asks again for as long as it may.
-// It is not asked for the same thing twice: a stop is looked at only when they have spoken or it has worked on since the last look, see due.
 func judged(h host, c Call, s State, evs []Event, last string, err error, until time.Time, over func() bool) (a Answer) {
 	moved := func(now State) bool {
 		return now.Cut || !now.Ended.Equal(s.Ended) || !now.Word.Equal(s.Word) || over()
@@ -433,7 +453,7 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 	out := len(helpers) > 0
 	mine, asked := false, time.Now()
 	_, bad := change(h.name, s.ID, func(now *State) {
-		if mine = now.due(out) && !moved(*now); mine {
+		if mine = now.due(true, out) && !moved(*now); mine {
 			now.Asked = asked
 		}
 	})
@@ -448,16 +468,16 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 	if err == nil {
 		m := s.material(evs, readTree(s.Root))
 		m.Below = below(s, evs)
-		m.Helpers = helpers
+		m.Helpers, m.Broke = helpers, c.Broke
 		for _, j := range c.Running {
 			if j.File == "" {
 				m.Running = append(m.Running, j.name())
 			}
 		}
-		record := m.atStop(last)
+		record, theirs := m.atStop(last), slices.Concat(assignments(evs), rules(evs), m.Here)
 		stale := func() bool { return moved(readState(statePath(h.name, s.ID))) }
 		for wait, told := askAgain, false; ; wait, told = longer(wait), true {
-			err = ask(ctx, h, s, stopPrompt, record, func(raw string) error { return v.read(raw, assignments(evs), record, last) }, stale)
+			err = ask(ctx, h, s, stopQuestion(s.child()), record, func(raw string) error { return v.read(raw, theirs, record, last) }, stale)
 			if !errors.As(err, new(noAnswer)) || time.Until(until) < wait {
 				break
 			}
@@ -475,9 +495,6 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 			}
 		}
 	}
-	if s.child() { // its reply goes to the one that launched it, and that is where what is left for others belongs
-		v.Asks = slices.DeleteFunc(v.Asks, func(l plea) bool { return l.Whose == "elsewhere" })
-	}
 	outcome := "overtaken"
 	_, lost := change(h.name, s.ID, func(now *State) {
 		if moved(*now) || errors.Is(err, errStale) {
@@ -489,19 +506,20 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 		if errors.As(err, new(noAnswer)) {
 			return
 		}
-		if now.Since, now.Looked = 0, asked; out { // it goes on when they are back, and this look stands for the next one at work too
-			now.Busy, now.Looking = 0, asked
-		}
+		fresh := now.Acted.After(now.Stop.At) || now.News.After(now.Stop.At)
+		now.Stop, now.Owes = glance{At: asked}, false
+		now.Work = now.Stop // it saw all that one at work would see
 		if err != nil {
 			return
 		}
-		now.Fails, now.Why, now.Saw, now.Up, now.Boss, now.Root = 0, "", began, s.Up, s.Boss, s.Root
+		now.Fails, now.Why, now.Up, now.Boss, now.Root = 0, "", s.Up, s.Boss, s.Root
 		now.Unmet = short(strings.Join(v.unmet, " "), 300, 0)
 		if now.Missing = v.missing(); v.nothing() {
 			outcome = "let go"
 			return
 		}
 		now.Ended = time.Time{}
+		now.Owes = fresh // when it has only read since it was sent back, whoever looks a third time sees no more, and it would go on for ever
 		now.Gaps = append(now.Gaps, clock(began)+" "+now.Missing)
 		now.Gaps = now.Gaps[max(0, len(now.Gaps)-gapsMax):]
 		outcome = "sent back for " + now.Missing

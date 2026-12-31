@@ -13,11 +13,9 @@ import (
 // The gate is all that a session gets to notice. It hands over at the next action what the outsider has found, and it is the only one
 // that can send a session back when it stops. It holds no action up and does not think.
 
-// All arbitrary, except that in real records people complained about circling after a median of 14 minutes: look well before that, and
-// early enough for work that somebody else could do not to have been done here already.
+// All arbitrary, except that in real records people complained about circling after a median of 14 minutes: look before that.
 const (
-	lookFirst  = 3 * time.Minute  // of work, after somebody has given it something to do
-	lookAgain  = 12 * time.Minute // of work, while nobody has said anything new
+	lookAfter  = 10 * time.Minute // of work, see due
 	saidKeep   = 20
 	saidMax    = 3000
 	saidAge    = 72 * time.Hour
@@ -142,8 +140,8 @@ func seen(h host, c Call, f func(*State)) State {
 			s.Exe = h.exe()
 		}
 		if s.Ended.IsZero() && !s.Active.IsZero() && c.Event != "start" { // it may have been dead for days, as Codex runs no hook for an error: takes puts that right when they come back
-			s.Busy += time.Since(s.Active)
-			s.Since += time.Since(s.Active)
+			s.Work.Worked += time.Since(s.Active)
+			s.Stop.Worked += time.Since(s.Active)
 		}
 		s.Active = time.Now()
 		f(s)
@@ -195,9 +193,8 @@ func before(h host, c Call) (a Answer) {
 		if what != "read" && what != "question" {
 			s.Acted = s.Used
 		}
-		if look = !s.Cut && s.news(s.Looking, s.Busy, lookFirst, lookAgain); look {
-			// It counts from now on. Whoever looks may fail or be killed, and that must not set off the next one.
-			s.Looking, s.Busy = s.Used, 0
+		if look = !s.Cut && s.due(false, false); look {
+			s.Work.Worked = 0 // from now on. Whoever looks may fail or be killed, and that must not set off the next one.
 		}
 		if s.Advice != "" {
 			a.Tell, a.Show = s.Advice, s.Tells
@@ -302,10 +299,10 @@ func stopped(h host, c Call) (a Answer) {
 	}
 	waits := func(names string) {
 		if s.Asked.Before(s.Ended) { // else this is another hook of a stop that has its line
-			skipped("as helpers are out: " + names + "; it has worked " + span(min(s.Busy, s.Since)) + " since the last look")
+			skipped("as helpers are out: " + names + "; it has worked " + span(s.Work.Worked) + " since the last look")
 		}
 	}
-	if out && !s.due(true) { // the host gets it going again when they are done
+	if out && !s.due(true, true) { // the host gets it going again when they are done
 		var names []string
 		for _, j := range c.Running {
 			if j.File != "" {
@@ -315,11 +312,7 @@ func stopped(h host, c Call) (a Answer) {
 		waits(short(strings.Join(names, ", "), 300, 0))
 		return a
 	}
-	// One that it launched often stops a moment before it does. If that one is sent back, there is nothing to look at here.
-	for s.handed(State.judging) && !over() {
-		time.Sleep(200 * time.Millisecond)
-	}
-	due := s.due(out)
+	due := s.due(true, out)
 	told := false
 	if due || h.wait != "" {
 		last := c.Text
@@ -337,7 +330,7 @@ func stopped(h host, c Call) (a Answer) {
 				note(now.name() + " stop: told to wait for " + names)
 				return Answer{Wake: "agent-hub: you have helpers out (" + names + "), and nothing here gets you going again when they hand back. Wait for them with `" + h.wait + "`, or stop those you do not need any more. Do not answer this."}
 			}
-			if due = s.due(true); !due {
+			if due = s.due(true, true); !due {
 				waits(names)
 			}
 		}
@@ -358,8 +351,8 @@ func stopped(h host, c Call) (a Answer) {
 		case s.Word.IsZero(): // a script may have started it. If not, this is the only trace
 			skipped("as nobody is known to have given it work")
 		case !s.Asked.Before(s.Ended): // another hook of a stop that has its line
-		case s.Acted.After(s.Looked):
-			skipped("after " + span(s.Since) + " of work since the last look at one")
+		case s.Acted.After(s.Stop.At):
+			skipped("after " + span(s.Stop.Worked) + " of work since the last look at one")
 		default:
 			skipped("as it has done nothing since the last look at one")
 		}
@@ -369,8 +362,6 @@ func stopped(h host, c Call) (a Answer) {
 	}
 	return a
 }
-
-var judgeMax = 20 * time.Second // measured: a look at a stop took 13 to 18
 
 const backMax = 45 * time.Minute // measured, see stillOut: one that is out for longer has died
 

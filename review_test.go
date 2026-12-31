@@ -124,8 +124,8 @@ func TestStopVerdictCannotOutliveItsTurn(t *testing.T) {
 	}
 }
 
-// The same for a look at the work, once they have said something else or stopped it. That the session has stopped takes nothing away: it
-// may go on. It once lost look after look that way.
+// The same for a look at the work, once they have said something else or stopped it, or somebody looks at a stop. That the session has
+// stopped to wait for its helpers takes nothing away: it goes on.
 func TestLateLookIsDropped(t *testing.T) {
 	for why, during := range map[string]func(*stage){
 		"nothing":     func(*stage) {},
@@ -145,7 +145,7 @@ func TestLateLookIsDropped(t *testing.T) {
 				}
 				st.works("sign.svg")
 				st.busy.Wait()
-				if a := st.write("todo.md"); strings.Contains(a.Tell, "The lease is still not signed.") != (why != "interrupted" && why != "they spoke") {
+				if a := st.write("todo.md"); strings.Contains(a.Tell, "The lease is still not signed.") != (why == "nothing" || why == "it waits for a helper") {
 					t.Errorf("%+v", a)
 				}
 			})
@@ -196,7 +196,7 @@ func TestTheyPressedStop(t *testing.T) {
 func TestManyHooksAtOnce(t *testing.T) {
 	st := onStage(t)
 	st.worked("Move the clinic")
-	change("claude", "s1", func(s *State) { s.Busy = 2 * lookAgain })
+	change("claude", "s1", func(s *State) { s.Work.Worked = 2 * lookAfter })
 	st.delay = 300 * time.Millisecond
 	done := make(chan bool)
 	for i := range 20 {

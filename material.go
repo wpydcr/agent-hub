@@ -41,13 +41,19 @@ type Material struct {
 	Below   []string  // at a stop: how the sessions it launched are doing
 	Helpers []string  // at a stop: helpers still at work, with what they were given
 	Running []string  // at a stop: commands still going
+	Broke   bool      // at a stop: an error ended the turn
+	Here    []Event   // what they said about the project in other sessions
 	Gaps    []string  // what it was sent back for since they last spoke
 	Shared  []string  // what it was told since then that others could do
 }
 
 // material is what there is to say about a session at any look.
 func (s State) material(evs []Event, t Tree) Material {
-	return Material{Events: evs, Project: projectContext(s, t), Dir: firstOf(s.Dir, s.Root), Child: s.child() || task(evs) != nil, Looked: s.Saw, Gaps: s.Gaps, Shared: s.Shared}
+	m := Material{Events: evs, Project: projectContext(s, t), Dir: firstOf(s.Dir, s.Root), Child: s.child() || task(evs) != nil, Looked: s.Work.At, Gaps: s.Gaps, Shared: s.Shared}
+	m.Here = slices.DeleteFunc(saidHere(s.Root), func(e Event) bool { // those of this session stand in it
+		return slices.ContainsFunc(evs, func(x Event) bool { return x.human() && strings.Contains(squeeze(x.Text), squeeze(e.Text)) })
+	})
+	return m
 }
 
 var (
@@ -62,7 +68,7 @@ func (e Event) title() string {
 		return strings.TrimPrefix(e.Note, "_") + " " + e.Text
 	}
 	t := firstOf(e.Note, setsUp.ReplaceAllString(e.Text, ""), e.Text)
-	if e.Kind == "dispatch" && e.OK != nil && !*e.OK {
+	if e.Kind == "dispatch" && (e.Work == "card" || e.OK != nil && !*e.OK) {
 		return "nobody started on: " + t
 	}
 	return t
@@ -544,9 +550,9 @@ func mail(evs []Event, kind string, long, front, end int) (lines []string) {
 			continue
 		}
 		if times[k] > 1 {
-			e.From += " (" + plural(times[k], "time") + ")"
+			e.Note = firstOf(e.Note, e.From) + " (" + plural(times[k], "time") + ")"
 		}
-		lines = append(lines, clock(e.At)+" "+e.From+": "+short(e.Text, front, end))
+		lines = append(lines, clock(e.At)+" "+firstOf(e.Note, e.From)+": "+short(firstOf(e.Text, e.Out), front, end))
 	}
 	return fit(lines, long*(front+end), 1, 2)
 }
@@ -558,6 +564,24 @@ func (b *sections) add(title string, lines ...string) {
 	if text := strings.TrimSpace(strings.Join(lines, "\n")); text != "" {
 		b.WriteString("# " + title + "\n" + text + "\n\n")
 	}
+}
+
+// headed is a heading in such a file. As it stands it would read as one of the material's own, and what follows as no rule.
+var headed = regexp.MustCompile(`(?m)^#+ `)
+
+// rules are the files that hold for this session whoever speaks to it, each as it was given last. They are the user's words, and all of
+// them are there: which of them counts here only shows when the work is held against them.
+func rules(evs []Event) (list []Event) {
+	for _, e := range evs {
+		if e.Kind == "rules" {
+			if i := slices.IndexFunc(list, func(x Event) bool { return samePath(x.Note, e.Note) }); i >= 0 {
+				list[i] = e
+			} else {
+				list = append(list, e)
+			}
+		}
+	}
+	return list
 }
 
 // replyContext pairs each request with the finished reply before it: they can accept a proposal by reference. The proposal never
@@ -592,6 +616,15 @@ func (m Material) base() *sections {
 	b.add("Session", map[bool]string{true: "Another session launched it and gives it work.", false: "The user works with it directly."}[m.Child],
 		// The host tells the outsider that it may only read. It took that for the session's lot and told it that it could not delete.
 		"Whatever you have been told about a sandbox, permissions, tools or a folder is about you. The session has its own: only what it did shows what it may do.")
+	var standing, here []string
+	for _, e := range rules(m.Events) {
+		standing = append(standing, "## "+filepath.Base(strings.ReplaceAll(e.Note, `\`, "/"))+"\n"+headed.ReplaceAllString(strings.TrimSpace(e.Text), "##$0"))
+	}
+	for _, e := range m.Here {
+		here = append(here, strings.TrimSpace(e.Note+" "+e.Text))
+	}
+	b.add("The user's standing rules for every session here, this one too", standing...)
+	b.add("What the user said about this project in other sessions (where two differ the later one holds, and what they say in this session above both)", fit(here, hereMax, 5, 10)...)
 	requests := assignments(m.Events)
 	var said []string
 	for i, e := range requests {
@@ -685,7 +718,11 @@ func (m Material) atStop(last string) string {
 	b.add("Commands still going. One that ends gets the session going again.", m.Running...)
 	b.add(toldThem, stands(m.Events, 3, 1200, last)...) // both arbitrary
 	b.add("What it was sent back for since they last spoke, oldest first", m.Gaps...)
-	b.add("The last reply", firstOf(short(last, replyMax*3/4, replyMax/4), "(it stopped without a word)"))
+	none := "(it stopped without a word)"
+	if m.Broke {
+		none = "(an error ended the turn before it could reply)"
+	}
+	b.add("The last reply", firstOf(short(last, replyMax*3/4, replyMax/4), none))
 	b.add("Now", "The session has stopped.")
 	return b.String()
 }

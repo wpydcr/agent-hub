@@ -24,7 +24,7 @@ A separate model call compares the reply and recorded results with your instruct
 
 ## Before you install
 
-- Checks and project updates use your app's model access and count toward usage: [how many there can be](docs/how-it-works.md#what-can-it-cost). They can include conversation excerpts, tool output and files you name. Secret masking can miss sensitive text.
+- Checks and project updates use your app's model access and count toward usage: [how many there can be](docs/how-it-works.md#when-does-somebody-look). They can include conversation excerpts, tool output and files you name. Secret masking can miss sensitive text.
 - The plugin stores session state, review inputs and answers under `~/.agent-hub`. Sessions in both apps can share a project tree in the project's `.agent-hub/` folder.
 - The plugin sets the compaction threshold to 400,000 tokens once per app. It may also increase the Codex context window. [Settings and storage](docs/install.md#what-it-does-on-your-computer)
 

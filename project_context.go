@@ -57,13 +57,6 @@ func projectContext(s State, t Tree) string {
 			}
 		}
 	}
-	for _, e := range slices.Backward(saidHere(s.Root)) {
-		// Never remove a qualification from the end of a remembered statement.
-		if utf8.RuneCountInString(e.Text) <= 280 {
-			put(fmt.Sprintf("Prior project words %s %q", e.Note, field(e.Text, 320)))
-		}
-		break
-	}
 	if b.Len() == 0 {
 		return ""
 	}

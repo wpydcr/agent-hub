@@ -62,6 +62,7 @@ type cxRow struct {
 			Commands struct {
 				Sessions map[string]struct{ Status string }
 			} `json:"command_sessions"`
+			Rules struct{ Text string } `json:"agents_md"`
 		}
 		Base struct {
 			ID  string `json:"thread_id"`
@@ -97,6 +98,7 @@ func cxDecode(line []byte, r *cxRow) bool {
 // cxSkips tells by the beginning of a row that there is nothing in it for us: what the model thought, counts, copies. A row that does
 // not begin the way the host writes it is taken apart like any other. of is the call that a row has the result of.
 func cxSkips(line []byte) (skip bool, of string) {
+	whole := line
 	line = line[:min(len(line), 500)] // arbitrary: in real rows all of it is in the first 400
 	after := func(key string) string {
 		_, v, _ := bytes.Cut(line, []byte(key))
@@ -106,8 +108,8 @@ func cxSkips(line []byte) (skip bool, of string) {
 	switch after(`"payload":{"type":"`) {
 	case "":
 		what := after(`"type":"`)
-		if what == "world_state" { // the others hold the rules and the tools, up to 100 KB
-			return !bytes.Contains(line, []byte(`"command_sessions"`)), ""
+		if what == "world_state" { // the others hold the tools, up to 100 KB
+			return !bytes.Contains(line, []byte(`"command_sessions"`)) && !bytes.Contains(whole, []byte(`"agents_md":{`)), ""
 		}
 		return slices.Contains([]string{"session_meta", "turn_context", "token_usage_record"}, what), ""
 	case "reasoning", "token_count", "additional_tools", "thread_settings_applied":
@@ -446,6 +448,9 @@ func cxMakes(path string, from int64) (all func() []Event, row func(cxRow)) {
 			e.Kind = "compact"
 			evs = append(evs, e)
 		case "world_state":
+			if t := p.State.Rules.Text; strings.TrimSpace(t) != "" {
+				evs = append(evs, Event{At: r.Timestamp, Kind: "rules", Text: t, Note: "AGENTS.md"})
+			}
 			// A command gets its row when it is over. Until then only this tells of it, and what it was is in the call that began it. That
 			// it is still going cannot be said: the host may leave the number of a dead one standing.
 			for _, n := range slices.Sorted(maps.Keys(p.State.Commands.Sessions)) {

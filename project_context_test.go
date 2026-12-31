@@ -43,12 +43,12 @@ func TestProjectContext(t *testing.T) {
 			}
 			tree := readTree(root)
 			got := projectContext(s, tree)
-			for _, want := range []string{c.project, c.part, c.check, c.tried, c.reason, c.result, c.file, "codex/local", "Ask before printing", "reference only", leftOut} {
+			for _, want := range []string{c.project, c.part, c.check, c.tried, c.reason, c.result, c.file, "codex/local", "reference only", leftOut} {
 				if !strings.Contains(got, want) {
 					t.Fatalf("missing %q in %s", want, got)
 				}
 			}
-			for _, unwanted := range []string{"Outdated", "Foreign request", "spring77", "codex/other", "codex/idle"} {
+			for _, unwanted := range []string{"Outdated", "Ask before printing", "Foreign request", "spring77", "codex/other", "codex/idle"} {
 				if strings.Contains(got, unwanted) {
 					t.Fatalf("included %q in %s", unwanted, got)
 				}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -34,13 +35,16 @@ func TestSenders(t *testing.T) {
 		`report|the app|The session "Printer" finished a turn. It reported: "both are printed"None is working now`,
 		"report|the app|Ask whether the hall is free",
 		"user||/goal posters by Friday",
-		"peer|Bakery|Send me the logo",
+		"peer|s9|Send me the logo",
 		`report|the app|Permission granted for this exact command only: "print --all"`,
 	}
 	for i, e := range evs {
 		if got := e.Kind + "|" + e.From + "|" + e.Text; i >= len(want) || got != want[i] {
 			t.Errorf("%d: %s", i, got)
 		}
+	}
+	if lines := strings.Join(mail(evs, "peer", 5, 900, 100), "\n"); !strings.Contains(lines, "Bakery: Send me the logo") {
+		t.Errorf("whoever reads it does not learn the name of who wrote: %s", lines)
 	}
 	if err != nil || len(evs) != len(want) || task(evs) != &evs[0] || task(evs[1:]) != nil {
 		t.Error(err, len(evs))

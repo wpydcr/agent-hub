@@ -47,8 +47,8 @@ func TestStopGetsItsVerdictAfterAnOutage(t *testing.T) {
 			if kept, _ := filepath.Glob(filepath.Join(filepath.Dir(liveDir()), "looks", "*")); len(kept) != 1 {
 				t.Errorf("%d looks are kept, and one was answered", len(kept))
 			}
-			if s := st.state(); s.Why != "" || s.Fails != 0 || s.Looked.IsZero() || s.Missing != missing {
-				t.Errorf("after the verdict: why %q, %d failed, looked at %v, missing %q", s.Why, s.Fails, s.Looked, s.Missing)
+			if s := st.state(); s.Why != "" || s.Fails != 0 || s.Stop.At.IsZero() || s.Missing != missing {
+				t.Errorf("after the verdict: why %q, %d failed, looked at %v, missing %q", s.Why, s.Fails, s.Stop.At, s.Missing)
 			}
 		})
 	}
@@ -102,6 +102,9 @@ func TestUnansweredStopIsNotALook(t *testing.T) {
 			st.calls.Store(0)
 			st.reply.Store(reply)
 			st.stop("It runs.")
+			if readState(statePath(st.h.name, "s1")).Fails == 0 {
+				t.Errorf("%q: nobody learns that it was not checked", reply)
+			}
 			st.reply.Store(lacks("write down what was wrong", "Nothing says what was wrong.", "Write it down."))
 			if a := st.stop("It runs."); a.Wake != "" || st.calls.Load() != 1 {
 				t.Errorf("%q: another hook of the same stop asked as well: %d times, %+v", reply, st.calls.Load(), a)
@@ -114,13 +117,12 @@ func TestUnansweredStopIsNotALook(t *testing.T) {
 	}
 }
 
-// Without a network a look at the work is not made at every action, and does not count as one either: the next is due after three
-// minutes of work and not after twelve.
+// Without a network a look at the work is not made at every action, but again after as much work as before.
 func TestUnansweredLookAtWork(t *testing.T) {
 	onHosts(t, func(t *testing.T, st *stage) {
 		st.types("Move the clinic")
 		st.reply.Store("")
-		st.busyFor(lookFirst)
+		st.busyFor(lookAfter + time.Second)
 		for range 10 {
 			st.write("lease.md")
 			st.busy.Wait()
@@ -128,13 +130,24 @@ func TestUnansweredLookAtWork(t *testing.T) {
 		if n := st.calls.Load(); n != 1 {
 			t.Errorf("ten actions and %d questions", n)
 		}
+		at := func() time.Time { return readState(statePath(st.h.name, "s1")).Work.At }
+		if !at().IsZero() {
+			t.Error("nobody answered, and it counts as a look")
+		}
 		st.reply.Store(letGo)
 		st.course.Store(lostSight)
-		st.busyFor(lookFirst + time.Second)
+		st.busyFor(lookAfter + time.Second)
 		st.write("sign.svg")
 		st.busy.Wait()
 		if a := st.write("sign.svg"); st.calls.Load() != 2 || !strings.Contains(a.Tell, "The lease is still not signed.") {
-			t.Errorf("after three more minutes of work, asked %d times: %+v", st.calls.Load(), a)
+			t.Errorf("after more work, asked %d times: %+v", st.calls.Load(), a)
+		}
+		was := at()
+		st.course.Store("I cannot say.")
+		st.busyFor(lookAfter + time.Second)
+		st.write("sign.svg")
+		if st.busy.Wait(); !at().After(was) {
+			t.Error("an answer that makes no sense was paid for, and it does not count as a look")
 		}
 	})
 }
@@ -164,6 +177,53 @@ func TestTurnThatAnErrorEnded(t *testing.T) {
 		}
 		if a := gate(st.h, c); a.Wake != "" {
 			t.Errorf("it ended with an error again and did nothing in between: %+v", a)
+		}
+	}
+}
+
+// The app writes its own words where the reply would be when an error has ended the turn. They are none of the session's: it has asked
+// nobody for anything with them. What it said before that is its own, and so is a reply that speaks of an error.
+func TestWordsOfAnErrorAreNoReply(t *testing.T) {
+	for _, tc := range []struct{ event, job, before, words, want string }{
+		{"StopFailure", "Seat the choir", "The altos sit on the left.", "API Error: Connection dropped. Check the cable, then try again.", "(an error ended the turn before it could reply)"},
+		{"StopFailure", "Book the ferry for the move", "", "You have hit your weekly limit. Buy more to go on.", "(an error ended the turn before it could reply)"},
+		{"Stop", "Repair the till", "I have read its log.", "The till shows API Error: 400. Check the cable, then try again.", "The till shows API Error: 400. Check the cable, then try again."},
+		{"Stop", "Paint the gate", "The first coat is on.", "", "(it stopped without a word)"},
+	} {
+		st := onStage(t)
+		st.worked(tc.job)
+		if tc.before != "" {
+			st.said(tc.before)
+		}
+		asks := []any{} // not even an outsider that takes them for the session's gets it told that it has asked for that
+		if tc.words != "" {
+			asks = append(asks, cxObject{"ask": tc.words, "whose": "session", "quote": "", "next": "Look at the cable."})
+		}
+		st.reply.Store(asJSON(cxObject{"open": []any{open(tc.job, "It is not done.", "Do the rest.")}, "asks": asks}))
+		if tc.event == "StopFailure" { // the host may have written it down by then
+			st.line(cxObject{"type": "assistant", "timestamp": now(), "isApiErrorMessage": true, "message": cxObject{"content": []any{cxObject{"type": "text", "text": tc.words}}}})
+		}
+		raw, _ := json.Marshal(cxObject{"hook_event_name": tc.event, "session_id": "s1", "cwd": st.root, "transcript_path": st.path, "last_assistant_message": tc.words})
+		c, err := claudeCall(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := gate(st.h, c)
+		if st.calls.Load() != 1 || !strings.Contains(a.Wake, "It is not done.") {
+			t.Errorf("%s: asked %d times: %+v", tc.job, st.calls.Load(), a)
+		}
+		if own := tc.event == "Stop" && tc.words != ""; strings.Contains(a.Wake, tc.words) != own && tc.words != "" {
+			t.Errorf("%s: it is told of its own request: %v, %q", tc.job, !own, a.Wake)
+		}
+		in := st.asked.Load().(string)
+		if got := strings.TrimSpace(strings.TrimPrefix(section(in, "The last reply"), "The last reply")); got != tc.want {
+			t.Errorf("%s: the last reply is %q", tc.job, got)
+		}
+		if tc.event == "StopFailure" && strings.Contains(in, tc.words) {
+			t.Errorf("%s: the words of the app are in there", tc.job)
+		}
+		if !strings.Contains(in, tc.before) {
+			t.Errorf("%s: what it said on the way is gone", tc.job)
 		}
 	}
 }

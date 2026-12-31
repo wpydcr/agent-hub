@@ -21,6 +21,7 @@ func TestMain(m *testing.M) {
 		os.Setenv("CLAUDE_CONFIG_DIR", dir)
 		os.Setenv("CODEX_HOME", dir)
 	}
+	settles, goesOn = 0, 0
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -144,14 +145,14 @@ func (st *stage) types(text string) Answer {
 
 // works lets it do one more thing after an hour of work: somebody looks then.
 func (st *stage) works(file string) Answer {
-	change("claude", "s1", func(s *State) { s.Busy = 2 * lookAgain })
+	change("claude", "s1", func(s *State) { s.Work.Worked = 2 * lookAfter })
 	return st.write(file)
 }
 
 // later lets time pass: all that is written down about the session is that much older.
 func (st *stage) later(d time.Duration) {
 	change("claude", "s1", func(s *State) {
-		for _, at := range []*time.Time{&s.Active, &s.Acted, &s.Used, &s.Ended, &s.Word, &s.Looking, &s.Asked, &s.Looked, &s.Saw, &s.Waited, &s.Grew, &s.Grows} {
+		for _, at := range []*time.Time{&s.Active, &s.Acted, &s.Used, &s.Ended, &s.Word, &s.Work.At, &s.Asked, &s.Stop.At, &s.News, &s.Waited, &s.Grew, &s.Grows} {
 			if !at.IsZero() {
 				*at = at.Add(-d)
 			}

@@ -173,12 +173,14 @@ func TestMapIsWrittenForWhoeverReadsIt(t *testing.T) {
 				change("claude", "s1", func(s *State) { s.Grew = time.Now().Add(-grew) })
 				st.grown.Store(0)
 				st.works("todo.md")
+				st.busy.Wait() // else the stop takes its place
 				st.reply.Store(lacks("Move the clinic", "Boxes", "Move the boxes."))
 				if a := st.stop("Half of it is there."); a.Wake == "" {
 					t.Error("nobody sends it back, so this tries nothing")
 				}
 				st.reply.Store(letGo)
 				st.works("todo.md")
+				st.busy.Wait()
 				st.stop("All of it is there.")
 				if st.busy.Wait(); st.calls.Load() < 3 {
 					t.Error("nobody looks at it, so this tries nothing:", st.calls.Load())

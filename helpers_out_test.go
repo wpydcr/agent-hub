@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,32 +31,35 @@ func (st *stage) sands() {
 }
 
 func (st *stage) clocks(busy, since time.Duration) {
-	change(st.h.name, "s1", func(s *State) { s.Busy, s.Since = busy, since })
+	change(st.h.name, "s1", func(s *State) { s.Work.Worked, s.Stop.Worked = busy, since })
 }
 
 // While a helper is out the session stops again and again, and may have work of its own that nobody is at. Such a stop is looked at when
-// it has worked for a while since anybody last looked, at work or at a stop. A new word alone does not do it.
+// it has worked for a while since anybody last looked. A new word alone does not do it. One that was sent back is looked at in any case.
 func TestStopWithHelpersOut(t *testing.T) {
-	const long, short = lookFirst + time.Second, lookFirst - 10*time.Second
+	const long, short = lookAfter + time.Second, lookAfter - 10*time.Second
 	for name, x := range map[string]struct {
-		busy, since time.Duration
-		idle, looks bool
+		busy              time.Duration
+		idle, owes, looks bool
 	}{
-		"it has worked for a while":           {long, long, false, true},
-		"they have only just written":         {0, 0, false, false},
-		"somebody has looked at the work":     {short, long, false, false},
-		"somebody has looked at another stop": {long, short, false, false},
-		"it has only read since":              {long, long, true, false},
+		"it has worked for a while":     {long, false, false, true},
+		"they have only just written":   {0, false, false, false},
+		"somebody looked a little ago":  {short, false, false, false},
+		"it has only read since":        {long, true, false, false},
+		"it was sent back a moment ago": {0, false, true, true},
+		"sent back, and it only read":   {0, true, true, true}, // with its first action since, see below
 	} {
 		t.Run(name, func(t *testing.T) {
 			onHosts(t, func(t *testing.T, st *stage) {
 				st.types("Paint the fence, and write the bill in bill.md")
 				st.write("fence.md")
 				st.sands()
-				st.clocks(x.busy, x.since)
-				if x.idle {
-					change(st.h.name, "s1", func(s *State) { s.Looking, s.Looked = s.Acted, s.Acted })
-				}
+				st.clocks(x.busy, long)
+				change(st.h.name, "s1", func(s *State) {
+					if s.Owes = x.owes; x.idle {
+						s.Work.At, s.Stop.At, s.Used = s.Acted, s.Acted, time.Now().Add(time.Millisecond)
+					}
+				})
 				n := st.asks()
 				st.reply.Store(lacks("write the bill in bill.md", "There is no bill yet.", "Write it."))
 				a := st.leaves("The posts are being sanded. There is no bill yet.")
@@ -71,21 +75,23 @@ func TestStopWithHelpersOut(t *testing.T) {
 	}
 }
 
-// Such a look stands for the next one at work too, else two would come one after the other. Another stop puts nothing off.
-func TestLookWithHelpersOutCountsForBoth(t *testing.T) {
+// A look at a stop stands for the next one at work too, whether helpers are out or not.
+func TestLookAtAStopCountsForBoth(t *testing.T) {
 	for _, out := range []bool{true, false} {
 		onHosts(t, func(t *testing.T, st *stage) {
 			st.types("Paint the fence")
 			st.write("fence.md")
-			st.clocks(lookAgain-time.Second, lookFirst+time.Second)
+			st.clocks(lookAfter-time.Second, lookAfter+time.Second)
 			if out {
 				st.sands()
+				st.clocks(lookAfter+time.Second, 0)
 				st.leaves("The posts are being sanded.")
 			} else {
 				st.stop("The fence is blue.")
 			}
-			if s := readState(statePath(st.h.name, "s1")); s.Looked.IsZero() || s.Since != 0 || (s.Busy == 0) != out || s.Looking.IsZero() == out {
-				t.Errorf("out: %v, looked at the stop %v, since %v; at work %v, busy %v", out, !s.Looked.IsZero(), s.Since, !s.Looking.IsZero(), s.Busy)
+			st.busy.Wait()
+			if s := readState(statePath(st.h.name, "s1")); s.Stop.At.IsZero() || s.Stop.Worked > time.Second || s.Work.Worked > time.Second || !s.Work.At.Equal(s.Stop.At) {
+				t.Errorf("out: %v, looked at the stop %v, since %v; at work %v, busy %v", out, !s.Stop.At.IsZero(), s.Stop.Worked, !s.Work.At.IsZero(), s.Work.Worked)
 			}
 			n := st.asks()
 			if st.stop("Nothing new."); st.asks() != n {
@@ -106,7 +112,7 @@ func TestWhoLooksSeesTheHelpersOut(t *testing.T) {
 			st.sent("lost", 2*backMax)
 		}
 		st.sands()
-		st.clocks(lookFirst+time.Second, lookFirst+time.Second)
+		st.clocks(lookAfter+time.Second, lookAfter+time.Second)
 		st.leaves("The posts are being sanded.")
 		in := st.asked.Load().(string)
 		got := section(in, "Helpers still at work, and what each was given to do. Nobody else is at the rest")
@@ -131,6 +137,57 @@ func TestWhoLooksSeesTheHelpersOut(t *testing.T) {
 }
 
 // Another hook of a stop that somebody is being asked about neither asks again nor writes a line.
+// While helpers are out the clock of the work alone says whether somebody looks at a stop, at each of the places that go by it: another
+// hook may have asked in between.
+func TestHelpersOutGoByOneClock(t *testing.T) {
+	onHosts(t, func(t *testing.T, st *stage) {
+		st.types("Paint the fence")
+		st.write("fence.md")
+		st.sands()
+		if st.h.wait != "" {
+			st.stop("The posts are being sanded.") // told to wait
+		}
+		clock := func(work time.Duration) State {
+			s, _ := change(st.h.name, "s1", func(s *State) {
+				s.Word, s.News, s.Asked, s.Ended = time.Now().Add(-time.Hour), time.Now().Add(-time.Hour), time.Time{}, time.Now()
+				s.Work, s.Stop = glance{time.Now().Add(-time.Minute), work}, glance{At: time.Now().Add(-time.Minute)}
+				s.Acted, s.Used = time.Now(), time.Now()
+			})
+			return s
+		}
+		running := map[bool][]Job{true: {{What: "Sand the posts", File: "h1"}}}[st.h.wait == ""]
+		clock(lookAfter + time.Second)
+		n := st.asks()
+		if st.call("stop", Call{Text: "The posts are being sanded.", Running: running}); st.asks() != n+1 {
+			t.Errorf("it has worked for long, and somebody looked %d times", st.asks()-n)
+		}
+		clock(0)
+		s, _ := change(st.h.name, "s1", func(s *State) { s.News = time.Now() }) // a letter, and somebody has just looked
+		evs, _ := readHere(st.h, st.path)
+		n = st.asks()
+		if judged(st.h, Call{Running: running}, s, evs, "The posts are being sanded.", nil, time.Now().Add(time.Second), func() bool { return false }); st.asks() != n {
+			t.Error("somebody has looked in between, and it is asked about again")
+		}
+	})
+}
+
+// What comes while somebody looks at a stop has not been seen by them.
+func TestLetterDuringALookAtAStop(t *testing.T) {
+	st := onStage(t)
+	st.types("Paint the fence")
+	st.write("fence.md")
+	ask := st.h.ask
+	st.h.ask = func(ctx context.Context, s State, a, b, c, d string) (string, error) {
+		change("claude", "s1", func(s *State) { s.News = time.Now() })
+		time.Sleep(5 * time.Millisecond)
+		return ask(ctx, s, a, b, c, d)
+	}
+	st.stop("It is painted.")
+	if s := st.state(); st.asks() != 1 || !s.News.After(s.Stop.At) {
+		t.Errorf("asked %d times; a letter of %v counts as seen at %v", st.asks(), s.News, s.Stop.At)
+	}
+}
+
 func TestOneLookWithHelpersOut(t *testing.T) {
 	onHosts(t, func(t *testing.T, st *stage) {
 		st.types("Paint the fence")
@@ -139,7 +196,7 @@ func TestOneLookWithHelpersOut(t *testing.T) {
 		if st.h.wait != "" {
 			st.stop("The posts are being sanded.") // told to wait
 		}
-		st.clocks(lookFirst+time.Second, lookFirst+time.Second)
+		st.clocks(lookAfter+time.Second, lookAfter+time.Second)
 		change(st.h.name, "s1", func(s *State) { s.Ended, s.Asked = time.Now(), time.Now().Add(time.Millisecond) })
 		log := filepath.Join(filepath.Dir(liveDir()), "log.txt")
 		before, _ := os.ReadFile(log)
