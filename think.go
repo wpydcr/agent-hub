@@ -250,6 +250,15 @@ func lookAt(h host, id string) {
 			now.Shared = append(now.Shared, clock(began)+" "+p.Who+": "+short(p.Result, 160, 0))
 			now.Offered = now.Offered || p.Who == direction && tool != ""
 		}
+		var held []string // or the log reads as if nobody had found anything
+		for _, p := range c.Share[:min(4, len(c.Share))] {
+			if !slices.Contains(told, p) {
+				held = append(held, short(p.Result, 160, 0))
+			}
+		}
+		if len(held) > 0 {
+			outcome += "; not told, as it has heard of one for a session of its own since they last spoke: " + strings.Join(held, "; ")
+		}
 		now.Shared = now.Shared[max(0, len(now.Shared)-sharedMax):]
 		if c.Say != "" && now.Advice != "" {
 			now.Tells = "agent-hub: " + short(firstOf(c.Tell, c.Say), 200, 0)

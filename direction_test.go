@@ -159,6 +159,9 @@ func TestDirectionIsToldOnce(t *testing.T) {
 		if told := st.looks(names("Why the sourdough collapses, and what to do", "own session")); told != "" {
 			t.Error("told again in other words:", told)
 		}
+		if log := logged(); !strings.Contains(log, "not told, as it has heard of one for a session of its own since they last spoke: Why the sourdough collapses, and what to do") {
+			t.Errorf("nobody can see that it was found and held back:\n%s", log)
+		}
 		if told := st.looks(both); strings.Contains(told, "sourdough") || !strings.Contains(told, "- subagent: Weigh the ten loaves") || !strings.Contains(told, "no chat history") {
 			t.Error("the helper's task goes with it, or it is told again:", told)
 		}
