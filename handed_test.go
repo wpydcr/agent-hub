@@ -39,7 +39,7 @@ func waitsForRoof(st *stage) {
 // Whoever only passes on what others report has done nothing, and nobody would be at it any longer. So that is looked at, once for what
 // has come. What a clock, the app or agent-hub itself says does not count.
 func TestPassedOn(t *testing.T) {
-	const long, short = lookAfter + time.Second, lookAfter - 10*time.Second
+	const long, short = heardAfter + time.Second, heardAfter - 10*time.Second
 	for name, x := range map[string]struct {
 		host  string // the only one that has it
 		comes func(st *stage)
@@ -47,7 +47,7 @@ func TestPassedOn(t *testing.T) {
 		looks bool
 	}{
 		"a session it launched reports": {"", func(st *stage) { st.reports("Two leaks are left.") }, long, true},
-		"it did so right after a look":  {"", func(st *stage) { st.reports("Two leaks are left.") }, short, true},
+		"it did so right after a look":  {"", func(st *stage) { st.reports("Two leaks are left.") }, short, false},
 		"nothing came":                  {"", func(st *stage) {}, long, false},
 		"another session writes":        {"claude", func(st *stage) { st.peer(cxObject{"from": "s9", "name": "Tiles"}, "No tiles before May.") }, long, true},
 		"a helper hands its report over": {"claude", func(st *stage) {
@@ -107,8 +107,8 @@ func (st *stage) ends(result string) {
 	st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "task-notification"}, "message": cxObject{"content": "<task-notification><tool-use-id>t1</tool-use-id><status>completed</status>" + result + "</task-notification>"}})
 }
 
-// Two sessions can write to each other for hours. Letters alone buy one look in a while, whatever comes of it, and an answer that nobody
-// wrote to since buys none. The word of whoever gives it work is not held up by them, nor is the first letter by a look at that.
+// Two sessions can write to each other for hours. A letter buys a look only a while after the last one, and an answer that nobody
+// wrote to since buys none. The word of whoever gives it work does not wait.
 func TestWriteToEachOther(t *testing.T) {
 	onHosts(t, func(t *testing.T, st *stage) {
 		waitsForRoof(st)
@@ -130,17 +130,20 @@ func TestWriteToEachOther(t *testing.T) {
 			}
 		}
 		for i := range 10 {
-			st.later(50 * time.Second)
+			st.later(heardAfter / 12)
 			if i%2 == 0 {
 				writes()
 			}
-			stop(fmt.Sprint("round ", i), map[int]int{0: 1}[i])
+			stop(fmt.Sprint("round ", i), 0)
 		}
 		st.types("And the gutter")
 		stop("they spoke", 1)
-		st.later(lookAfter - 9*50*time.Second)
+		st.later(heardAfter)
+		stop("a while after, and nobody wrote", 0)
 		writes()
-		stop("a while after the letter that was looked at", 1)
+		stop("a while after, and a letter came", 1)
+		writes()
+		stop("the next letter at once", 0)
 	})
 }
 

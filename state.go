@@ -125,7 +125,6 @@ type State struct {
 	Work  glance    // the last look at it, at work or at a stop
 	Stop  glance    // the last one at a stop
 	Asked time.Time // when somebody was last asked about a stop, whether or not an answer came
-	Heard time.Time // the last look at a stop that letters and reports alone had set off
 	Owes  bool      `json:",omitempty"` // it was sent back, and nobody has looked at a stop since
 
 	Gaps    []string `json:",omitempty"` // what was missing each time it was sent back since their word
@@ -222,11 +221,10 @@ func (s *State) renew(at time.Time) {
 
 // due is the one rule for when somebody looks: when there is something new since the last look. New is what anybody said to the session,
 // and what it did itself; what the outsider told it is not, or the program would set itself off. At a stop the word of whoever gives it
-// work counts at once, as one sentence can change what is wanted. So does a letter or a report, but sessions write to each other every few
-// minutes, for days: the looks that nothing but those has set off are a while apart. What it did counts after it has worked for as long: one
-// that a timer wakes does a little each time. One that has helpers out has not really stopped, so there it goes by that alone, as at
-// work. When it was sent back, the next stop is looked at whoever is out and however little it did, if only it did something: to have
-// read is enough, once.
+// work counts at once, as one sentence can change what is wanted. A letter or a report counts when the last look at a stop is a while ago:
+// sessions write to each other every few minutes, for days. What it did counts after it has worked for a while: one that a timer wakes does
+// a little each time. One that has helpers out has not really stopped, so there it goes by that alone, as at work. When it was sent back,
+// the next stop is looked at whoever is out and however little it did, if only it did something: to have read is enough, once.
 // Nobody is asked twice about one stop. Where no tool was ever used they talk, and they see the answer themselves.
 func (s State) due(stopped, out bool) bool {
 	last := s.Work
@@ -243,7 +241,7 @@ func (s State) due(stopped, out bool) bool {
 		return false
 	}
 	return s.Owes && (s.Used.After(last.At) || s.News.After(last.At)) || did ||
-		!out && (s.Word.After(last.At) || s.News.After(last.At) && time.Since(s.Heard) >= lookAfter)
+		!out && (s.Word.After(last.At) || s.News.After(last.At) && time.Since(last.At) >= heardAfter)
 }
 
 // takes notes what the record says somebody has said to it.
