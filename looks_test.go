@@ -380,7 +380,6 @@ func TestOnlyOneGivesWork(t *testing.T) {
 	if n := st.asks(); n != 1 {
 		t.Fatalf("its task was looked at %d times", n)
 	}
-	st.later(heardAfter)
 	st.letter("neighbour", "I counted the doors")
 	st.write("doors.txt")
 	st.stop("Noted.")

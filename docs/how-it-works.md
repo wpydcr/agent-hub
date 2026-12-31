@@ -13,7 +13,7 @@ One rule: **when there is something new since the last look, and only while some
 | Look | When |
 |---|---|
 | [At work](../prompts/course.md) | it has worked for 10 minutes since the last look and done something. It is made when the session goes on after that: a stop takes its place |
-| [At a stop](../prompts/stop.md) | whoever gives it work has spoken since the last such look; or a letter or a report came since, and that look is 10 minutes ago; or it has worked for 10 minutes since; or it was sent back and used any tool since |
+| [At a stop](../prompts/stop.md) | whoever gives it work has spoken since the last such look; or a letter or a report came since, which counts by itself once in 10 minutes; or it has worked for 10 minutes since; or it was sent back and used any tool since |
 | [Project tree](../prompts/grow.md) | when somebody is about to read it: a session begins in the project or turns to it, `agent-hub tree`, the page. For each other session that got something done since, two at a time and once an hour at most |
 
 Apart from that, reading files is not doing something. A session that waits for its helpers has not really stopped: there a letter alone is not enough. A look at a stop stands for the next one at work. Nobody is asked twice about the same stop. A look that gets no answer does not count; an answer that makes no sense does. A session that only talked and used no tool is not looked at. `~/.agent-hub/log.txt` has the tokens of every call.

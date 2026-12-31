@@ -16,7 +16,6 @@ import (
 // All arbitrary, except that in real records people complained about circling after a median of 14 minutes: look before that.
 const (
 	lookAfter  = 10 * time.Minute // of work, see due
-	heardAfter = lookAfter        // before a letter or a report has a stop looked at again, see due
 	saidKeep   = 20
 	saidMax    = 3000
 	saidAge    = 72 * time.Hour
