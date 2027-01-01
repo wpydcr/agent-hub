@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,3 +149,33 @@ func TestAnyFileTheyName(t *testing.T) {
 }
 
 // The file can be read, and nothing can be written into it. An action that was refused once would be refused for ever.
+
+// Every hook reads what all sessions of the last days wrote, in whatever version. One file that was read again and again for a second
+// did no harm. Thirty of them took longer than the host gives a hook, and nobody looked after any session of theirs again.
+func TestManyOldStates(t *testing.T) {
+	t.Setenv("AGENT_HUB_HOME", t.TempDir())
+	os.MkdirAll(liveDir(), 0o700)
+	for i := range 30 {
+		id := fmt.Sprintf("old-%d", i)
+		b := fmt.Appendf(nil, `"Host":"claude","ID":%q,"News":[{"Part":"A1","Text":"the tiles came"}],"Word":"2026-05-04T10:00:00Z","Root":"/house"}`, id)
+		if i%2 == 0 {
+			b = fmt.Appendf(nil, "{\"Sum\":%q,%s\n", sum(b), b)
+		} else {
+			b = fmt.Appendf(nil, "{%s\n", b)
+		}
+		os.WriteFile(statePath("claude", id), b, 0o600)
+	}
+	began := time.Now()
+	list := sessions(time.Hour)
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("reading them took %s, and a hook has 10 s for all it does", took)
+	}
+	for _, s := range list {
+		if s.Root != "/house" || s.Word.IsZero() || !s.News.Equal(s.Word) {
+			t.Fatalf("one field is of another kind, and the rest of it was lost: %+v", s)
+		}
+	}
+	if len(list) != 30 {
+		t.Errorf("%d of 30 were read", len(list))
+	}
+}

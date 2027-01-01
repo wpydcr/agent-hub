@@ -325,12 +325,16 @@ func readState(path string) (s State) {
 	patient(time.Second, func() error { // arbitrary: whoever writes it is done long before
 		b, err := os.ReadFile(path)
 		if err == nil {
-			err = s.parse(b)
+			if err = s.parse(b); !errors.Is(err, halfWritten) {
+				return nil // the same would be in it the next time
+			}
 		}
 		return err
 	})
 	return s
 }
+
+var halfWritten = errors.New("half written")
 
 // A state begins with a sum over the rest of it, so that whoever reads it while it is written finds out. It looks like one more
 // field: versions from before it, still at work after an update or on the other host, can read the file as well.
@@ -343,10 +347,16 @@ func (s *State) parse(b []byte) error {
 	if len(b) == 0 {
 		return nil // somebody has just made it, or died there
 	}
-	if m := summed.FindSubmatch(b); m != nil && string(m[1]) != sum(b[len(m[0]):]) {
-		return errors.New("half written")
+	m := summed.FindSubmatch(b)
+	if m != nil && string(m[1]) != sum(b[len(m[0]):]) {
+		return halfWritten
 	}
 	err := json.Unmarshal(b, s)
+	if kind := (*json.UnmarshalTypeError)(nil); errors.As(err, &kind) {
+		err = nil // another version keeps something else under that name. The rest of it has been read
+	} else if err != nil && m == nil {
+		err = halfWritten // from before the sum
+	}
 	if !bytes.Contains(b, []byte(`"Word":`)) { // an older version has written it, perhaps in the middle of a turn that goes on under this one
 		if n := len(s.Said); n > 0 {
 			s.Word = s.Said[n-1].At
