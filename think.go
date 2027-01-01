@@ -493,7 +493,8 @@ func helping(h host, running []Job, evs []Event) (lines []string) {
 	return lines[max(0, len(lines)-12):] // arbitrary
 }
 
-// below is how the sessions are doing that this one has launched, and what it last wrote to each.
+// below is how the sessions are doing that this one has launched, and what it last wrote to each. One that has gone on in a copy still has
+// those from before that. Who launched a session that nobody has looked at yet only its own record says.
 func below(s State, evs []Event) (lines []string) {
 	sent := map[string]string{}
 	for _, e := range evs {
@@ -501,8 +502,18 @@ func below(s State, evs []Event) (lines []string) {
 			sent[e.To] = e.Text
 		}
 	}
-	for _, c := range recent() {
-		if c.Host != s.Host || c.ID == s.ID || !s.launched(c) {
+	origin := hosts[s.Host].origin
+	before, _ := origin(s.Record, evs)
+	all := recent()
+	slices.SortFunc(all, func(a, b State) int { return b.Active.Compare(a.Active) })
+	for _, c := range all {
+		if c.Host != s.Host || c.ID == s.ID || !c.child() {
+			continue
+		}
+		if c.Up == "" {
+			_, c.Up = origin(c.Record, nil)
+		}
+		if !s.launched(c) && !slices.ContainsFunc(before, func(f string) bool { return samePath(f, c.Up) }) {
 			continue
 		}
 		how := "stopped " + ago(c.Ended)

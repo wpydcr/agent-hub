@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -194,6 +195,66 @@ func TestWhatItWroteToThose(t *testing.T) {
 	got := strings.Join(below(st.state(), evs), "\n")
 	if !strings.Contains(got, "Order the flowers") || !strings.Contains(got, `this session wrote to it: "Take the cheaper ones."`) || strings.Contains(got, "menus") {
 		t.Errorf("%s", got)
+	}
+}
+
+// A session that went on in a copy still has those that it launched before, and its letters to them. One that nobody has looked at yet says
+// in its own record who launched it. Neither goes for the sessions of somebody else.
+func TestThoseItLaunchedBefore(t *testing.T) {
+	launch := func(by, it string) string { return `{"id":"` + by + `","via":"launch","started":"` + it + `"}` }
+	for name, x := range map[string]struct {
+		boss, up, row string // the record of the florist, and what is written down of it so far
+		mine          bool
+	}{
+		"launched before the copy":    {`{"id":"first","via":"fork"}`, "first.jsonl", "", true},
+		"not looked at":               {"", "", launch("s1", florist), true},
+		"neither":                     {`{"id":"first","via":"fork"}`, "", launch("first", florist), true},
+		"before they cleared it":      {`{"id":"first","via":"clear"}`, "first.jsonl", "", false},
+		"somebody else's":             {`{"id":"first","via":"fork"}`, "other.jsonl", "", false},
+		"somebody else's, not looked": {"", "", launch("other", florist), false},
+		"nobody says":                 {"", "", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := handsOut(t)
+			file := func(id string) string { return filepath.Join(filepath.Dir(st.path), id+".jsonl") }
+			for _, id := range []string{"s1", "first", "other"} {
+				os.WriteFile(file(id), []byte("{}\n"), 0o600)
+			}
+			os.WriteFile(file(florist), []byte(ccComes(x.row)+"\n"), 0o600)
+			if x.boss != "" {
+				f, _ := os.OpenFile(st.path, os.O_APPEND|os.O_WRONLY, 0o600)
+				f.WriteString(ccComes(x.boss) + "\n")
+				f.Close()
+			}
+			st.uses("b", "SendMessage", cxObject{"to": "local_florist", "message": "Take the cheaper ones."}, `{"success":true,"message":"Message queued"}`)
+			change("claude", florist, func(s *State) {
+				s.ID, s.Host, s.Record, s.Boss, s.About, s.Ended = florist, "claude", file(florist), theLauncher, "Order the flowers", time.Now()
+				if x.up != "" {
+					s.Up = filepath.Join(filepath.Dir(st.path), x.up)
+				}
+			})
+			evs, _ := readHere(st.h, st.path)
+			got := strings.Join(below(st.state(), evs), "\n")
+			if want := x.mine; strings.Contains(got, "Order the flowers") != want || strings.Contains(got, "Take the cheaper ones.") != want {
+				t.Errorf("wanted %t: %q", want, got)
+			}
+		})
+	}
+}
+
+// There is no room for all that it has ever launched. Those at work are not the ones to go.
+func TestThoseAtWorkStay(t *testing.T) {
+	t.Setenv("AGENT_HUB_HOME", t.TempDir())
+	for i := range 20 {
+		change("claude", fmt.Sprintf("helper-%02d", i), func(s *State) {
+			s.Up, s.Boss, s.Active = "/records/the-boss.jsonl", "the-boss", time.Now().Add(-20*time.Hour)
+			if s.Ended = s.Active; i == 19 {
+				s.Active, s.Ended = time.Now(), time.Time{}
+			}
+		})
+	}
+	if lines := below(State{Host: "claude", ID: "the-boss"}, nil); len(lines) != 12 || !strings.Contains(lines[0], "at work") {
+		t.Errorf("%d: %q", len(lines), lines)
 	}
 }
 
