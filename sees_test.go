@@ -244,6 +244,31 @@ func TestLooksAreKept(t *testing.T) {
 	}
 }
 
+// The oldest make room, also when the year has changed since and when the names had no year yet.
+func TestLooksOverNewYear(t *testing.T) {
+	st := onStage(t)
+	st.worked("Count the stock")
+	dir := filepath.Join(filepath.Dir(liveDir()), "looks")
+	os.MkdirAll(dir, 0o700)
+	names := []string{"claude-s1-1230-120000.000000.txt"} // as they were before
+	for i := range looksMax {
+		at := time.Date(time.Now().Year()-1, 12, 31, 23, 50+i, 0, 0, time.Local)
+		names = append(names, "claude-s1-"+at.Format(inOrder)+".txt")
+	}
+	for _, n := range names {
+		os.WriteFile(filepath.Join(dir, n), []byte("a look"), 0o600)
+	}
+	names = append(names, filepath.Base(keep("looks", st.state(), "the latest")))
+	var got []string
+	left, _ := os.ReadDir(dir)
+	for _, f := range left {
+		got = append(got, f.Name())
+	}
+	if want := names[2:]; !slices.Equal(got, want) {
+		t.Errorf("kept %q, want the latest: %q", got, want)
+	}
+}
+
 // Held back, a long text is not lost. One with a key in it goes into no file of ours.
 
 // Opened among the tools, it works on the exhibition. That project's map is the one it needs, and that is where

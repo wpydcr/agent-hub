@@ -564,12 +564,15 @@ func ask(ctx context.Context, h host, s State, prompt, material string, good fun
 	return err
 }
 
+// inOrder is how a text that is kept tells its time in its name. With the year, or what was written first in January went first.
+const inOrder = "20060102-150405.000000"
+
 // keep puts a text of a session aside, in a folder next to live, for three days at most. Nobody could find out
 // otherwise what the outsider had read when it judged wrong.
 func keep(kind string, s State, text string) string {
 	dir, who := filepath.Join(filepath.Dir(liveDir()), kind), strings.ReplaceAll(s.name(), "/", "-")+"-"
 	os.MkdirAll(dir, 0o700)
-	path := filepath.Join(dir, who+time.Now().Format("0102-150405.000000")+".txt")
+	path := filepath.Join(dir, who+time.Now().Format(inOrder)+".txt")
 	if os.WriteFile(path, []byte(text), 0o600) != nil {
 		return ""
 	}
