@@ -468,7 +468,8 @@ func TestReplyFromBeforeTheySpoke(t *testing.T) {
 
 // Whether it is sent back follows from what the outsider shows, never from what it thinks of that.
 func TestVerdictNeedsBothPassages(t *testing.T) {
-	const record = "[1, user] Sweep the hall and lock the gate\n\n# The last reply\nThe hall is swept. The **gate** is still open."
+	const last = "The hall is swept. The **gate** is still open."
+	const record = "[1, user] Sweep the hall and lock the gate\n[2, it said] The lamps come next.\n\n# The last reply\n" + last
 	given := []Event{{Kind: "user", Text: "Sweep the hall and lock the gate"}}
 	gap := func(change cxObject) cxObject {
 		g := cxObject{"what": "The gate is open.", "quote": "lock the gate", "line": "The gate is still open", "next": "Lock it.", "outside": false}
@@ -501,7 +502,12 @@ func TestVerdictNeedsBothPassages(t *testing.T) {
 		"no list":               {`{"push":80}`, 0, true},
 		"nothing":               {`{}`, 0, true},
 		"not their words":       {with(cxObject{"quote": "paint the gate"}), 0, false},
-		"the session's words":   {with(cxObject{"quote": "The **gate** is still open."}), 0, false},
+		"the reply's words":     {with(cxObject{"quote": "the gate is still open"}), 1, false},
+		"the same, not likely":  {sure(49, cxObject{"quote": "The **gate** is still open."}), 0, false},
+		"the same, outside":     {with(cxObject{"quote": "The **gate** is still open.", "outside": true}), 0, false},
+		"the same, not said":    {with(cxObject{"quote": "The **gate** is still open.", "outside": nil}), 0, false},
+		"the same, not shown":   {with(cxObject{"quote": "The **gate** is still open.", "line": "The gate has rusted"}), 0, false},
+		"what it said before":   {with(cxObject{"quote": "The lamps come next."}), 0, false},
 		"no words at all":       {with(cxObject{"quote": " "}), 0, false},
 		"nor in the record":     {with(cxObject{"quote": "paint the gate", "line": "The gate has rusted"}), 0, false},
 		"one is theirs":         {both(cxObject{"quote": "paint the gate"}, nil), 1, false},
@@ -512,46 +518,54 @@ func TestVerdictNeedsBothPassages(t *testing.T) {
 		"without what is there": {with(cxObject{"what": " "}), 0, true},
 	} {
 		var v verdict
-		if err := v.read(c.raw, given, record); (err != nil) != c.bad || len(v.Open) != c.back {
+		if err := v.read(c.raw, given, record, last); (err != nil) != c.bad || len(v.Open) != c.back {
 			t.Errorf("%s: %v, %+v", name, err, v)
 		}
 	}
 	var v verdict
-	v.read(with(nil), given, record)
-	if err := v.read(`{"open":[]}`, given, record); err == nil {
+	v.read(with(nil), given, record, last)
+	if err := v.read(`{"open":[]}`, given, record, last); err == nil {
 		t.Error("how sure it is comes from the answer before")
 	}
 }
 
-// An outsider lists what the session itself owned up to and gives its words as theirs. Nobody asked for that, so nothing of theirs is open:
-// it is let go, and they are not told that the look failed. An answer that cannot be read has failed, and they are told.
+// A session that stops with the next step in its own words, or asks for a yes to it, knew the answer: it goes on by those words, and reads
+// that they are its own. A step that it has to ask for, or one they would hardly push for, is let go, and so is what neither of them
+// speaks of. They are not told then that the look failed. An answer that cannot be read has failed, and they are told.
 func TestNobodyAskedForIt(t *testing.T) {
 	for asked, x := range map[string][2]string{
-		"Cut the trailer to one minute":    {"I have not listened to it on headphones.", "It was not heard on headphones."},
-		"Pack the kitchen for the move":    {"The label printer was not tried.", "The labels were not tried."},
-		"Work out the rates for the ferry": {"No season ticket is in it.", "Season tickets are left out."},
+		"Cut the trailer to one minute":    {"I would take the crowd scene out. Shall I?", "The trailer is still too long."},
+		"Pack the kitchen for the move":    {"Next I wrap the glasses.", "The glasses are not wrapped."},
+		"Work out the rates for the ferry": {"My advice is to round them to ten cents. You decide.", "The rates are not rounded."},
 	} {
 		own, what := x[0], x[1]
+		gap := func(quote string, outside bool) cxObject {
+			return cxObject{"what": what, "quote": quote, "line": own, "next": "Do it.", "outside": outside}
+		}
 		for name, c := range map[string]struct {
-			says       string
-			sent, fail bool
+			says string
+			sent string // how what it reads begins
+			fail bool
 		}{
-			"its own words": {openAre(cxObject{"what": what, "quote": own, "line": own, "next": "Do it.", "outside": false}), false, false},
-			"their words":   {openAre(cxObject{"what": what, "quote": asked, "line": own, "next": "Do it.", "outside": false}), true, false},
-			"no answer":     {"I would let it go.", false, true},
-			"not how sure":  {`{"push":"rather","open":[]}`, false, true},
+			"its own words":              {openAre(gap(own, false)), "agent-hub: you wrote “" + own, false},
+			"its own, and it has to ask": {openAre(gap(own, true)), "", false},
+			"its own, hardly a push":     {asJSON(cxObject{"push": 30, "open": []any{gap(own, false)}}), "", false},
+			"nobody's words":             {openAre(gap("It has to be perfect.", false)), "", false},
+			"their words":                {openAre(gap(asked, false)), "agent-hub: “" + asked, false},
+			"no answer":                  {"I would let it go.", "", true},
+			"not how sure":               {`{"push":"rather","open":[]}`, "", true},
 		} {
 			t.Run(asked+"/"+name, func(t *testing.T) {
 				onHosts(t, func(t *testing.T, st *stage) {
 					st.types(asked)
 					st.write("plan.md")
 					st.reply.Store(c.says)
-					a := st.stop("It is done. " + own)
+					a := st.stop("It is done so far. " + own)
 					s, log := st.state(), logged()
-					if (a.Wake != "") != c.sent || (s.Fails != 0) != c.fail || strings.Contains(a.Show+s.unchecked(), "could not check") != c.fail {
+					if (a.Wake != "") != (c.sent != "") || !strings.HasPrefix(a.Wake, c.sent) || (s.Fails != 0) != c.fail || strings.Contains(a.Show+s.unchecked(), "could not check") != c.fail {
 						t.Errorf("%+v, failed %d times: %q", a, s.Fails, s.Why)
 					}
-					if strings.Contains(log, "let go, as no words of theirs ask for this: "+what) != (!c.sent && !c.fail) || s.Unmet != "" {
+					if strings.Contains(log, "let go, as no words of theirs ask for this: "+what) != (c.sent == "" && !c.fail) || s.Unmet != "" {
 						t.Errorf("kept %q as open, and the log says: %s", s.Unmet, log)
 					}
 				})

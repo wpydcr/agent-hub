@@ -64,11 +64,11 @@ func TestRepeatedSecretInHook(t *testing.T) {
 	}
 }
 
-// What a helper, another session, the project's map or the session itself says is seen, and nobody is sent back for it. Only the user and
-// the session that launched this one give it work.
+// What a helper, another session or the project's map says is seen, and nobody is sent back for it. Only the user and the session that
+// launched this one give it work. Its own last reply gives it none, but holds it to what that says comes next.
 func TestStopTakesOrdersFromNobodyElse(t *testing.T) {
-	const report, note, letter, reply = "Book a larger hall", "Post it to the club", "Print it on yellow paper", "I could add a map"
-	for quote, wakes := range map[string]bool{"Seat the guests": true, "Count the chairs": true, report: false, note: false, letter: false, reply: false, "Seat all the guests": false, "": false} {
+	const report, note, letter, reply = "Book a larger hall", "Post it to the club", "Print it on yellow paper", "Next I add a map"
+	for quote, wakes := range map[string]bool{"Seat the guests": true, "Count the chairs": true, report: false, note: false, letter: false, reply: true, "Seat all the guests": false, "": false} {
 		st := onCodex(t)
 		edit(t, st.root, "user", Op{Do: "add", ID: "p", Name: "Seating plan"}, Op{Do: "note", ID: "p", Text: note})
 		st.letter("the-planner", "Count the chairs")

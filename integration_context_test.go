@@ -88,7 +88,7 @@ func TestProposalIsReferenceOnly(t *testing.T) {
 		}
 	}
 	var v verdict
-	if err := v.read(lacks(evs[1].Text, "The doors", "Check them."), assignments(evs), evs[1].Text); err != nil || len(v.Open) != 0 {
+	if err := v.read(lacks(evs[1].Text, "The doors", "Check them."), assignments(evs), evs[1].Text, ""); err != nil || len(v.Open) != 0 {
 		t.Error("its own proposal passes for what they asked for")
 	}
 }

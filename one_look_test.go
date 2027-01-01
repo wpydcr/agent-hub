@@ -67,7 +67,7 @@ func TestSentBackByARuleOfTheirs(t *testing.T) {
 	}{
 		"a rule":                       {"Find what brings a fault about before you mend it.", true},
 		"what they said some days ago": {"The organ has to last until Easter", true},
-		"what it said itself":          {"The bellows are taped.", false},
+		"what it said itself":          {"Next I listen to the pipes.", true},
 		"nobody":                       {"Buy a new organ.", false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -78,7 +78,7 @@ func TestSentBackByARuleOfTheirs(t *testing.T) {
 				st.rules("/home/x/RULES.md", "User", "Find what brings a fault about before you mend it.")
 				st.worked("The organ wheezes")
 				st.reply.Store(openAre(cxObject{"what": "Nobody knows why it wheezes.", "quote": x.quote, "line": "The bellows are taped.", "next": "Listen to each pipe.", "outside": false}))
-				if w := st.stop("The bellows are taped.").Wake; (w != "") != x.wakes {
+				if w := st.stop("The bellows are taped. Next I listen to the pipes.").Wake; (w != "") != x.wakes {
 					t.Errorf("sent back with %q", w)
 				}
 			})

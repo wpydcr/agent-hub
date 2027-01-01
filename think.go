@@ -274,37 +274,43 @@ type verdict struct {
 	Push any // a number, as a word at times
 	Open []gap
 
-	unmet, unasked []string // what is open and not worth sending it back for, and what no words of theirs ask for
+	unmet, unasked []string // what is open and not worth sending it back for, and what no words of theirs ask for, nor the reply itself for sure
 }
 
 type gap struct {
 	What, Quote, Line, Next string
 	Outside                 any    // whether the step reaches beyond their machine or cannot be undone: only a plain false says no
 	Rounds                  string // the direction it is part of, where no single step closes it
+	own                     bool   // the quote is the session's: what it says itself is left to do or waits for a yes to
 }
 
 // goes says whether a gap is for a session of its own. Asked at another moment, about the work and not about what is missing, whoever
 // looked named no direction, or one that had nothing to do with it.
 func (g gap) goes(tool string) bool { return tool != "" && g.Rounds != "" && g.Outside == false }
 
-// read keeps what the session has to do now, as far as both passages stand. given is all their words: what none of these ask for is not open.
-func (v *verdict) read(raw string, given []Event, record string) error {
+// read keeps what the session has to do now, as far as both passages stand. given is all their words. A session that says itself what
+// comes next and stops there, or asks for a yes to it, has settled it as well as they would, unless the step is one that it has to ask
+// for. They push for that too, in so many words. What neither speaks of is not open.
+func (v *verdict) read(raw string, given []Event, record, last string) error {
 	*v = verdict{} // what an answer leaves out is not taken from the one before
 	if err := object(raw, v); err != nil || v.Open == nil {
 		return errors.New("no verdict in: " + tail(raw, 200))
 	}
 	all, broken := v.Open, false
-	v.Open, record = nil, squeeze(record)
+	v.Open, record, last = nil, squeeze(record), squeeze(last)
 	push, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(v.Push)), 64)
 	if err != nil || !(push >= 0 && push <= 100) {
 		return errors.New("it does not say how sure it is that they push: " + tail(raw, 200))
 	}
 	for _, g := range all {
 		g.What, g.Next, g.Rounds = oneLine(g.What), oneLine(g.Next), oneLine(g.Rounds)
-		switch line := squeeze(g.Line); {
-		case !slices.ContainsFunc(given, func(e Event) bool { return directQuote(e.Text, strings.TrimSpace(g.Quote)) }):
+		line, quote := squeeze(g.Line), squeeze(g.Quote)
+		unclear := g.What == "" || g.Next == "" || line == "" || !strings.Contains(record, line)
+		g.own = !slices.ContainsFunc(given, func(e Event) bool { return directQuote(e.Text, strings.TrimSpace(g.Quote)) })
+		switch {
+		case g.own && (unclear || push < pushes || g.Outside != false || quote == "" || !strings.Contains(last, quote)):
 			v.unasked = append(v.unasked, g.What)
-		case g.What == "" || g.Next == "" || line == "" || !strings.Contains(record, line):
+		case unclear:
 			broken = true
 		case push < pushes:
 			v.unmet = append(v.unmet, g.What)
@@ -330,7 +336,7 @@ func (v verdict) missing() string {
 // sendBack is what the session gets to read. A step that others see or that cannot be undone is never an order: they decide on it.
 // Nor is a step named of what goes round after round.
 func (v verdict) sendBack(h host, s State) string {
-	lines := []string{"agent-hub: “" + short(v.Open[0].Quote, 200, 60) + "”"}
+	lines := []string{"agent-hub: " + map[bool]string{true: "you wrote "}[v.Open[0].own] + "“" + short(v.Open[0].Quote, 200, 60) + "”"}
 	tool, away := s.opener(h), ""
 	if slices.ContainsFunc(v.Open, func(g gap) bool { return g.goes(tool) }) {
 		away = handOver(tool)
@@ -388,7 +394,7 @@ func judged(h host, c Call, s State, evs []Event, last string, err error, until 
 		record, theirs := m.atStop(last), slices.Concat(assignments(evs), rules(evs), m.Here)
 		stale := func() bool { return moved(readState(statePath(h.name, s.ID))) }
 		for wait, told := askAgain, false; ; wait, told = longer(wait), true {
-			err = ask(ctx, h, s, stopPrompt, record, func(raw string) error { return v.read(raw, theirs, record) }, stale)
+			err = ask(ctx, h, s, stopPrompt, record, func(raw string) error { return v.read(raw, theirs, record, last) }, stale)
 			if !errors.As(err, new(noAnswer)) || time.Until(until) < wait {
 				break
 			}

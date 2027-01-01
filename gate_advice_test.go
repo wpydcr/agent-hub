@@ -228,7 +228,7 @@ func TestSlipInAShortAnswer(t *testing.T) {
 		t.Errorf("%+v %v", c, err)
 	}
 	var v verdict
-	if err := v.read(`{"says":5,"push":"7","open":[]}`, evs, "When does the ferry leave?"); err != nil || len(v.Open) != 0 {
+	if err := v.read(`{"says":5,"push":"7","open":[]}`, evs, "When does the ferry leave?", ""); err != nil || len(v.Open) != 0 {
 		t.Error(v, err)
 	}
 }
