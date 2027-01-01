@@ -119,7 +119,7 @@ func cxHands(record string) string {
 	if cxOpens(record) == "" { // no such tool there, and whoever launched it reads the reply
 		return childIt
 	}
-	return "Before your final reply, send the parent a verifiable result and any blocker once with `send_message_to_thread`."
+	return alone + "use `send_message_to_thread`, and go on with the rest meanwhile. Before your final reply, send it a verifiable result once the same way."
 }
 
 // The host's own tools that only look, as a hook is told of them: the name space and the name, with nothing in between. Read off the

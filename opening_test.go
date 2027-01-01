@@ -83,6 +83,9 @@ func TestResultGetsToWhoeverLaunchedIt(t *testing.T) {
 					t.Errorf("%q, wanted %t: %s", part, want, said)
 				}
 			}
+			if want := !strings.HasSuffix(name, "theirs"); strings.Contains(said, "Never ask the user") != want { // they do not talk to it
+				t.Errorf("it reads whom to ask, wanted %t: %s", want, said)
+			}
 		})
 	}
 }

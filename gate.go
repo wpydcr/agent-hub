@@ -33,7 +33,10 @@ const about = "`agent-hub tree <id>` shows a part of this project with what was 
 
 const putIt = "Keep corrections here. Move unrelated goals to a fresh chat before work, or explain how. State the result and check in one line in the user's language. Within permissions, delegate complex branches to child sessions and bounded tasks to subagents in parallel with minimal context, then verify and integrate here."
 
-const childIt = "Give the parent a verifiable result and any blocker in your final reply."
+// Nobody talks to a child session but the one that launched it: a question to the user there waits for somebody who does not come.
+const childIt = alone + "write to the parent, and go on with the rest meanwhile. Give it a verifiable result in your final reply."
+
+const alone = "Settle what you can yourself. Never ask the user: for what only the parent can settle, "
 
 // commands spells out how to call this program where a session cannot call it by its name.
 func (h host) commands(text string) string {
