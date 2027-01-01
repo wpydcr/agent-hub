@@ -337,7 +337,10 @@ func (v verdict) missing() string {
 // Nor is a step named of what goes round after round.
 func (v verdict) sendBack(h host, s State) string {
 	lines := []string{"agent-hub: " + map[bool]string{true: "you wrote "}[v.Open[0].own] + "“" + short(v.Open[0].Quote, 200, 60) + "”"}
-	tool, away := s.opener(h), ""
+	tool, away, whom := s.opener(h), "", "user"
+	if s.child() { // nobody else talks to it
+		whom = "parent"
+	}
 	if slices.ContainsFunc(v.Open, func(g gap) bool { return g.goes(tool) }) {
 		away = handOver(tool)
 	}
@@ -349,7 +352,7 @@ func (v verdict) sendBack(h host, s State) string {
 		case g.goes(tool):
 			line = "- For a session of its own: " + short(g.Rounds, 200, 0)
 		case g.Outside != false:
-			line += " Do not do this yourself, ask the user first: " + next
+			line += " Do not do this yourself, ask the " + whom + " first: " + next
 		default:
 			line += " " + next
 		}

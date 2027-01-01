@@ -576,6 +576,12 @@ func TestNobodyAskedForIt(t *testing.T) {
 
 // What others see or what cannot be undone is not ordered from outside, whatever the outsider says. If it does not say, neither.
 func TestStepsBeyondTheSessionAreAsked(t *testing.T) {
+	for who, s := range map[string]State{"user": {}, "parent": {Boss: "planner"}} { // nobody else talks to a session that was launched
+		v := verdict{Open: []gap{{What: "The notice is not up.", Quote: "Put it up", Next: "Post it.", Outside: true}}}
+		if w := v.sendBack(claude, s); !strings.Contains(w, "ask the "+who+" first: Post it.") {
+			t.Errorf("%s: %s", who, w)
+		}
+	}
 	onHosts(t, func(t *testing.T, st *stage) {
 		st.types("Write the notice for the tenants and clear the old notices away")
 		st.write("notice.txt")
