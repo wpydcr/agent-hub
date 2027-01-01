@@ -205,7 +205,7 @@ func TestNotListedAgain(t *testing.T) {
 		evs = append(evs, Event{Kind: "run", Text: fmt.Sprintf("pack box-%02d", i), At: at(i + 1)})
 	}
 	for looked, first := range map[int]int{0: 0, 10: 10, 45: 30} {
-		in := section(Material{Events: evs, Looked: at(looked)}.atWork(nil), itsActions)
+		in := section(Material{Events: evs, Looked: at(looked)}.atWork(), itsActions)
 		if !strings.Contains(in, fmt.Sprintf("box-%02d", first)) || strings.Contains(in, fmt.Sprintf("box-%02d", first-1)) {
 			t.Errorf("last looked after %d of 50, and it does not begin with box-%02d:\n%s", looked, first, in)
 		}
@@ -267,7 +267,7 @@ func TestNoFileOfOursHasIt(t *testing.T) {
 	st := onStage(t)
 	os.WriteFile(filepath.Join(st.root, "safe.md"), []byte("The safe\npassword: juniper58\nTurn left twice."), 0o600)
 	st.worked("Move the clinic. We have to open by March. How the safe opens is in safe.md")
-	st.course.Store(lostSight)
+	st.course.Store(forHelper)
 	st.works("todo.md")
 	st.busy.Wait()
 	st.reply.Store(lacks("Move the clinic", "The safe", "Move it."))

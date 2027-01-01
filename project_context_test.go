@@ -160,7 +160,7 @@ func TestProjectRecordReachesReviewButCannotAssignWork(t *testing.T) {
 	edit(t, st.root, "user",
 		Op{Do: "add", ID: "draft", Name: "Travel guide", Where: []string{"guide.odt"}},
 		Op{Do: "note", ID: "draft", Text: "Post it to the club"})
-	st.course.Store(`{"in_hand":[{"what":"Reading the index","course":"on its way"}],"parts":["A"]}`)
+	st.course.Store(`{"job":"Reading the index","parts":["A"]}`)
 	st.worked("Review the index")
 	st.works("gaps.md")
 	st.busy.Wait()

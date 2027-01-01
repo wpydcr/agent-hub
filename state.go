@@ -133,8 +133,6 @@ type State struct {
 	Offered bool     `json:",omitempty"` // it has been told of a part for a session of its own since they last spoke
 
 	Advice  string    // for its next action
-	Tells   string    // the same for the user, in one line
-	Advised []string  `json:",omitempty"` // the last few of these
 	About   string    // what it is at, by the last look
 	Missing string    // what was not there when it stopped
 	Unmet   string    // the same, as far as it was let go all the same
@@ -212,7 +210,7 @@ func (s *State) renew(at time.Time) {
 	}
 	if at.After(s.Word) {
 		s.Word, s.Work.Worked = at, min(s.Work.Worked, max(0, time.Since(at)))
-		s.Advice, s.Tells, s.Missing, s.Unmet, s.Gaps, s.Shared = "", "", "", "", nil, nil
+		s.Advice, s.Missing, s.Unmet, s.Gaps, s.Shared = "", "", "", nil, nil
 		s.Offered, s.Owes = false, false
 		if at.After(s.Ended) { // whoever launched it may give it work again after the user stopped it, and no hook tells of that
 			s.Cut = false

@@ -141,11 +141,11 @@ func TestLateLookIsDropped(t *testing.T) {
 				st.worked("Move the clinic")
 				st.h.ask = func(context.Context, State, string, string, string, string) (string, error) {
 					during(st)
-					return lostSight, nil
+					return forHelper, nil
 				}
 				st.works("sign.svg")
 				st.busy.Wait()
-				if a := st.write("todo.md"); strings.Contains(a.Tell, "The lease is still not signed.") != (why == "nothing" || why == "it waits for a helper") {
+				if a := st.write("todo.md"); strings.Contains(a.Tell, "Compare the three leases") != (why == "nothing" || why == "it waits for a helper") {
 					t.Errorf("%+v", a)
 				}
 			})

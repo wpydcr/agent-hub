@@ -321,7 +321,7 @@ func TestNamedFiles(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "guests.txt"), []byte("Aunt Mary cannot eat nuts"), 0o644)
 	for _, said := range []string{"Plan the menu for guests.txt", "Plan the menu for " + filepath.Join(dir, "guests.txt") + ".", "\u6309guests.txt"} {
-		if s := (Material{Events: []Event{{Kind: "user", Text: said}}, Dir: dir}).atWork(nil); !strings.Contains(s, "cannot eat nuts") {
+		if s := (Material{Events: []Event{{Kind: "user", Text: said}}, Dir: dir}).atWork(); !strings.Contains(s, "cannot eat nuts") {
 			t.Errorf("%q: the file is not there", said)
 		}
 	}
@@ -330,11 +330,11 @@ func TestNamedFiles(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, n+".md"), []byte("Table "+n+strings.Repeat(" by the window", readMax)), 0o644)
 		many = append(many, Event{Kind: "user", Text: "And " + n + ".md"})
 	}
-	if s := (Material{Events: many, Dir: dir}).atWork(nil); !strings.Contains(s, "Table h") || strings.Contains(s, "Table a") || strings.Index(s, "Table g") > strings.Index(s, "Table h") {
+	if s := (Material{Events: many, Dir: dir}).atWork(); !strings.Contains(s, "Table h") || strings.Contains(s, "Table a") || strings.Index(s, "Table g") > strings.Index(s, "Table h") {
 		t.Error("what they named last is not there, or everything is")
 	}
 	read := []Event{{Kind: "user", Text: "Plan the menu for guests.txt"}, {Kind: "read", Text: filepath.Join(dir, "guests.txt"), Out: "Aunt Mary is not coming"}}
-	if s := (Material{Events: read}).atWork(nil); !strings.Contains(s, "not coming") {
+	if s := (Material{Events: read}).atWork(); !strings.Contains(s, "not coming") {
 		t.Error("what the session read is not there")
 	}
 }

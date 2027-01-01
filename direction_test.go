@@ -13,7 +13,7 @@ func names(what, who string) string {
 	if what != "" {
 		share = append(share, cxObject{"result": what, "good": "it holds for a week", "who": who, "can_start": true})
 	}
-	return asJSON(cxObject{"job": "The job", "in_hand": []any{cxObject{"what": "The job", "course": "on its way"}}, "share": share})
+	return asJSON(cxObject{"job": "The job", "share": share})
 }
 
 // inApp is a session in the desktop app, which has a tool that opens one, or in a terminal. It gives the name of that tool.
@@ -146,7 +146,7 @@ func TestNoDirectionNoHandingOver(t *testing.T) {
 // matter, and a new word of theirs begins it all again.
 func TestDirectionIsToldOnce(t *testing.T) {
 	const part = "Find out why the sourdough collapses"
-	both := asJSON(cxObject{"job": "Bread", "in_hand": []any{cxObject{"what": "Bread", "course": "on its way"}}, "share": []any{
+	both := asJSON(cxObject{"job": "Bread", "share": []any{
 		cxObject{"result": part, "who": "own session", "can_start": true}, cxObject{"result": "Weigh the ten loaves", "who": "helper", "can_start": true}}})
 	onHosts(t, func(t *testing.T, st *stage) {
 		st.inApp(true)

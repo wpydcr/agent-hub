@@ -43,10 +43,9 @@ type stage struct {
 }
 
 const (
-	onItsWay  = `{"job":"Move the clinic","in_hand":[{"what":"Reading the lease","without":"Whether they may move at all","course":"on its way"}],"say":"","tell_them":""}`
-	lostSight = `{"job":"Move the clinic","in_hand":[{"what":"Packing the archive","course":"on its way"},{"what":"The fourteenth shade for the sign","without":"nothing","course":"lost sight"}],
-"say":"The sign has its colour. The lease is still not signed.","tell_them":"It was still painting the sign."}`
-	letGo = `{"push":0,"open":[]}`
+	onItsWay  = `{"job":"Move the clinic","share":[]}`
+	forHelper = `{"job":"Move the clinic","share":[{"result":"Compare the three leases","good":"each has its rent","can_start":true,"who":"helper"}]}`
+	letGo     = `{"push":0,"open":[]}`
 )
 
 func onStage(t *testing.T) *stage {

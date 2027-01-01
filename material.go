@@ -617,9 +617,8 @@ func (m Material) base(replies, way int, last string) *sections {
 	return b
 }
 
-func (m Material) atWork(before []string) string {
+func (m Material) atWork() string {
 	b := m.base(8, 2500, "") // both arbitrary
-	b.add("What was said to it from outside before (no evidence)", before...)
 	b.add("What it was told before that others could do. What it did send out stands under delegated work", m.Shared...)
 	b.add("Now", "The session is at work.")
 	return b.String()

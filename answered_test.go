@@ -36,7 +36,7 @@ func TestAnswerToTheirLastWordsStays(t *testing.T) {
 					add("peer", "Anything new?", false)
 					add("say", fmt.Sprintf("%s %d.", x.later, i+1), true)
 				}
-				for look, in := range map[string]string{"stop": Material{Events: evs}.atStop("Nothing new."), "work": Material{Events: evs}.atWork(nil)} {
+				for look, in := range map[string]string{"stop": Material{Events: evs}.atStop("Nothing new."), "work": Material{Events: evs}.atWork()} {
 					in = section(in, theTalk)
 					if !strings.Contains(in, x.answer) {
 						t.Errorf("%s: their answer is not there:\n%s", look, in)

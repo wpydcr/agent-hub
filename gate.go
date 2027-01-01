@@ -116,7 +116,7 @@ func react(h host, c Call) (a Answer) {
 	case c.Event == "stop":
 		return stopped(h, c)
 	case c.Event == "interrupt":
-		seen(h, c, func(s *State) { s.Cut, s.Ended, s.Advice, s.Tells = true, time.Now(), "", "" })
+		seen(h, c, func(s *State) { s.Cut, s.Ended, s.Advice = true, time.Now(), "" })
 	}
 	return a
 }
@@ -196,10 +196,7 @@ func before(h host, c Call) (a Answer) {
 		if look = !s.Cut && s.due(false, false); look {
 			s.Work.Worked = 0 // from now on. Whoever looks may fail or be killed, and that must not set off the next one.
 		}
-		if s.Advice != "" {
-			a.Tell, a.Show = s.Advice, s.Tells
-			s.Advice, s.Tells = "", ""
-		}
+		a.Tell, s.Advice = s.Advice, ""
 		if !s.Put { // whose session it is only the record says, and a host may begin that after the hooks for the first message
 			how := putIt
 			if s.child() || h.child != nil && h.child(s.Record) {
@@ -216,7 +213,7 @@ func before(h host, c Call) (a Answer) {
 			s.Root = root
 		}
 		a.Tell += s.left()
-		a.Show, s.Why = firstOf(a.Show, s.unchecked()), ""
+		a.Show, s.Why = s.unchecked(), ""
 	})
 	if look && *c.lost == nil { // what is not written down would be paid for again and again
 		launch("look", h.name, c.Session)

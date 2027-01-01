@@ -205,7 +205,7 @@ func TestPackedScript(t *testing.T) {
 				continue
 			}
 			evs := append([]Event{{Kind: "user", At: time.Now(), Text: "Go on"}}, read(c.cmd)...)
-			in := veil(Material{Events: evs}.atWork(nil))
+			in := veil(Material{Events: evs}.atWork())
 			if !strings.Contains(in, c.shows) {
 				t.Errorf("%s, %s: nobody sees what it ran: %s", host, name, section(in, "The session's latest actions"))
 			}
@@ -229,17 +229,17 @@ func TestLooksAreKept(t *testing.T) {
 	}
 	key := strings.Repeat("Ab1", 12)
 	st.worked("Move the clinic. We have to open by March. The key is " + key)
-	st.course.Store(lostSight)
+	st.course.Store(forHelper)
 	st.works("sign.svg")
 	st.busy.Wait()
-	if l := kept(); len(l) != 1 || strings.Contains(l[0], key) || !strings.Contains(l[0], "We have to open by March. The key is "+leftOut) || !strings.Contains(l[0], "The lease is still not signed.") {
+	if l := kept(); len(l) != 1 || strings.Contains(l[0], key) || !strings.Contains(l[0], "We have to open by March. The key is "+leftOut) || !strings.Contains(l[0], "Compare the three leases") {
 		t.Fatal("what it read or what it said is not there, or a key is:", l)
 	}
 	for range looksMax {
 		time.Sleep(3 * time.Millisecond) // the clock of Windows takes that long to move on, and the name goes by it
 		keep("looks", st.state(), "All is well.")
 	}
-	if l := kept(); len(l) != looksMax || strings.Contains(strings.Join(l, "\n"), "The lease is still not signed.") {
+	if l := kept(); len(l) != looksMax || strings.Contains(strings.Join(l, "\n"), "Compare the three leases") {
 		t.Errorf("%d looks are kept, or not the latest", len(l))
 	}
 }

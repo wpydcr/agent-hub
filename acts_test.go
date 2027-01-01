@@ -133,7 +133,7 @@ func TestWhatItChanged(t *testing.T) {
 			deed{file: "concert/house rules.md", old: gone, new: came},
 			deed{file: "concert/programme.md", new: "Mozart first.\nThen a break of twenty minutes."},
 			deed{file: "concert/seats.md", old: "Row A is for the choir.", new: "Row A is for the press.", out: "no such line", failed: true},
-		)}.atWork(nil), itsActions)
+		)}.atWork(), itsActions)
 		for _, want := range []string{"edit concert/house rules.md\n  -" + gone + "\n  +" + came + "\n", "edit concert/programme.md\n  +Mozart first.\n  +Then a break of twenty minutes.\n", "+Row A is for the press. → failed:"} {
 			if !strings.Contains(s, want) {
 				t.Errorf("no %q in\n%s", want, s)
@@ -415,7 +415,7 @@ func TestLookAtWorkSeesTheRoundsBefore(t *testing.T) {
 		{Kind: "peer", From: "helper", Text: "The thermometer is fine."},
 		said("The right loaf is even now. "+strings.Repeat("It took a while. ", 200)+"The left one has sunk.", &yes),
 	}
-	in := section(Material{Events: evs}.atWork(nil), theTalk)
+	in := section(Material{Events: evs}.atWork(), theTalk)
 	for text, want := range map[string]bool{"The right one has sunk": true, "The right loaf is even now": true, "The left one has sunk": true, "The loaves": true,
 		"loaves-one.jpg": false, "free from noon.\n[2, user": true, "on the way: Looking at the oven": true, "thermometer": false} {
 		if strings.Contains(in, text) != want {
@@ -425,7 +425,7 @@ func TestLookAtWorkSeesTheRoundsBefore(t *testing.T) {
 	for i := range 40 {
 		evs = append(evs, said(fmt.Sprintf("Turning tray %02d. %s", i, strings.Repeat("It is hot. ", 200)), nil), said(fmt.Sprintf("Round %02d. %s", i, strings.Repeat("Even here, sunk there. ", 200)), &yes))
 	}
-	if in := section(Material{Events: evs}.atWork(nil), theTalk); len([]rune(in)) > 10000 || !strings.Contains(in, "Round 39") || !strings.Contains(in, "tray 39") {
+	if in := section(Material{Events: evs}.atWork(), theTalk); len([]rune(in)) > 10000 || !strings.Contains(in, "Round 39") || !strings.Contains(in, "tray 39") {
 		t.Errorf("%d characters, the latest round among them: %v", len([]rune(in)), strings.Contains(in, "Round 39"))
 	}
 }

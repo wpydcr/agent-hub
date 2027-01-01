@@ -248,7 +248,7 @@ func TestStopStandsForTheLookAtWork(t *testing.T) {
 	if got := st.asks(); got != n {
 		t.Errorf("two seconds of work since the last look, and %d more", got-n)
 	}
-	st.course.Store(lostSight)
+	st.course.Store(forHelper)
 	st.delay = 300 * time.Millisecond
 	st.works("gate.txt")
 	st.types("And the lock?")
@@ -306,17 +306,17 @@ func TestLateVerdictIsDropped(t *testing.T) {
 func TestAdviceComesOnceAndNotTooLate(t *testing.T) {
 	st := onStage(t)
 	st.types("Move the clinic")
-	st.course.Store(lostSight)
+	st.course.Store(forHelper)
 	st.write("first.txt")
 	st.works("a.txt")
 	st.asks()
-	if a := st.write("b.txt"); !strings.Contains(a.Tell, "lease is still not signed") {
+	if a := st.write("b.txt"); !strings.Contains(a.Tell, "three leases") {
 		t.Fatalf("not told: %q", a.Tell)
 	}
 	if a := st.write("c.txt"); a.Tell != "" {
 		t.Errorf("told twice: %q", a.Tell)
 	}
-	st.course.Store(strings.Replace(lostSight, "still not signed", "lost", 1))
+	st.course.Store(strings.Replace(forHelper, "three", "four", 1))
 	st.works("d.txt")
 	st.asks()
 	st.line(cxObject{"type": "user", "timestamp": now(), "origin": cxObject{"kind": "human"}, "message": cxObject{"content": "The sign is what I want first"}}) // typed while it works: no hook tells of it
@@ -575,18 +575,6 @@ func TestStepsBeyondTheSessionAreAsked(t *testing.T) {
 			t.Error(w)
 		}
 	})
-}
-
-// It has only just begun: that is no failure, and nothing may be said about it.
-func TestNothingInHandYet(t *testing.T) {
-	said := []Event{{Kind: "user", Text: "Mend the fence"}}
-	var c Course
-	if err := c.read(`{"job":"Mend the fence","in_hand":[],"say":"Hurry up","tell_them":"x"}`, said); err != nil || c.Say != "" || c.Tell != "" {
-		t.Errorf("%v, %+v", err, c)
-	}
-	if err := (&Course{}).read(`{"in_hand":[]}`, said); err == nil {
-		t.Error("an answer about nothing passes for a look")
-	}
 }
 
 // A check whose beginning was cut away looks like one that was not made. While there is room it is shown whole; with a lot of

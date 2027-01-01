@@ -29,7 +29,7 @@ Both are your words: a session can be sent back by them.
 
 ## The look at work
 
-It asks where each thing the session has in hand leads: to the result, against your words, or nowhere. What fills its time or its reports and is somebody else's job counts as nowhere. A step that only makes a fault show less, or puts right only the case you named, while nobody knows what causes it, is off its way from the first round on. So is work on a figure that the session measures in place of a fault you found in an earlier version only. It also gets what the session said to you after each of your messages, which shows when every round mends one place and spoils another. It speaks up only when something is off its way. It can also name work that somebody else could do at the same time:
+It names work that somebody else could do at the same time. Whether the way the session has taken is a good one it does not say.
 
 - The main session keeps planning, decisions, putting it together and the last check.
 - A child session gets a direction: a part that goes round after round. It gets the goal, what was tried and what came of it, and keeps the part until the goal is met. It hands work to helpers and is never told to open a session of its own.

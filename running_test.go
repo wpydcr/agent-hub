@@ -51,7 +51,7 @@ func TestCommandStillGoingIsSeen(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return section(Material{Events: evs}.atWork(nil), "What it did")
+				return section(Material{Events: evs}.atWork(), "What it did")
 			}
 			st.scripted("exec", "c1", c.script+" // first", "No such file")
 			st.over(1, c.cmd, "No such file", 1)
@@ -98,7 +98,7 @@ func TestCommandsSideBySide(t *testing.T) {
 	st.going("", 9, 10)
 	st.over(7, "bake", "twelve loaves", 0)
 	evs, _, err := st.h.read(st.path, 0)
-	in := section(Material{Events: evs}.atWork(nil), "What it did")
+	in := section(Material{Events: evs}.atWork(), "What it did")
 	if err != nil || strings.Count(in, notOver) != 1 || strings.Count(in, "bake(); heat()") != 1 || strings.Count(in, "twelve loaves") != 1 || strings.Contains(in, "count the trays") || !strings.Contains(in, "both on") {
 		t.Error(err, in)
 	}
@@ -112,7 +112,7 @@ func TestCommandWithoutWord(t *testing.T) {
 	st.line(cxObject{"type": "response_item", "timestamp": now(), "payload": cxObject{"type": "custom_tool_call", "name": "exec", "call_id": "c2", "input": "print the posters"}})
 	st.going("Running", 3)
 	evs, _, err := st.h.read(st.path, 0)
-	in := section(Material{Events: evs}.atWork(nil), "What it did")
+	in := section(Material{Events: evs}.atWork(), "What it did")
 	if err != nil || !strings.Contains(in, notOver+": print the posters") || strings.Contains(in, "nine sheets") {
 		t.Error(err, in)
 	}

@@ -135,11 +135,11 @@ func TestUnansweredLookAtWork(t *testing.T) {
 			t.Error("nobody answered, and it counts as a look")
 		}
 		st.reply.Store(letGo)
-		st.course.Store(lostSight)
+		st.course.Store(forHelper)
 		st.busyFor(lookAfter + time.Second)
 		st.write("sign.svg")
 		st.busy.Wait()
-		if a := st.write("sign.svg"); st.calls.Load() != 2 || !strings.Contains(a.Tell, "The lease is still not signed.") {
+		if a := st.write("sign.svg"); st.calls.Load() != 2 || !strings.Contains(a.Tell, "Compare the three leases") {
 			t.Errorf("after more work, asked %d times: %+v", st.calls.Load(), a)
 		}
 		was := at()

@@ -106,7 +106,7 @@ func TestVeiledFiles(t *testing.T) {
 	for name, text := range map[string]string{"key.txt": "tulips", "till.txt": "Zk4v9Qm2Lx8Rt6Wp1Ns7Yb3Hc", "cake.md": brief, "short.md": "No nuts.", "door.md": "Ring twice.\npassword: rose\nMind the cat."} {
 		os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600)
 	}
-	in := veil(Material{Dir: dir, Events: []Event{{Kind: "user", Text: "The key is in key.txt, what I want is in cake.md and short.md\nThe till is till.txt\nThe door has a password, see door.md"}}}.atWork(nil))
+	in := veil(Material{Dir: dir, Events: []Event{{Kind: "user", Text: "The key is in key.txt, what I want is in cake.md and short.md\nThe till is till.txt\nThe door has a password, see door.md"}}}.atWork())
 	for _, no := range []string{"tulips", "Zk4v9", "basil99", "rose"} {
 		if strings.Contains(in, no) {
 			t.Error("shown:", no)

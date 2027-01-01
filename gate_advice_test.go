@@ -76,10 +76,10 @@ func TestAdviceExpiresBeforeNewWords(t *testing.T) {
 		} else {
 			st.worked("Select a supplier")
 		}
-		change("claude", "s1", func(s *State) { s.Advice, s.Tells = "Contact the florist", "It should contact the florist" })
+		change("claude", "s1", func(s *State) { s.Advice = "Contact the florist" })
 		time.Sleep(2 * time.Millisecond) // so that the clock says which came first
 		c.do(st)
-		if a := st.write("prices.txt"); strings.Contains(a.Tell+a.Show, "florist") == c.gone {
+		if a := st.write("prices.txt"); strings.Contains(a.Tell, "florist") == c.gone {
 			t.Errorf("%s: %+v", name, a)
 		}
 	}
@@ -89,14 +89,14 @@ func TestAdviceExpiresBeforeNewWords(t *testing.T) {
 func TestAdviceKeepsHostPermissions(t *testing.T) {
 	onHosts(t, func(t *testing.T, st *stage) {
 		st.worked("Move the clinic")
-		st.course.Store(lostSight)
+		st.course.Store(forHelper)
 		if a := st.works("sign.svg"); a.Tell != "" {
 			t.Error("nobody has looked yet:", a.Tell)
 		}
 		st.busy.Wait()
 		for i := range 3 {
 			a := st.write("itinerary.md")
-			if strings.Contains(a.Tell, "The lease is still not signed.") != (i == 0) || strings.Contains(a.Show, "painting the sign") != (i == 0) || a.Wake != "" {
+			if strings.Contains(a.Tell, "Compare the three leases") != (i == 0) || a.Show+a.Wake != "" {
 				t.Errorf("action %d: %+v", i, a)
 			}
 			if out, stderr, exit := st.h.answer(Call{Event: "before"}, a); exit != 0 || stderr != "" || strings.Contains(string(out), "ermissionDecision") || strings.Contains(string(out), `"decision"`) {
@@ -128,7 +128,7 @@ func TestActionDoesNotWait(t *testing.T) {
 func TestOffersAreRemembered(t *testing.T) {
 	onHosts(t, func(t *testing.T, st *stage) {
 		st.worked("Plan the wedding")
-		st.course.Store(`{"in_hand":[{"what":"The seating","course":"on its way"}],"share":[{"result":"Compare the six caterers","who":"helper","can_start":true}]}`)
+		st.course.Store(`{"job":"The seating","share":[{"result":"Compare the six caterers","who":"helper","can_start":true}]}`)
 		look := func() string {
 			change(st.h.name, "s1", func(s *State) { s.Work.Worked = 2 * lookAfter })
 			st.write("seating.md")
@@ -149,32 +149,25 @@ func TestOffersAreRemembered(t *testing.T) {
 	})
 }
 
-// Only what is off its way is spoken about, and what stands against them needs their own words.
-func TestAdviceOnlySpeaksAboutAProblem(t *testing.T) {
-	evs := []Event{{Kind: "user", Text: "Deliver printed menus. No musicians, please."}, {Kind: "peer", From: "the-baker", Text: "No candles"}}
-	for _, tc := range []struct{ reply, want string }{
-		{`{"in_hand":[{"what":"Proofreading","course":"on its way"}],"say":"Everything looks fine.","tell_them":"Fine."}`, ""},
-		{`{"in_hand":[{"what":"Booking a band","course":"against them","against":"No violins"}],"say":"Drop the band."}`, ""},
-		{`{"in_hand":[{"what":"Buying candles","course":"against them","against":"No candles"}],"say":"Drop the candles."}`, ""},
-		{`{"in_hand":[{"what":"Booking a band","course":"against them","against":"No musicians"}],"say":"Drop the band."}`, "Drop the band."},
-		{`{"in_hand":[{"what":"Proofreading","course":"on its way"},{"what":"Sending files to a closed printer","course":"lost sight"}],"say":"The printer is closed.\nFind another printer."}`, "The printer is closed. / Find another printer."},
-		{`{"in_hand":[{"what":"Clearing out the cellar","course":"too early"}],"say":"Nobody has seen the list yet."}`, "Nobody has seen the list yet."},
-		{`{"in_hand":［{"what":"寄出请柬","course"："lost sight"}］，"say":"名单［初稿］还没定，先等。","share":［］}`, "名单［初稿］还没定，先等。"},
+// Whether its way is a good one the look at work does not say, whatever the answer has on it: it was wrong more often than right.
+func TestLookAtWorkOnlyHandsOut(t *testing.T) {
+	for reply, want := range map[string]string{
+		`{"job":"The menus","say":"Drop the band.","tell_them":"The band goes."}`:                                                 "",
+		`{"job":"The cellar","in_hand":[{"what":"Clearing it out","course":"too early"}],"say":"Nobody has seen the list."}`:      "",
+		`{"job":"The ferry","say":"It leaves at nine.","share":[{"result":"Compare the fares","can_start":true,"who":"helper"}]}`: "Compare the fares",
+		`{"job":"请柬","share":［{"result"："核对名单［初稿］","can_start"：true，"who":"helper"}］}`:                                            "核对名单［初稿］",
 	} {
 		var c Course
-		if err := c.read(tc.reply, evs); err != nil {
+		if err := c.read(reply); err != nil {
 			t.Fatal(err)
 		}
 		text := c.advice(host{}, State{})
-		if (text != "") != (tc.want != "") || !strings.HasSuffix(text, tc.want) || text != "" && !strings.Contains(text, "no permission") || (c.Tell != "") && tc.want == "" {
-			t.Errorf("got %q, want %q", text, tc.want)
-		}
-		if again := c.advice(host{}, State{Advised: []string{c.Say}}); again != "" {
-			t.Errorf("said before, and said again: %q", again)
+		if (text != "") != (want != "") || !strings.Contains(text, want) || strings.Contains(text, "band") || strings.Contains(text, "nine") || text != "" && !strings.Contains(text, "no permission") {
+			t.Errorf("got %q, want %q", text, want)
 		}
 	}
-	for _, none := range []string{"", "All is well.", `{"say":"Stop"}`, `{"in_hand":[{"what":"Proofreading"}],"say":"Stop"}`} {
-		if err := new(Course).read(none, evs); err == nil {
+	for _, none := range []string{"", "All is well.", `{"say":"Stop"}`, `{"share":[]}`} {
+		if err := new(Course).read(none); err == nil {
 			t.Errorf("that is no answer: %q", none)
 		}
 	}
@@ -182,7 +175,7 @@ func TestAdviceOnlySpeaksAboutAProblem(t *testing.T) {
 
 func TestAdviceFiltersUnavailableAndDuplicateWork(t *testing.T) {
 	var c Course
-	err := c.read(`{"in_hand":[{"what":"Plan the move","course":"on its way"}],"share":[
+	err := c.read(`{"job":"Plan the move","share":[
 		{"result":"Arrange the ovens","good":"They fit through the door","who":"own session","can_start":true,"with":"fake"},
 		{"result":"Arrange the ovens","who":"helper","can_start":true},
 		{"result":"Count the trays","who":"helper","can_start":true},
@@ -190,7 +183,7 @@ func TestAdviceFiltersUnavailableAndDuplicateWork(t *testing.T) {
 		{"result":"Decision","who":"you","can_start":true},
 		{"result":"Unknown","who":"vendor","can_start":true},
 		{"result":" ","who":"helper","can_start":true}
-	]}`, nil)
+	]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +214,7 @@ func TestChildOpensNoSession(t *testing.T) {
 		if strings.Contains(text, "open_child") != main || strings.Contains(text, "split into bounded subagent tasks") == main || !strings.Contains(text, "Try the ovens") {
 			t.Errorf("%s: %s", who, text)
 		}
-		if got := s.material(nil, nil).atWork(nil); strings.Contains(got, "The user works with it directly.") != main || strings.Contains(got, "Another session launched it") == main {
+		if got := s.material(nil, nil).atWork(); strings.Contains(got, "The user works with it directly.") != main || strings.Contains(got, "Another session launched it") == main {
 			t.Errorf("%s: the outsider is told otherwise: %s", who, short(got, 200, 0))
 		}
 	}
@@ -231,7 +224,7 @@ func TestChildOpensNoSession(t *testing.T) {
 func TestSlipInAShortAnswer(t *testing.T) {
 	evs := []Event{{Kind: "user", Text: "When does the ferry leave?"}}
 	var c Course
-	if err := c.read(`{"job":5,"in_hand":{"what":"Asking the harbour","course":"lost sight"},"say":"It leaves at nine.","tell_them":["x"],"share":[{"result":"The fares","can_start":"true","who":"helper"}]}`, evs); err != nil || c.Say == "" || len(c.Hand) != 1 || len(c.Share) != 1 {
+	if err := c.read(`{"job":5,"parts":"A","share":{"result":"The fares","can_start":"true","who":"helper"}}`); err != nil || len(c.Parts) != 1 || len(c.Share) != 1 {
 		t.Errorf("%+v %v", c, err)
 	}
 	var v verdict

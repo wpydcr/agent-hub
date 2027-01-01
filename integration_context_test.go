@@ -10,7 +10,7 @@ import (
 
 // looks are both ways to put the material: while the session is at work, and when it has stopped.
 func (m Material) looks() map[string]string {
-	return map[string]string{"at work": m.atWork(nil), "at a stop": m.atStop("All is ready.")}
+	return map[string]string{"at work": m.atWork(), "at a stop": m.atStop("All is ready.")}
 }
 
 const theirWords = "User words and assignments"
@@ -67,12 +67,9 @@ func TestWordInBetween(t *testing.T) {
 			t.Errorf("%s: actions before the later message are lost, or the messages changed places: %s", moment, in)
 		}
 	}
-	at, stop := (Material{Events: events}).atWork(nil), (Material{Events: events}).atStop("Half of the boxes are packed.\nThe doors come on Monday.")
+	at, stop := (Material{Events: events}).atWork(), (Material{Events: events}).atStop("Half of the boxes are packed.\nThe doors come on Monday.")
 	if strings.Contains(at, "The last reply") || !strings.Contains(section(stop, "The last reply"), "Half of the boxes are packed. / The doors come on Monday.") {
 		t.Error("it has handed something over only when it has stopped, and then all of that counts:", stop)
-	}
-	if got := (Material{Events: events}).atWork([]string{"The lease is not signed."}); !strings.Contains(section(got, "What was said to it from outside before"), "The lease is not signed.") {
-		t.Error("nobody can tell what it has heard already:", got)
 	}
 }
 

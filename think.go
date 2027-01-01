@@ -14,7 +14,7 @@ import (
 )
 
 // The outsider is one call to a model that has not followed the session. It gets what the record shows and is asked at two moments: while
-// the session is at work, where that leads, and when it has stopped, whether all of it is there. When it is asked the gate decides, by
+// the session is at work, who could do some of it, and when it has stopped, whether all of it is there. When it is asked the gate decides, by
 // how long the session has worked since somebody gave it something to do. What the outsider says is an opinion: it goes to the session
 // once, it is kept for nobody, and no later look builds on it.
 
@@ -27,12 +27,11 @@ var stopPrompt string
 // All arbitrary. Half of the answers take 15 seconds. On a bad connection the host's program connects again and again by itself, and most
 // answers still come within two minutes: whoever gives up before that has paid for a look and lost it.
 const (
-	answerMax  = 3 * time.Minute
-	advisedMax = 3
-	sharedMax  = 8
-	gapsMax    = 6
-	looksMax   = 20 // kept of each session
-	looksAge   = 72 * time.Hour
+	answerMax = 3 * time.Minute
+	sharedMax = 8
+	gapsMax   = 6
+	looksMax  = 20 // kept of each session
+	looksAge  = 72 * time.Hour
 )
 
 // pushes is how sure the outsider has to be that they push: at least as likely as not. Below it something is open that they would not have
@@ -78,25 +77,14 @@ func assignments(evs []Event) (out []Event) {
 	return out
 }
 
-// Course is where the work of a session leads.
+// Course is what a session is at, and who could do some of it. Whether its way is a good one nobody says: asked where it went wrong, the
+// outsider spoke as often where they were content as where they were not, and held to what the record shows it was right less than half of
+// the time.
 type Course struct {
 	Job   string       `json:"job"`
 	Parts many[string] `json:"parts"` // ids on the project's map that this is about
-	Hand  many[Hand]   `json:"in_hand"`
 	Share many[Piece]  `json:"share"`
-	Say   string       `json:"say"`
-	Tell  string       `json:"tell_them"`
 }
-
-// Hand is one of the things a session is at. Each gets its own verdict: with one for all of them, the piece that is right
-// covered up for the others in 9 of 14 looks that let a session go on the wrong way.
-type Hand struct {
-	What    string `json:"what"`
-	Against string `json:"against"`
-	Course  string `json:"course"`
-}
-
-func (h Hand) is(verdict string) bool { return strings.Contains(strings.ToLower(h.Course), verdict) }
 
 // Piece is work that somebody else can do.
 type Piece struct {
@@ -106,24 +94,13 @@ type Piece struct {
 	Who    string `json:"who"`
 }
 
-// read takes the answer. A correction needs something that is off its way, and one in the user's name needs their words.
-func (c *Course) read(reply string, evs []Event) error {
+// read takes the answer.
+func (c *Course) read(reply string) error {
 	if err := object(reply, c); err != nil {
 		return err
 	}
-	c.Hand = slices.DeleteFunc(c.Hand, func(h Hand) bool { return h.What == "" || h.Course == "" })
-	if len(c.Hand) == 0 && c.Job == "" { // with a job and nothing in hand yet there is nothing to say
+	if c.Job == "" && len(c.Share) == 0 {
 		return errors.New("nothing about what it is at: " + tail(reply, 200))
-	}
-	off := slices.ContainsFunc(c.Hand, func(h Hand) bool {
-		if h.is("against them") {
-			_, by, ok := whose(h.Against, evs)
-			return ok && by == ""
-		}
-		return !h.is("on its way")
-	})
-	if c.Say = oneLine(c.Say); !off {
-		c.Say, c.Tell = "", ""
 	}
 	seen := map[string]bool{}
 	c.Share = slices.DeleteFunc(c.Share, func(p Piece) bool {
@@ -158,21 +135,17 @@ func (c Course) offers(tool string, s State) (list []Piece) {
 
 // advice is what the session gets to read of it. Nothing when all is well.
 func (c Course) advice(h host, s State) string {
-	var lines []string
-	if c.Say != "" && !slices.Contains(s.Advised, c.Say) {
-		lines = append(lines, "agent-hub, from outside (a suggestion, no permission): "+short(c.Say, 600, 0))
-	}
 	tool := s.opener(h)
 	list := c.offers(tool, s)
 	if len(list) == 0 {
-		return strings.Join(lines, "\n")
+		return ""
 	}
 	// Asked to go on by itself where it could not, a session went on by itself. What it keeps, the user now hears of.
 	begin := "agent-hub, from outside (no permission): others can do this now. Hand it out before your next step where permitted, or tell the user in one line why you keep it."
 	if slices.ContainsFunc(list, func(p Piece) bool { return p.Who != direction || tool == "" }) {
 		begin += " Give a subagent no chat history, only scope, inputs, limits and checks."
 	}
-	lines = append(lines, begin)
+	lines := []string{begin}
 	for _, p := range list {
 		what, good := short(p.Result, 160, 0), short(p.Good, 160, 0)
 		if p.Who == direction && tool != "" { // with only its scope and no history, it came back after one round, and nobody gave it the next
@@ -224,7 +197,7 @@ func lookAt(h host, id string) {
 	var c Course
 	if err == nil {
 		m := s.material(evs, t)
-		err = ask(context.Background(), h, s, coursePrompt, m.atWork(s.Advised), func(raw string) error { return c.read(raw, evs) }, func() bool { return moved(readState(statePath(h.name, id))) })
+		err = ask(context.Background(), h, s, coursePrompt, m.atWork(), c.read, func() bool { return moved(readState(statePath(h.name, id))) })
 	}
 	outcome := "overtaken"
 	s, _ = change(h.name, id, func(now *State) {
@@ -244,7 +217,7 @@ func lookAt(h host, id string) {
 				now.on(canon(id)) // from now on others see it there, and notes on it get here
 			}
 		}
-		outcome = "on its way"
+		outcome = "told nothing"
 		tool := now.opener(h)
 		told := c.offers(tool, *now)
 		if now.Advice = c.advice(h, *now); now.Advice != "" {
@@ -264,11 +237,6 @@ func lookAt(h host, id string) {
 			outcome += "; not told, as it has heard of one for a session of its own since they last spoke: " + strings.Join(held, "; ")
 		}
 		now.Shared = now.Shared[max(0, len(now.Shared)-sharedMax):]
-		if c.Say != "" && now.Advice != "" {
-			now.Tells = "agent-hub: " + short(firstOf(c.Tell, c.Say), 200, 0)
-			now.Advised = append(now.Advised, c.Say)
-			now.Advised = now.Advised[max(0, len(now.Advised)-advisedMax):]
-		}
 	})
 	note(fmt.Sprintf("%s work: %s after %s", s.name(), outcome, span(time.Since(began))))
 }
